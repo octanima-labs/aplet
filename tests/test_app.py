@@ -259,7 +259,6 @@ class TestApp:
             '  - uninstallers: None\n'
             '  - post_install: None\n'
             '  - probes: None\n'
-            '  - installed: unknown\n'
             '  - dependencies: None\n'
             '  - preference: auto\n'
             '  - category: None\n'
@@ -278,7 +277,7 @@ class TestApp:
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}uninstallers{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_DIM}None{modules.managers.ut.Display.ANSI_RESET}" in rendered
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}post_install{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_DIM}None{modules.managers.ut.Display.ANSI_RESET}" in rendered
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}probes{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_DIM}None{modules.managers.ut.Display.ANSI_RESET}" in rendered
-        assert f"  - {modules.managers.ut.Display.ANSI_KEY}installed{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_DIM}unknown{modules.managers.ut.Display.ANSI_RESET}" in rendered
+        assert 'installed' not in rendered
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}dependencies{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_DIM}None{modules.managers.ut.Display.ANSI_RESET}" in rendered
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}preference{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_VALUE}brew{modules.managers.ut.Display.ANSI_RESET}" in rendered
         assert f"  - {modules.managers.ut.Display.ANSI_KEY}category{modules.managers.ut.Display.ANSI_RESET}: {modules.managers.ut.Display.ANSI_VALUE}dev{modules.managers.ut.Display.ANSI_RESET}" in rendered

@@ -10,6 +10,7 @@ import subprocess
 import yaml
 
 from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, Script, Probe
+from .state import StateStore
 from . import utils as ut
 
 
@@ -76,7 +77,9 @@ class App:
             preference order.
         category: Hierarchical category path for browsing inventory entries.
         tags: Flat labels for filtering and discovery.
-        installed: Optional explicit installed state. ``None`` means unknown.
+        installed: Recorded install state, populated from the state store
+            (see :mod:`aplet.state`) rather than from the inventory. ``None``
+            means no state is recorded.
         dependencies: Other inventory app names that should be installed first.
     """
 
@@ -194,7 +197,6 @@ class App:
         uninstallers = ', '.join(self.uninstallers.keys()) if self.uninstallers else 'None'
         post_install = ', '.join(self.post_install.keys()) if self.post_install else 'None'
         probes = ', '.join(self.probes.keys()) if self.probes else 'None'
-        installed_value = 'unknown' if self.installed is None else str(self.installed).lower()
         dependencies = ', '.join(self.dependencies) if self.dependencies else 'None'
         preference = ', '.join(self.preference) if self.preference else 'auto'
         category = ' > '.join(self.category) if self.category else 'None'
@@ -206,7 +208,6 @@ class App:
             f"{self._inventory_detail_line('uninstallers', uninstallers, dim=not self.uninstallers)}\n"
             f"{self._inventory_detail_line('post_install', post_install, dim=not self.post_install)}\n"
             f"{self._inventory_detail_line('probes', probes, dim=not self.probes)}\n"
-            f"{self._inventory_detail_line('installed', installed_value, dim=self.installed is None)}\n"
             f"{self._inventory_detail_line('dependencies', dependencies, dim=not self.dependencies)}\n"
             f"{self._inventory_detail_line('preference', preference, dim=not self.preference)}\n"
             f"{self._inventory_detail_line('category', category, dim=not self.category)}\n"
@@ -338,12 +339,24 @@ class AppInventory:
     of :class:`App` instances, validates inventory data, resolves available
     install methods for the current host, and dispatches install or uninstall
     operations through backend adapters.
+
+    Install state is read from and written to a :class:`~aplet.state.StateStore`;
+    runtime operations never modify the inventory file.
+
+    Args:
+        state: State store for recorded install state. Defaults to the
+            platform's user state file.
     """
 
     TARGET_VERSION_PATTERN = re.compile(r'^(?P<name>.+?)(?P<specifier>(==|>=|<=|~=|!=|<|>)[^\s]+)$')
     
-    def __init__(self) -> None:
+    def __init__(self, state: StateStore | None = None) -> None:
         self._apps: list[App] = list()
+        self._state = state if state is not None else StateStore()
+
+    @property
+    def state(self) -> StateStore:
+        return self._state
     
     @property
     def apps(self) -> list[App]:
@@ -365,7 +378,14 @@ class AppInventory:
         for app in self._apps:
             app._set_inventory(self)
         self._validate_dependencies()
+        self._apply_recorded_state()
         return self
+
+    def _apply_recorded_state(self) -> None:
+        recorded = self._state.load()
+        for app in self._apps:
+            if app.name in recorded:
+                app.installed = recorded[app.name]
 
     def _normalize_metadata_token(self, token: str, *, field: str, subject: str = 'Inventory entry field') -> str:
         if not isinstance(token, str):
@@ -439,7 +459,6 @@ class AppInventory:
         category_data = self._normalize_category(data.get('category'))
         tags_data = self._normalize_tags(data.get('tags'))
         dependencies_data = self._normalize_dependencies(data.get('dependencies'))
-        installed_data = data.get('installed')
         if name in dependencies_data:
             raise ValueError(f"[-] Inventory entry '{name}' cannot depend on itself")
         if not isinstance(managers_data, dict):
@@ -454,8 +473,6 @@ class AppInventory:
             raise TypeError(f"[-] Inventory entry '{name}' field 'probes' must be a mapping")
         if not isinstance(preference_data, list) or not all(isinstance(item, str) for item in preference_data):
             raise TypeError(f"[-] Inventory entry '{name}' field 'preference' must be a list of strings")
-        if installed_data is not None and not isinstance(installed_data, bool):
-            raise TypeError(f"[-] Inventory entry '{name}' field 'installed' must be true, false, or null")
         declared_manager_names = list(managers_data.keys())
         declared_installer_names = list(installers_data.keys())
         declared_uninstaller_names = list(uninstallers_data.keys())
@@ -469,7 +486,6 @@ class AppInventory:
             preference=list(preference_data),
             category=category_data,
             tags=tags_data,
-            installed=installed_data,
             dependencies=dependencies_data,
         )
         implemented = _get_implemented()
@@ -540,116 +556,6 @@ class AppInventory:
         except (TypeError, ValueError) as exc:
             detail = str(exc).removeprefix('[-] ')
             raise type(exc)(f"[-] Inventory entry '{app_name}' {kind} '{script_name}': {detail}") from exc
-
-    def _cleanup_empty_inventory_mappings(self, text: str) -> str:
-        cleaned_lines: list[str] = []
-        current_section: str | None = None
-        section_indent: int | None = None
-
-        for line in text.splitlines(keepends=True):
-            stripped = line.strip()
-            if not stripped or stripped.startswith('#'):
-                cleaned_lines.append(line)
-                continue
-
-            indent = len(line) - len(line.lstrip(' '))
-            if section_indent is not None and indent <= section_indent:
-                current_section = None
-                section_indent = None
-
-            if stripped in {'managers: {}', 'managers: null'}:
-                cleaned_lines.append(f"{' ' * indent}managers:{'\n' if line.endswith('\n') else ''}")
-                current_section = 'managers'
-                section_indent = indent
-                continue
-
-            if stripped in {
-                'installers: {}',
-                'installers: null',
-                'uninstallers: {}',
-                'uninstallers: null',
-                'post_install: {}',
-                'post_install: null',
-                'probes: {}',
-                'probes: null',
-            }:
-                section = stripped.split(':', 1)[0]
-                cleaned_lines.append(f"{' ' * indent}{section}:{'\n' if line.endswith('\n') else ''}")
-                current_section = section
-                section_indent = indent
-                continue
-
-            if stripped == 'managers:':
-                current_section = 'managers'
-                section_indent = indent
-                cleaned_lines.append(line)
-                continue
-
-            if stripped in {'installers:', 'uninstallers:', 'post_install:', 'probes:'}:
-                current_section = stripped[:-1]
-                section_indent = indent
-                cleaned_lines.append(line)
-                continue
-
-            if current_section in {'managers', 'probes'} and stripped.endswith(': {}'):
-                key = stripped[:-4]
-                cleaned_lines.append(f"{' ' * indent}{key}:{'\n' if line.endswith('\n') else ''}")
-                continue
-
-            if current_section in {'managers', 'probes'} and stripped.endswith(': null'):
-                key = stripped[:-6]
-                cleaned_lines.append(f"{' ' * indent}{key}:{'\n' if line.endswith('\n') else ''}")
-                continue
-
-            cleaned_lines.append(line)
-
-        return ''.join(cleaned_lines)
-    
-    def save(self, path: str | Path):
-        data = {'apps': {} if len(self._apps) == 0 else dict()}
-        for app in self._apps:
-            app_data = {
-                'candidate': app.candidate,
-                'managers': dict(),
-            }
-            if app.installed is not None:
-                app_data['installed'] = app.installed
-            if app.preference:
-                app_data['preference'] = list(app.preference)
-            if app.category:
-                app_data['category'] = list(app.category)
-            if app.tags:
-                app_data['tags'] = list(app.tags)
-            if app.dependencies:
-                app_data['dependencies'] = list(app.dependencies)
-            for manager_name, manager_data in app.managers.items():
-                app_data['managers'][manager_name] = dict(manager_data)
-            if app.installers:
-                app_data['installers'] = {
-                    installer_name: installer.to_data()
-                    for installer_name, installer in app.installers.items()
-                }
-            if app.uninstallers:
-                app_data['uninstallers'] = {
-                    uninstaller_name: uninstaller.to_data()
-                    for uninstaller_name, uninstaller in app.uninstallers.items()
-                }
-            if app.post_install:
-                app_data['post_install'] = {
-                    post_install_name: installer.to_data()
-                    for post_install_name, installer in app.post_install.items()
-                }
-            if app.probes:
-                app_data['probes'] = {
-                    probe_name: dict() if probe is None else probe.to_data()
-                    for probe_name, probe in app.probes.items()
-                }
-            data['apps'][app.name] = app_data
-
-        dumped = yaml.safe_dump(data, sort_keys=False)
-        with open(path, 'w') as file:
-            file.write('### APLET INVENTORY ###\n')
-            file.write(self._cleanup_empty_inventory_mappings(dumped))
 
     def list_apps(self, detailed: bool = False) -> list[str]:
         if detailed:
@@ -1251,7 +1157,7 @@ class AppInventory:
 
     def _set_installed_state(self, app: App, installed: bool) -> None:
         app.installed = installed
-        self.save(ut.Config.data['DEFAULT_INVENTORY_PATH'])
+        self._state.set_installed(app.name, installed)
 
     def _normalize_script_status(self, status: int | None) -> int:
         return SCRIPT_OK if status is None else status

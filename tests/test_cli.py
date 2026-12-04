@@ -3,6 +3,21 @@ import yaml
 from pathlib import Path
 
 
+DEMO_INVENTORY = '''### APLET INVENTORY ###
+apps:
+  other:
+    # keep this comment
+    candidate: other
+  demo:
+    candidate: demo
+'''
+
+
+def write_inventory(modules, text):
+    modules.inventory_path.write_text(text)
+    modules.main.INVENTORY = modules.inventory.AppInventory().load(modules.inventory_path)
+
+
 class TestCLI:
     def test_cli_parser_parses_install_installer(self, modules):
         args = modules.main.cli_parser().parse_args(['install', '--installer', 'linux', '-f', '--needed', '--venv', '/tmp/demo', 'demo'])
@@ -445,42 +460,39 @@ class TestCLI:
         assert calls == [(modules.main.ut.Config.data['DEFAULT_INVENTORY_PATH'], False)]
 
     def test_main_inventory_rm_confirms_and_removes_exact_app(self, modules, monkeypatch, capsys, caplog):
-        saved = []
-        app = modules.inventory.App('demo')
-        modules.main.INVENTORY.add_app(app)
+        write_inventory(modules, DEMO_INVENTORY)
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': 'y')
-        monkeypatch.setattr(modules.main.INVENTORY, 'save', lambda path: saved.append(path))
 
         modules.main.main()
 
         assert modules.main.INVENTORY.get_app('demo') is None
-        assert saved == [modules.main.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        contents = modules.inventory_path.read_text()
+        assert 'demo:' not in contents
+        assert '# keep this comment' in contents
         assert "Removed 'demo' from inventory" in caplog.text
 
     def test_main_inventory_rm_cancelled_without_force(self, modules, monkeypatch, capsys, caplog):
-        app = modules.inventory.App('demo')
-        modules.main.INVENTORY.add_app(app)
+        write_inventory(modules, DEMO_INVENTORY)
+        app = modules.main.INVENTORY.get_app('demo')
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': 'n')
 
         modules.main.main()
 
         assert modules.main.INVENTORY.get_app('demo') is app
+        assert modules.inventory_path.read_text() == DEMO_INVENTORY
         assert 'Removal cancelled' in caplog.text
 
     def test_main_inventory_rm_force_skips_prompt(self, modules, monkeypatch):
-        saved = []
-        app = modules.inventory.App('demo')
-        modules.main.INVENTORY.add_app(app)
+        write_inventory(modules, DEMO_INVENTORY)
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', '-f', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': (_ for _ in ()).throw(AssertionError('should not prompt')))
-        monkeypatch.setattr(modules.main.INVENTORY, 'save', lambda path: saved.append(path))
 
         modules.main.main()
 
         assert modules.main.INVENTORY.get_app('demo') is None
-        assert saved == [modules.main.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert 'demo:' not in modules.inventory_path.read_text()
 
     def test_main_inventory_add_without_source_prints_todo(self, modules, monkeypatch, caplog):
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'add'])
@@ -490,7 +502,6 @@ class TestCLI:
         assert 'Interactive inventory add is not implemented yet' in caplog.text
 
     def test_main_inventory_add_from_source_parses_and_saves(self, modules, monkeypatch, tmp_path):
-        saved = []
         source = tmp_path / 'item.yml'
         source.write_text(
             yaml.safe_dump(
@@ -504,7 +515,6 @@ class TestCLI:
             )
         )
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'add', '--source', str(source)])
-        monkeypatch.setattr(modules.main.INVENTORY, 'save', lambda path: saved.append(path))
 
         modules.main.main()
 
@@ -512,7 +522,9 @@ class TestCLI:
         assert app is not None
         assert app.candidate == 'demo-app'
         assert app.managers['brew']['candidate'] == '--cask demo'
-        assert saved == [modules.main.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        saved = modules.inventory.AppInventory().load(modules.inventory_path).get_app('demo')
+        assert saved is not None
+        assert saved.managers['brew']['candidate'] == '--cask demo'
 
     def test_main_inventory_add_from_source_rejects_non_yaml_file(self, modules, monkeypatch, tmp_path, caplog):
         source = tmp_path / 'item.txt'

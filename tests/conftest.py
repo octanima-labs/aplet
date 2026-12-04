@@ -30,12 +30,17 @@ def modules(monkeypatch, tmp_path):
     utils = importlib.import_module('aplet.utils')
     utils.Config.load()
 
+    state = importlib.import_module('aplet.state')
+    state_path = tmp_path / 'state' / 'state.yml'
+    monkeypatch.setattr(state, 'default_state_path', lambda: state_path)
+
     temp_inventory = tmp_path / 'inventory.yml'
     temp_inventory.write_text('### APLET INVENTORY ###\napps: {}\n')
     utils.Config.data['DEFAULT_INVENTORY_PATH'] = temp_inventory
 
     runners = importlib.import_module('aplet.runners')
     inventory = importlib.import_module('aplet.inventory')
+    inventory_file = importlib.import_module('aplet.inventory_file')
     repositories = importlib.import_module('aplet.repositories')
     managers = importlib.import_module('aplet.managers')
     main = importlib.import_module('aplet.cli')
@@ -45,8 +50,11 @@ def modules(monkeypatch, tmp_path):
         repo_root=repo_root,
         home=tmp_path,
         utils=utils,
+        state=state,
+        state_path=state_path,
         runners=runners,
         inventory=inventory,
+        inventory_file=inventory_file,
         repositories=repositories,
         managers=managers,
         main=main,

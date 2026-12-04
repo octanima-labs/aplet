@@ -5,6 +5,7 @@ from rich.console import Console
 import shutil
 from . import utils as ut
 from .inventory import AppInventory
+from .inventory_file import InventoryFile
 from .runners import SCRIPT_INTERRUPTED
 
 
@@ -614,7 +615,7 @@ def _main(argv: list[str] | None = None) -> int:
                     logger.debug('Removal cancelled')
                     return 0
             INVENTORY.remove_app(app)
-            INVENTORY.save(ut.Config.data['DEFAULT_INVENTORY_PATH'])
+            InventoryFile(ut.Config.data['DEFAULT_INVENTORY_PATH']).remove(app.name)
             logger.success(f"Removed '{app.name}' from inventory")
             return 0
         if ARGS.inv_cmd == 'add':
@@ -640,7 +641,7 @@ def _main(argv: list[str] | None = None) -> int:
                 return 0
             if not INVENTORY.add_app(app, force=ARGS.force):
                 return 0
-            INVENTORY.save(ut.Config.data['DEFAULT_INVENTORY_PATH'])
+            InventoryFile(ut.Config.data['DEFAULT_INVENTORY_PATH']).add_from_source(app.name, source_path)
             logger.success(f"Added '{app.name}' to inventory")
             return 0
 

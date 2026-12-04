@@ -12,9 +12,11 @@ authors = [{ name = "octanima-labs" }]
 license = "MIT"
 dependencies = [
   "2ning==1.0.0",
+  "platformdirs>=4.3",
   "PyYAML>=6.0.3",
   "requests>=2.33.1",
   "rich>=15.0.0",
+  "ruamel.yaml>=0.18",
 ]
 
 [project.optional-dependencies]

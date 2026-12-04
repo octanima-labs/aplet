@@ -2,6 +2,16 @@
 
 Aplet reads runtime configuration from `~/.config/aplet/aplet.conf`. When the file is missing, it is created from `aplet/resources/aplet.conf`.
 
+Aplet uses these files:
+
+| File | Default location (Linux) | Written by |
+|---|---|---|
+| Configuration | `~/.config/aplet/aplet.conf` | You, plus `aplet inv set` |
+| Inventory | `~/.local/share/aplet/inventory.yml` (`DEFAULT_INVENTORY_PATH`) | You, plus `aplet inv add` / `aplet inv rm` |
+| Install state | `~/.local/state/aplet/state.yml` | `aplet install` / `aplet uninstall` |
+
+See [](inventory.md) for the install state file on other platforms.
+
 ## Preference Order
 
 Aplet resolves installation methods by runtime preference order. The default global order is:

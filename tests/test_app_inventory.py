@@ -12,7 +12,6 @@ class TestAppInventory:
                     'apps': {
                         'demo': {
                             'candidate': 'demo-app',
-                            'installed': True,
                             'dependencies': ['dep-app'],
                             'category': ['dev', 'editors'],
                             'tags': ['favorite', 'cli', 'favorite'],
@@ -43,6 +42,8 @@ class TestAppInventory:
                 sort_keys=False,
             )
         )
+
+        modules.state.StateStore().set_installed('demo', True)
 
         api = modules.inventory.AppInventory().load(inventory_path)
 
@@ -302,21 +303,18 @@ class TestAppInventory:
         else:
             raise AssertionError('Expected invalid tags shape to fail')
 
-    def test_load_rejects_invalid_installed_value(self, modules, tmp_path):
+    def test_load_ignores_installed_key_in_inventory(self, modules, tmp_path):
         inventory_path = tmp_path / 'inventory.yml'
         inventory_path.write_text(
             yaml.safe_dump(
-                {'apps': {'demo': {'installed': 'true'}}},
+                {'apps': {'demo': {'installed': True}}},
                 sort_keys=False,
             )
         )
 
-        try:
-            modules.inventory.AppInventory().load(inventory_path)
-        except TypeError as exc:
-            assert str(exc) == "[-] Inventory entry 'demo' field 'installed' must be true, false, or null"
-        else:
-            raise AssertionError('Expected invalid installed value to fail')
+        api = modules.inventory.AppInventory().load(inventory_path)
+
+        assert api.get_app('demo').installed is None
 
     def test_load_rejects_invalid_dependencies_shape(self, modules, tmp_path):
         inventory_path = tmp_path / 'inventory.yml'
@@ -365,138 +363,6 @@ class TestAppInventory:
             assert str(exc) == "[-] Inventory entry 'demo' cannot depend on itself"
         else:
             raise AssertionError('Expected self dependency to fail')
-
-    def test_save_preserves_installers_and_manager_specific_fields(self, modules, tmp_path):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App(
-            'demo',
-            preference=['linux', 'brew'],
-            category=['dev', 'cli'],
-            tags=['favorite', 'python'],
-            installed=False,
-            dependencies=['git', 'curl'],
-        )
-        app.add_manager(
-            'choco',
-            candidate='demo',
-            source_name='internal',
-            source_url='https://repo.example/api/v2/',
-        )
-        app.add_installer(
-            modules.runners.Script.from_data(
-                'linux',
-                [
-                    {'cmd': ['echo demo']},
-                    {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1\n'}},
-                ],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        app.add_uninstaller(
-            modules.runners.Script.from_data(
-                'linux',
-                [
-                    {'cmd': ['echo remove demo']},
-                    {'apt': ['demo-helper']},
-                ],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        app.add_post_install(
-            modules.runners.Script.from_data(
-                'linux',
-                [
-                    {'cmd': ['echo post install demo']},
-                ],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        api.add_app(modules.inventory.App('git'))
-        api.add_app(modules.inventory.App('curl'))
-        api.add_app(app)
-
-        save_path = tmp_path / 'saved.yml'
-        api.save(save_path)
-
-        saved = yaml.safe_load(save_path.read_text())
-        assert saved['apps']['demo']['candidate'] == 'demo'
-        assert saved['apps']['demo']['installed'] is False
-        assert saved['apps']['demo']['dependencies'] == ['git', 'curl']
-        assert saved['apps']['demo']['category'] == ['dev', 'cli']
-        assert saved['apps']['demo']['tags'] == ['favorite', 'python']
-        assert saved['apps']['demo']['preference'] == ['linux', 'brew']
-        assert saved['apps']['demo']['managers']['choco'] == {
-            'candidate': 'demo',
-            'source_name': 'internal',
-            'source_url': 'https://repo.example/api/v2/',
-        }
-        assert saved['apps']['demo']['installers']['linux'] == [
-            {'cmd': ['echo demo']},
-            {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1\n'}},
-        ]
-        assert saved['apps']['demo']['uninstallers']['linux'] == [
-            {'cmd': ['echo remove demo']},
-            {'apt': ['demo-helper']},
-        ]
-        assert saved['apps']['demo']['post_install']['linux'] == [
-            {'cmd': ['echo post install demo']},
-        ]
-
-    def test_save_preserves_probes_and_formats_manager_refs_without_braces(self, modules, tmp_path):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('demo')
-        app.add_manager('flatpak', candidate='org.demo.App')
-        app.add_probe('flatpak')
-        app.add_probe(
-            'linux',
-            modules.runners.Probe.from_data(
-                'linux',
-                [{'cmd': ['demo --version']}],
-            ),
-        )
-        api.add_app(app)
-
-        save_path = tmp_path / 'saved.yml'
-        api.save(save_path)
-
-        saved = yaml.safe_load(save_path.read_text())
-        assert saved['apps']['demo']['probes']['flatpak'] is None
-        assert saved['apps']['demo']['probes']['linux'] == [
-            {'cmd': ['demo --version']},
-        ]
-
-        contents = save_path.read_text()
-        assert 'probes:\n' in contents
-        assert 'flatpak:\n' in contents
-        assert 'flatpak: {}' not in contents
-
-    def test_save_formats_empty_managers_and_manager_entries_without_braces(self, modules, tmp_path):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('demo')
-        app.add_manager('apt')
-        app.add_manager('flatpak', candidate='org.demo.App')
-        api.add_app(app)
-
-        save_path = tmp_path / 'saved.yml'
-        api.save(save_path)
-
-        contents = save_path.read_text()
-        assert 'managers:\n' in contents
-        assert 'installed:' not in contents
-        assert 'uninstallers:' not in contents
-        assert 'apt:\n' in contents
-        assert 'apt: {}' not in contents
-        assert 'flatpak:\n' in contents
-        assert 'candidate: org.demo.App' in contents
-
-    def test_save_preserves_unrelated_null_values_outside_manager_cleanup(self, modules):
-        api = modules.inventory.AppInventory()
-
-        cleaned = api._cleanup_empty_inventory_mappings('apps:\n  demo:\n    channel: null\n    managers: {}\n    uninstallers: {}\n')
-
-        assert 'channel: null' in cleaned
-        assert 'managers:\n' in cleaned
-        assert 'uninstallers:\n' in cleaned
 
     def test_list_apps_detailed_uses_runtime_preference_order(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -581,7 +447,6 @@ class TestAppInventory:
             '  - uninstallers: None\n'
             '  - post_install: None\n'
             '  - probes: None\n'
-            '  - installed: unknown\n'
             '  - dependencies: None\n'
             '  - preference: brew\n'
             '  - category: dev > editors\n'
@@ -1008,7 +873,6 @@ class TestAppInventory:
 
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo')
 
@@ -1026,7 +890,6 @@ class TestAppInventory:
 
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo', needed=True)
 
@@ -1050,7 +913,6 @@ class TestAppInventory:
                 raise RuntimeError('dependency failed')
 
         monkeypatch.setattr(api, '_install_via_named_manager', install_named)
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         status = api.install('demo', needed=True)
 
@@ -1075,7 +937,6 @@ class TestAppInventory:
 
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo', needed=True)
 
@@ -1121,7 +982,6 @@ class TestAppInventory:
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('manager', app.name, manager_name)))
         monkeypatch.setattr(api, '_run_installer', lambda app, installer_name: calls.append(('installer', app.name, installer_name)))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo', installer='linux', needed=True)
 
@@ -1407,12 +1267,12 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         api.install('demo')
 
         assert app.installed is True
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('demo', True)]
         assert "Installed 'demo'" in caplog.text
 
     def test_install_runs_first_available_post_install_after_manager_success(self, modules, monkeypatch):
@@ -1441,7 +1301,6 @@ class TestAppInventory:
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name, manager_name)))
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: calls.append(('post_install', app.name, post_install_name)))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo')
 
@@ -1469,12 +1328,12 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         api.install('demo')
 
         assert app.installed is True
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('demo', True)]
         assert "Installed 'demo'" in caplog.text
         assert "Post-install 'linux' failed for 'demo': boom" in caplog.text
 
@@ -1493,12 +1352,12 @@ class TestAppInventory:
         monkeypatch.setattr(modules.runners.Script, 'run', lambda self, *, app_name, manager_map: None)
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         api.install('demo')
 
         assert app.installed is True
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('demo', True)]
         assert "Installed 'demo'" in caplog.text
 
     def test_install_custom_installer_error_continues_and_returns_error(self, modules, monkeypatch, caplog):
@@ -1514,7 +1373,6 @@ class TestAppInventory:
         api.add_app(first)
         api.add_app(second)
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-        monkeypatch.setattr(api, 'save', lambda path: None)
         calls = []
 
         def run_script(self, *, app_name, manager_map, operation='install', label=None):
@@ -1612,7 +1470,6 @@ class TestAppInventory:
             calls.append((self.name, label, operation, app_name))
 
         monkeypatch.setattr(modules.runners.Script, 'run', run_installer)
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo')
 
@@ -1638,7 +1495,6 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: modules.runners.SCRIPT_ERROR)
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         status = api.install('demo')
 
@@ -1696,7 +1552,6 @@ class TestAppInventory:
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name)))
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: calls.append(('post_install', app.name, post_install_name)))
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo', needed=True)
 
@@ -1724,7 +1579,6 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Pip, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: None)
-        monkeypatch.setattr(api, 'save', lambda path: None)
 
         api.install('demo', venv='.venv')
 
@@ -1773,7 +1627,7 @@ class TestAppInventory:
         saved = []
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(check_installed))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         status = api.install('demo')
 
@@ -1800,7 +1654,7 @@ class TestAppInventory:
         )
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
         exception_logs = []
         monkeypatch.setattr(modules.inventory.logger, 'exception', lambda *args, **kwargs: exception_logs.append(args))
 
@@ -1833,7 +1687,7 @@ class TestAppInventory:
 
         monkeypatch.setattr(api, '_install_via_named_manager', install_named)
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         status = api.install('first', 'second')
 
@@ -1841,7 +1695,7 @@ class TestAppInventory:
         assert calls == ['first', 'second']
         assert first.installed is None
         assert second.installed is True
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('second', True)]
         assert "Failed to install 'first'" in caplog.text
         assert "Installed 'second'" in caplog.text
         assert "Package-manager install failed for 'first' via 'brew': boom" in caplog.text
@@ -2076,13 +1930,13 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: calls.append(('manager', manager_name)))
         monkeypatch.setattr(api, '_run_uninstaller', lambda app, uninstaller_name: calls.append(('uninstaller', uninstaller_name)))
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         api.uninstall('demo')
 
         assert calls == [('uninstaller', 'linux')]
         assert app.installed is False
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('demo', False)]
 
     def test_uninstall_custom_uninstaller_error_continues_and_returns_error(self, modules, monkeypatch, caplog):
         api = modules.inventory.AppInventory()
@@ -2097,7 +1951,6 @@ class TestAppInventory:
         api.add_app(first)
         api.add_app(second)
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-        monkeypatch.setattr(api, 'save', lambda path: None)
         calls = []
 
         def run_script(self, *, app_name, manager_map, operation='install', label=None):
@@ -2218,12 +2071,12 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: None)
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         api.uninstall('demo')
 
         assert app.installed is False
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('demo', False)]
         assert "Removed 'demo'" in caplog.text
 
     def test_uninstall_custom_uninstaller_failure_does_not_update_or_save_installed_state(self, modules, monkeypatch):
@@ -2241,7 +2094,7 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_run_uninstaller', lambda app, uninstaller_name: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         try:
             api.uninstall('demo')
@@ -2262,7 +2115,7 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         status = api.uninstall('demo')
 
@@ -2290,7 +2143,7 @@ class TestAppInventory:
 
         monkeypatch.setattr(api, '_uninstall_via_named_manager', uninstall_named)
         saved = []
-        monkeypatch.setattr(api, 'save', lambda path: saved.append(path))
+        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
 
         status = api.uninstall('first', 'second')
 
@@ -2298,7 +2151,7 @@ class TestAppInventory:
         assert calls == ['first', 'second']
         assert first.installed is True
         assert second.installed is False
-        assert saved == [modules.managers.ut.Config.data['DEFAULT_INVENTORY_PATH']]
+        assert saved == [('second', False)]
         assert "Failed to remove 'first'" in caplog.text
         assert "Removed 'second'" in caplog.text
         assert "Package-manager uninstall failed for 'first' via 'brew': boom" in caplog.text
