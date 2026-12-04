@@ -230,7 +230,7 @@ class TestAppInventory:
                         'demo': {
                             'probes': {
                                 'linux': [
-                                    {'patch_file': ['~/.bashrc', 'demo-block', 'export DEMO=1']},
+                                    {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1'}},
                                 ]
                             }
                         }
@@ -243,7 +243,7 @@ class TestAppInventory:
         try:
             modules.inventory.AppInventory().load(inventory_path)
         except ValueError as exc:
-            assert str(exc) == "[-] Unknown action 'patch_file'. Allowed: cmd"
+            assert str(exc) == "[-] Inventory entry 'demo' probe 'linux': Unknown action 'patch_file'. Allowed: cmd"
         else:
             raise AssertionError('Expected invalid probe action to fail')
 
@@ -387,7 +387,7 @@ class TestAppInventory:
                 'linux',
                 [
                     {'cmd': ['echo demo']},
-                    {'patch_file': ['~/.bashrc', 'demo-block', 'export DEMO=1']},
+                    {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1\n'}},
                 ],
                 allowed_manager_actions=modules.managers.IMPLEMENTED,
             )
@@ -432,7 +432,7 @@ class TestAppInventory:
         }
         assert saved['apps']['demo']['installers']['linux'] == [
             {'cmd': ['echo demo']},
-            {'patch_file': ['~/.bashrc', 'demo-block', 'export DEMO=1']},
+            {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1\n'}},
         ]
         assert saved['apps']['demo']['uninstallers']['linux'] == [
             {'cmd': ['echo remove demo']},

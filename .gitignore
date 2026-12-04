@@ -5,3 +5,6 @@ docs/_build/
 .conf/
 .local/
 *.egg-info/
+# Tool caches created by HOME=$PWD smoke tests
+.npm/
+.cache/

@@ -483,33 +483,33 @@ class AppInventory:
                 raise TypeError(f"[-] Inventory entry '{name}' installer '{installer_name}' expects a list of actions")
             ut.Platform.installer_tokens(installer_name)
             app.add_installer(
-                Script.from_data(
+                self._with_entry_context(name, 'installer', installer_name, lambda: Script.from_data(
                     installer_name,
                     installer_data,
                     allowed_manager_actions=implemented,
-                )
+                ))
             )
         for uninstaller_name, uninstaller_data in uninstallers_data.items():
             if uninstaller_data is None or not isinstance(uninstaller_data, list):
                 raise TypeError(f"[-] Inventory entry '{name}' uninstaller '{uninstaller_name}' expects a list of actions")
             ut.Platform.installer_tokens(uninstaller_name)
             app.add_uninstaller(
-                Script.from_data(
+                self._with_entry_context(name, 'uninstaller', uninstaller_name, lambda: Script.from_data(
                     uninstaller_name,
                     uninstaller_data,
                     allowed_manager_actions=implemented,
-                )
+                ))
             )
         for post_install_name, installer_data in post_install_data.items():
             if installer_data is None or not isinstance(installer_data, list):
                 raise TypeError(f"[-] Inventory entry '{name}' post-install '{post_install_name}' expects a list of actions")
             ut.Platform.installer_tokens(post_install_name)
             app.add_post_install(
-                Script.from_data(
+                self._with_entry_context(name, 'post-install', post_install_name, lambda: Script.from_data(
                     post_install_name,
                     installer_data,
                     allowed_manager_actions=implemented,
-                )
+                ))
             )
         for probe_name, probe_data in probes_data.items():
             if probe_name in implemented:
@@ -526,8 +526,20 @@ class AppInventory:
             if probe_data is None or not isinstance(probe_data, list):
                 raise TypeError(f"[-] Inventory entry '{name}' probe '{probe_name}' expects a list of actions")
             ut.Platform.installer_tokens(probe_name)
-            app.add_probe(probe_name, Probe.from_data(probe_name, probe_data))
+            app.add_probe(
+                probe_name,
+                self._with_entry_context(name, 'probe', probe_name, lambda: Probe.from_data(probe_name, probe_data)),
+            )
         return app
+
+    @staticmethod
+    def _with_entry_context(app_name: str, kind: str, script_name: str, build):
+        """Run ``build`` and prefix action errors with the inventory entry and script name."""
+        try:
+            return build()
+        except (TypeError, ValueError) as exc:
+            detail = str(exc).removeprefix('[-] ')
+            raise type(exc)(f"[-] Inventory entry '{app_name}' {kind} '{script_name}': {detail}") from exc
 
     def _cleanup_empty_inventory_mappings(self, text: str) -> str:
         cleaned_lines: list[str] = []

@@ -17,8 +17,7 @@ https://octanima-labs.github.io/aplet/
 Build it locally with:
 
 ```bash
-python3 -m pip install -e '.[docs]'
-python3 -m sphinx -W -b html docs docs/_build/html
+hatch run docs:build
 ```
 
 Important local pages:
@@ -116,8 +115,8 @@ See `docs/inventory.md` and `docs/taxonomies.md` for the full format and classif
 Run syntax checks and tests:
 
 ```bash
-python3 -m py_compile aplet/*.py
-pytest
+hatch run python3 -m py_compile aplet/*.py
+hatch run pytest
 ```
 
 Real package-manager integration tests are opt-in and run in disposable containers. See `docs/development.md`.

@@ -39,6 +39,18 @@ Documentation = "https://octanima-labs.github.io/aplet/"
 [project.scripts]
 aplet = "aplet.cli:main"
 
+[tool.hatch.envs.default]
+features = ["dev"]
+
+[tool.hatch.envs.default.scripts]
+test = "pytest {args}"
+
+[tool.hatch.envs.docs]
+features = ["docs"]
+
+[tool.hatch.envs.docs.scripts]
+build = "sphinx-build -W -b html docs docs/_build/html {args}"
+
 [tool.hatch.build.targets.wheel]
 packages = ["aplet"]
 include = [

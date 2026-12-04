@@ -2,44 +2,38 @@
 
 ## Setup
 
-Activate the project virtual environment before running development commands:
+Aplet uses [Hatch](https://hatch.pypa.io/) to manage development environments. Hatch creates and syncs them on first use:
 
-```bash
-source .venv/bin/activate
-```
-
-Install development dependencies:
-
-```bash
-python3 -m pip install -e '.[dev,docs]'
-```
+- `default`: the project plus the `dev` extra (pytest, build, twine).
+- `docs`: the project plus the `docs` extra (Sphinx and extensions).
 
 ## Verification
 
 Run the lightweight syntax check:
 
 ```bash
-python3 -m py_compile aplet/*.py
+hatch run python3 -m py_compile aplet/*.py
 ```
 
-Run the test suite:
+Run the test suite (extra arguments are passed to pytest):
 
 ```bash
-pytest
+hatch run pytest
+hatch run test -k inventory
 ```
 
 Build documentation with warnings treated as errors:
 
 ```bash
-python3 -m sphinx -W -b html docs docs/_build/html
+hatch run docs:build
 ```
 
-Useful smoke tests that avoid system mutation:
+Useful smoke tests that avoid system mutation. `env HOME="$PWD"` applies only to the Aplet process, so Hatch keeps using its own data directories while Aplet reads and writes its config and inventory under the repository (`.config/`, `.local/`):
 
 ```bash
-HOME=$PWD python3 -m aplet --help
-HOME=$PWD python3 -m aplet inv
-HOME=$PWD python3 -m aplet inv search -n sublime-text
+hatch run env HOME="$PWD" python3 -m aplet --help
+hatch run env HOME="$PWD" python3 -m aplet inv
+hatch run env HOME="$PWD" python3 -m aplet inv search -n sublime-text
 ```
 
 Do not use `python3 -m aplet install ...` for routine verification. The install path can invoke real package managers and write to system locations.

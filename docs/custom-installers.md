@@ -12,12 +12,23 @@ On Linux, distro-specific installer matching is based primarily on distribution 
 
 Custom installer actions currently support:
 
-- `cmd`: executes a shell command.
-- `patch_file`: patches a file using an Aplet-managed tagged block.
+- `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
+- `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
 - Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`.
 - `git` as an inventory manager and valid preference token.
 
+Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
+
+```yaml
+- pacman: base-devel openssl
+- pacman:
+  - base-devel   # list form allows a comment per package
+  - openssl
+```
+
 Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, and `zypper` are automatically executed with `sudo`. `brew`, `scoop`, and `choco` are not auto-elevated.
+
+Actions run in order, and an installer stops at the first action that fails.
 
 ## Example
 
@@ -35,11 +46,12 @@ apps:
         - cmd:
           - "curl -fsSL https://pyenv.run | bash"
         - patch_file:
-          - '~/.bashrc'
-          - 'pyenv-init'
-          - 'export PYENV_ROOT="$HOME/.pyenv"'
-          - '[[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"'
-          - 'eval "$(pyenv init - bash)"'
+            path: ~/.bashrc
+            id: pyenv-init
+            content: |
+              export PYENV_ROOT="$HOME/.pyenv"
+              [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
+              eval "$(pyenv init - bash)"
         - apt:
           - make
           - build-essential
@@ -57,12 +69,35 @@ Managed blocks look like this:
 ### END - {APP_NAME}:{BLOCK_ID} ###
 ```
 
-If the same app and block id are patched again, Aplet updates that block in place instead of appending a duplicate.
+A `patch_file` action is a mapping with three required keys:
 
-`patch_file` lines are written literally by default. Aplet does not auto-expand `$VAR` or `$(...)` inside file patches. If a line needs command output at install time, use an explicit placeholder:
+- `path`: target file. `~` and environment variables are expanded.
+- `id`: block identifier, unique per app and file.
+- `content`: the block body, usually written as a `|` block scalar.
 
 ```yaml
-- 'Architectures: {{cmd:dpkg --print-architecture}}'
+- patch_file:
+    path: /etc/apt/sources.list.d/docker.sources
+    id: docker
+    content: |
+      Types: deb
+      URIs: https://download.docker.com/linux/debian
+      Suites: {{cmd:. /etc/os-release && echo "$VERSION_CODENAME"}}
+      Components: stable
+      Signed-By: /etc/apt/keyrings/docker.asc
+```
+
+Unknown keys, missing keys, and empty values are rejected when the inventory loads.
+
+If the same app and block id are patched again, Aplet updates that block in place instead of appending a duplicate.
+
+Each line of `content` is written verbatim, including blank lines. Lines starting with `#` are file content, not YAML comments, so they end up in the target file. That is useful for shell config files, but avoid it for formats without `#` comments, such as JSON.
+
+`patch_file` content is written literally. Aplet does not auto-expand `$VAR` or `$(...)` inside file patches. If a line needs command output at install time, use an explicit placeholder:
+
+```yaml
+content: |
+  Architectures: {{cmd:dpkg --print-architecture}}
 ```
 
 Placeholder commands are executed through Aplet's shell runner when the patch is applied. Malformed placeholders fail fast. Placeholder command output must be a single line.
@@ -71,11 +106,30 @@ Placeholder commands are executed through Aplet's shell runner when the patch is
 
 ## Command Actions
 
-Each `cmd` action runs in its own subprocess. Environment changes from one `cmd` do not carry over to the next one automatically. If a later command needs a freshly sourced file or updated `PATH` immediately, chain those operations in the same command:
+`cmd` accepts two forms with different execution semantics. Both stop at the first failing command.
+
+**List: independent steps.** Each item runs in its own shell process. Shell state such as the working directory, variables, or a freshly sourced file does not carry over between items. Aplet logs each step separately.
 
 ```yaml
 - cmd:
-  - 'source ~/.bashrc && pyenv install 3.12.2'
+  - pyenv update
+  - pyenv install 3.11 3.14   # YAML comments are allowed between steps
+  - pyenv global 3.14
 ```
+
+**String: one script.** A single-line or multiline string runs as one script in a single shell session. Lines share state, and shell `#` comments document the steps inside the script:
+
+```yaml
+- cmd: |
+    # Build yay from the AUR
+    git clone https://aur.archlinux.org/yay-bin.git ~/.local/share/yay-bin
+    cd ~/.local/share/yay-bin
+    makepkg -si --noconfirm
+```
+
+To stop at the first failing command, Aplet prepends a stop-on-failure preamble to the script:
+
+- Unix-like systems: `set -e`. Commands in `if`/`while` conditions, commands on the left side of `&&`/`||`, and all but the last command of a pipeline do not stop the script. This matches the list form, where `curl … | bash` only fails when the last command fails. Add `set -o pipefail` at the top of your script if you need stricter behavior.
+- Windows: `$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true`. Under Windows PowerShell 5.1, a native executable (`.exe`) that exits with an error does not stop the script; only failing cmdlets do. PowerShell 7.3 or later also stops on failing native executables. On Windows PowerShell 5.1, use the list form when each native command must be checked.
 
 On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet runs them through PowerShell.

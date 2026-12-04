@@ -6,7 +6,7 @@ class TestRunners:
         )
 
         assert action.type == 'brew'
-        assert action.steps == ['openssl', 'readline', 'sqlite3']
+        assert action.payload == ['openssl', 'readline', 'sqlite3']
 
     def test_custom_installer_run_dispatches_all_supported_action_types(self, modules, monkeypatch):
         calls = []
@@ -38,7 +38,7 @@ class TestRunners:
             'linux',
             [
                 {'cmd': ['echo demo', 'echo done']},
-                {'patch_file': ['~/.bashrc', 'demo-block', 'export DEMO=1']},
+                {'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1\n'}},
                 {'apt': ['curl', 'git']},
             ],
             allowed_manager_actions=modules.managers.IMPLEMENTED,
@@ -128,7 +128,7 @@ class TestRunners:
         try:
             modules.runners.Probe.from_data(
                 'linux',
-                [{'patch_file': ['~/.bashrc', 'demo-block', 'export DEMO=1']}],
+                [{'patch_file': {'path': '~/.bashrc', 'id': 'demo-block', 'content': 'export DEMO=1'}}],
             )
         except ValueError as exc:
             assert str(exc) == "[-] Unknown action 'patch_file'. Allowed: cmd"

@@ -446,7 +446,7 @@ class TestCLI:
 
     def test_main_inventory_rm_confirms_and_removes_exact_app(self, modules, monkeypatch, capsys, caplog):
         saved = []
-        app = modules.managers.App('demo')
+        app = modules.inventory.App('demo')
         modules.main.INVENTORY.add_app(app)
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': 'y')
@@ -459,7 +459,7 @@ class TestCLI:
         assert "Removed 'demo' from inventory" in caplog.text
 
     def test_main_inventory_rm_cancelled_without_force(self, modules, monkeypatch, capsys, caplog):
-        app = modules.managers.App('demo')
+        app = modules.inventory.App('demo')
         modules.main.INVENTORY.add_app(app)
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': 'n')
@@ -471,7 +471,7 @@ class TestCLI:
 
     def test_main_inventory_rm_force_skips_prompt(self, modules, monkeypatch):
         saved = []
-        app = modules.managers.App('demo')
+        app = modules.inventory.App('demo')
         modules.main.INVENTORY.add_app(app)
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'rm', '-f', 'demo'])
         monkeypatch.setattr('builtins.input', lambda prompt='': (_ for _ in ()).throw(AssertionError('should not prompt')))

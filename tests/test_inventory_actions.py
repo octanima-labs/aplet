@@ -1,0 +1,231 @@
+import platform
+
+import pytest
+import yaml
+
+
+posix_only = pytest.mark.skipif(platform.system() == 'Windows', reason='runs real bash commands')
+
+
+def run_script(modules, actions, app_name='demo'):
+    script = modules.runners.Script.from_data(
+        'linux',
+        actions,
+        allowed_manager_actions=modules.managers.IMPLEMENTED,
+    )
+    return script.run(app_name=app_name, manager_map={})
+
+
+def patch(path, content, block_id='demo-block'):
+    return {'patch_file': {'path': str(path), 'id': block_id, 'content': content}}
+
+
+@posix_only
+class TestCmdListForm:
+    def test_steps_run_in_order(self, modules, tmp_path):
+        status = run_script(modules, [{'cmd': [f'mkdir -p {tmp_path}/a', f'touch {tmp_path}/a/f']}])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert (tmp_path / 'a' / 'f').exists()
+
+    def test_first_failure_stops_later_steps(self, modules, tmp_path):
+        status = run_script(modules, [{'cmd': ['false', f'touch {tmp_path}/marker']}])
+
+        assert status == modules.runners.SCRIPT_ERROR
+        assert not (tmp_path / 'marker').exists()
+
+    def test_state_is_not_shared_between_steps(self, modules, monkeypatch, tmp_path):
+        work_dir = tmp_path / 'work'
+        target_dir = tmp_path / 'target'
+        work_dir.mkdir()
+        target_dir.mkdir()
+        monkeypatch.chdir(work_dir)
+
+        status = run_script(modules, [{'cmd': [f'cd {target_dir}', 'touch marker']}])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert (work_dir / 'marker').exists()
+        assert not (target_dir / 'marker').exists()
+
+
+@posix_only
+class TestCmdScriptForm:
+    def test_lines_share_state(self, modules, tmp_path):
+        status = run_script(modules, [{'cmd': f'cd {tmp_path}\ntouch marker\n'}])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert (tmp_path / 'marker').exists()
+
+    def test_intermediate_failure_stops_script(self, modules, tmp_path):
+        status = run_script(modules, [{'cmd': f'false\ntouch {tmp_path}/marker\n'}])
+
+        assert status == modules.runners.SCRIPT_ERROR
+        assert not (tmp_path / 'marker').exists()
+
+    def test_comment_lines_are_ignored(self, modules, tmp_path):
+        script = f'# create the marker\ntouch {tmp_path}/marker\n# done\n'
+
+        status = run_script(modules, [{'cmd': script}])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert (tmp_path / 'marker').exists()
+
+    def test_probe_script_with_failing_line_fails(self, modules):
+        probe = modules.runners.Probe.from_data('linux', [{'cmd': 'false\ntrue\n'}])
+
+        assert probe.check() is False
+
+
+class TestCmdScriptPreamble:
+    @pytest.mark.parametrize(
+        ('system', 'preamble'),
+        [
+            ('Linux', 'set -e'),
+            ('Darwin', 'set -e'),
+            ('Windows', "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true"),
+        ],
+    )
+    def test_script_preamble_per_platform(self, modules, monkeypatch, system, preamble):
+        calls = []
+        traces = []
+        monkeypatch.setattr(modules.runners.platform, 'system', lambda: system)
+        monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command: calls.append(command))
+        monkeypatch.setattr(modules.runners.logger, 'trace', lambda message: traces.append(message))
+
+        status = run_script(modules, [{'cmd': 'echo one\necho two\n'}])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert calls == [f'{preamble}\necho one\necho two\n']
+        assert traces == ['cmd: echo one\necho two\n']
+
+    def test_list_form_has_no_preamble(self, modules, monkeypatch):
+        calls = []
+        monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command: calls.append(command))
+
+        run_script(modules, [{'cmd': ['echo one', 'echo two']}])
+
+        assert calls == ['echo one', 'echo two']
+
+    def test_to_dict_round_trips_authored_shapes(self, modules):
+        actions = [
+            {'cmd': 'echo one\necho two\n'},
+            {'cmd': ['echo one']},
+            {'patch_file': {'path': '~/.bashrc', 'id': 'demo', 'content': 'export A=1\n'}},
+            {'apt': ['curl', 'git']},
+        ]
+        script = modules.runners.Script.from_data('linux', actions, allowed_manager_actions=modules.managers.IMPLEMENTED)
+
+        assert script.to_data() == actions
+
+
+class TestPatchFileMapping:
+    def test_multiline_content_written_verbatim(self, modules, tmp_path):
+        target = tmp_path / 'docker.sources'
+        content = 'Types: deb\nURIs: https://example.com\n\n# trailing comment\n'
+
+        status = run_script(modules, [patch(target, content, block_id='docker')])
+
+        assert status == modules.runners.SCRIPT_OK
+        assert target.read_text() == (
+            '### APLET - demo:docker ###\n'
+            'Types: deb\n'
+            'URIs: https://example.com\n'
+            '\n'
+            '# trailing comment\n'
+            '### END - demo:docker ###\n'
+        )
+
+    @posix_only
+    def test_placeholders_are_expanded(self, modules, tmp_path):
+        target = tmp_path / 'sources'
+
+        run_script(modules, [patch(target, 'Architectures: {{cmd:printf amd64}}\n')])
+
+        assert 'Architectures: amd64\n' in target.read_text()
+
+    def test_reapplying_replaces_block_in_place(self, modules, tmp_path):
+        target = tmp_path / '.bashrc'
+        target.write_text('before\n')
+
+        run_script(modules, [patch(target, 'export A=1\n')])
+        run_script(modules, [patch(target, 'export A=2\n')])
+
+        contents = target.read_text()
+        assert contents.count('### APLET - demo:demo-block ###') == 1
+        assert 'export A=2\n' in contents
+        assert 'export A=1\n' not in contents
+        assert contents.startswith('before\n')
+
+    @pytest.mark.parametrize(
+        ('payload', 'error_type', 'message'),
+        [
+            (
+                ['~/.bashrc', 'demo-block', 'export A=1'],
+                TypeError,
+                "'patch_file' expects a mapping with 'path', 'id' and 'content'",
+            ),
+            (
+                {'path': '~/.bashrc', 'content': 'export A=1'},
+                ValueError,
+                "'patch_file' is missing required key(s): id",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': '  \n'},
+                ValueError,
+                "'patch_file' key 'content' must be a non-empty string",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': 'export A=1', 'mode': '0644'},
+                ValueError,
+                "'patch_file' has unknown key(s): mode",
+            ),
+        ],
+    )
+    def test_invalid_definitions_rejected_at_load(self, modules, tmp_path, payload, error_type, message):
+        inventory_path = tmp_path / 'invalid.yml'
+        inventory_path.write_text(
+            yaml.safe_dump({'apps': {'demo': {'installers': {'linux': [{'patch_file': payload}]}}}})
+        )
+
+        with pytest.raises(error_type) as exc_info:
+            modules.inventory.AppInventory().load(inventory_path)
+
+        assert str(exc_info.value) == f"[-] Inventory entry 'demo' installer 'linux': {message}"
+
+
+class TestPackageManagerActions:
+    def test_string_and_list_forms_install_same_targets(self, modules):
+        calls = []
+
+        class FakeManager:
+            @staticmethod
+            def install(*targets):
+                calls.append(targets)
+
+        for payload in ('base-devel openssl', ['base-devel', 'openssl']):
+            script = modules.runners.Script.from_data(
+                'linux',
+                [{'pacman': payload}],
+                allowed_manager_actions=modules.managers.IMPLEMENTED,
+            )
+            script.run(app_name='demo', manager_map={'pacman': FakeManager})
+
+        assert calls == [('base-devel', 'openssl'), ('base-devel', 'openssl')]
+
+
+class TestBundledInventories:
+    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
+    def test_bundled_inventory_loads_with_patch_file_mappings(self, modules, filename):
+        path = modules.repo_root / 'aplet' / 'resources' / filename
+
+        inventory = modules.inventory.AppInventory().load(path)
+
+        patch_actions = [
+            action
+            for app in inventory.apps
+            for scripts in (app.installers, app.uninstallers, app.post_install)
+            for script in scripts.values()
+            for action in script.actions
+            if action.type == 'patch_file'
+        ]
+        assert all(isinstance(action.payload, dict) for action in patch_actions)

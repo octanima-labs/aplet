@@ -67,10 +67,13 @@ apps:
     installers:
       arch:
         - pacman: git base-devel
-        - cmd:
-          - git clone https://aur.archlinux.org/yay-bin.git ~/.local/share/yay-bin
-          - cd ~/.local/share/yay-bin && makepkg -si
+        - cmd: |
+            git clone https://aur.archlinux.org/yay-bin.git ~/.local/share/yay-bin
+            cd ~/.local/share/yay-bin
+            makepkg -si
 ```
+
+See [](custom-installers.md) for the action syntax (`cmd` list vs. script form, `patch_file`, package-manager actions).
 
 Dependencies are installed only when requested with `aplet install --needed`.
 

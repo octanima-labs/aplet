@@ -163,7 +163,7 @@ class TestGitManager:
         def fake_download(url, destination):
             downloads.append(destination.name)
             if destination.name.lower().endswith('.appimage'):
-                raise modules.managers.requests.RequestException('missing')
+                raise modules.repositories.requests.RequestException('missing')
             destination.write_bytes(b'archive')
             return destination
 
@@ -318,7 +318,7 @@ class TestGitManager:
     def test_github_release_api_parsing_includes_fallback_archives(self, modules, monkeypatch):
         repo = modules.repositories.GithubRepo(url='https://github.com/cli/gh.git')
         monkeypatch.setattr(
-            modules.managers.requests,
+            modules.repositories.requests,
             'get',
             lambda url, **kwargs: FakeResponse(
                 payload={
@@ -341,7 +341,7 @@ class TestGitManager:
     def test_gitlab_release_api_parsing_includes_link_and_source_assets(self, modules, monkeypatch):
         repo = modules.repositories.GitlabRepo(url='https://gitlab.com/group/project.git')
         monkeypatch.setattr(
-            modules.managers.requests,
+            modules.repositories.requests,
             'get',
             lambda url, **kwargs: FakeResponse(
                 payload={
@@ -363,7 +363,7 @@ class TestGitManager:
 
     def test_inventory_prefers_git_manager_when_available(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
-        app = modules.managers.App('gh', preference=['git', 'brew'])
+        app = modules.inventory.App('gh', preference=['git', 'brew'])
         app.add_manager('git', url='https://github.com/cli/gh.git')
         app.add_manager('brew', candidate='gh')
         api.add_app(app)
