@@ -17,7 +17,7 @@ Inventory Objects
 
 .. autoclass:: aplet.AppInventory
 
-.. autofunction:: aplet.discover_inventories
+.. autoclass:: aplet.InventoryLayer
 
 .. autofunction:: aplet.is_inventory_file
 

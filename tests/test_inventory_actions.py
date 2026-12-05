@@ -181,16 +181,92 @@ class TestPatchFileMapping:
             ),
         ],
     )
-    def test_invalid_definitions_rejected_at_load(self, modules, tmp_path, payload, error_type, message):
+    def test_invalid_definitions_skipped_at_load(self, modules, tmp_path, caplog, payload, error_type, message):
+        inventory_path = tmp_path / 'invalid.yml'
+        inventory_path.write_text(
+            yaml.safe_dump({'apps': {
+                'demo': {'installers': {'linux': [{'patch_file': payload}]}},
+                'other': {},
+            }})
+        )
+
+        inventory = modules.inventory.AppInventory().load(inventory_path)
+
+        assert inventory.get_app('demo') is None
+        assert inventory.get_app('other') is not None
+        assert f"Skipping app 'demo' in inventory 'invalid': Inventory entry 'demo' installer 'linux': {message}" in caplog.text
+
+    @pytest.mark.parametrize(
+        ('payload', 'error_type', 'message'),
+        [
+            (
+                ['~/.bashrc', 'demo-block', 'export A=1'],
+                TypeError,
+                "'patch_file' expects a mapping with 'path', 'id' and 'content'",
+            ),
+            (
+                {'path': '~/.bashrc', 'content': 'export A=1'},
+                ValueError,
+                "'patch_file' is missing required key(s): id",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': '  \n'},
+                ValueError,
+                "'patch_file' key 'content' must be a non-empty string",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': 'export A=1', 'mode': '0644'},
+                ValueError,
+                "'patch_file' has unknown key(s): mode",
+            ),
+        ],
+    )
+    def test_invalid_definitions_rejected_in_strict_load(self, modules, tmp_path, payload, error_type, message):
         inventory_path = tmp_path / 'invalid.yml'
         inventory_path.write_text(
             yaml.safe_dump({'apps': {'demo': {'installers': {'linux': [{'patch_file': payload}]}}}})
         )
 
         with pytest.raises(error_type) as exc_info:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
 
         assert str(exc_info.value) == f"[-] Inventory entry 'demo' installer 'linux': {message}"
+
+    @pytest.mark.parametrize(
+        ('payload', 'error_type', 'message'),
+        [
+            (
+                ['~/.bashrc', 'demo-block', 'export A=1'],
+                TypeError,
+                "'patch_file' expects a mapping with 'path', 'id' and 'content'",
+            ),
+            (
+                {'path': '~/.bashrc', 'content': 'export A=1'},
+                ValueError,
+                "'patch_file' is missing required key(s): id",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': '  \n'},
+                ValueError,
+                "'patch_file' key 'content' must be a non-empty string",
+            ),
+            (
+                {'path': '~/.bashrc', 'id': 'demo', 'content': 'export A=1', 'mode': '0644'},
+                ValueError,
+                "'patch_file' has unknown key(s): mode",
+            ),
+        ],
+    )
+    def test_add_rejects_invalid_patch_file(self, modules, monkeypatch, tmp_path, caplog, payload, error_type, message):
+        source = tmp_path / 'myrepo.yml'
+        source.write_text(yaml.safe_dump({'myrepo': {'installers': {'linux': [{'patch_file': payload}]}}}))
+        before = modules.inventory_path.read_text()
+        monkeypatch.setattr('sys.argv', ['aplet', 'inv', 'add', '--source', str(source)])
+
+        modules.main.main()
+
+        assert message in caplog.text
+        assert modules.inventory_path.read_text() == before
 
 
 class TestPackageManagerActions:
@@ -216,9 +292,9 @@ class TestPackageManagerActions:
 class TestBundledInventories:
     @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
     def test_bundled_inventory_loads_with_patch_file_mappings(self, modules, filename):
-        path = modules.repo_root / 'aplet' / 'resources' / filename
+        path = modules.repo_root.joinpath('aplet', 'resources', filename)
 
-        inventory = modules.inventory.AppInventory().load(path)
+        inventory = modules.inventory.AppInventory().load(path, strict=True)
 
         patch_actions = [
             action

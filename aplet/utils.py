@@ -1,5 +1,7 @@
+from dataclasses import dataclass
 from pathlib import Path
 
+import io
 import json
 import os
 import platform
@@ -9,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import platformdirs
 import tuning
 import yaml
 
@@ -529,11 +532,38 @@ class Icons:
         return cls._ICON_SETS
 
 
+@dataclass(frozen=True)
+class InventorySource:
+    """A registered inventory source from the config file.
+
+    Attributes:
+        name: Unique source name shown to the user and recorded in install state.
+        path: Resolved location of the inventory file.
+        builtin: Whether the source is the inventory bundled with Aplet.
+    """
+
+    name: str
+    path: Path
+    builtin: bool = False
+
+
 class Config:
-    FILE = Path.home() / '.config' / 'aplet' / 'aplet.conf'
+    """User configuration stored in ``aplet.conf``.
+
+    The file lives in the platform's user config directory for Aplet
+    (``~/.config/aplet/aplet.conf`` on Linux), next to the user inventory.
+    ``INVENTORY_SOURCES`` holds the registered inventory sources, lowest
+    priority first; the user inventory is always layered above them.
+    """
+
+    FILE = platformdirs.user_config_path('aplet').joinpath('aplet.conf')
     DEFAULT_CONFIG_FILE = RESOURCE_DIR / 'aplet.conf'
-    DEFAULT_INVENTORY_FILE = RESOURCE_DIR / 'inventory.yml'
-    BUILTIN_INVENTORY_PATH = DEFAULT_INVENTORY_FILE
+    BUILTIN_INVENTORY_PATH = RESOURCE_DIR / 'inventory.yml'
+    USER_INVENTORY_FILE_NAME = 'inventory.yml'
+    BUILTIN_SOURCE = 'builtin'
+    USER_LAYER = 'user'
+    SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+    OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
     DEFAULT_PREFERENCE = [
         'apt',
         'pacman',
@@ -554,23 +584,78 @@ class Config:
     ]
     VALID_PREFERENCE_TOKENS = set(DEFAULT_PREFERENCE)
     data: dict[str, object] = {}
+    obsolete_inventory_path: str | None = None
+
+    @classmethod
+    def user_inventory_path(cls) -> Path:
+        """Return the fixed location of the user inventory, next to the config file."""
+        return cls.FILE.parent.joinpath(cls.USER_INVENTORY_FILE_NAME)
+
+    @classmethod
+    def is_read_only_inventory(cls, path: str | Path) -> bool:
+        """Return whether ``path`` points inside Aplet's bundled resources.
+
+        Symbolic links are resolved first, so a link to the built-in inventory
+        is read-only too.
+        """
+        resolved = Files.expand_path(path).resolve()
+        return resolved.is_relative_to(RESOURCE_DIR.resolve())
+
+    @classmethod
+    def validate_source_name(cls, name: object) -> str:
+        """Return ``name`` when it is a valid, non-reserved source name.
+
+        Raises:
+            ValueError: The name is not a lowercase token or is reserved.
+        """
+        if not isinstance(name, str) or not cls.SOURCE_NAME_PATTERN.fullmatch(name):
+            raise ValueError(
+                f"[-] Invalid source name '{name}': use lowercase letters, digits, '-' or '_'"
+            )
+        if name == cls.USER_LAYER:
+            raise ValueError(f"[-] Source name '{cls.USER_LAYER}' is reserved for the user inventory")
+        return name
+
+    @classmethod
+    def _normalize_source_entry(cls, entry: object) -> InventorySource:
+        if not isinstance(entry, dict) or set(entry) - {'name', 'path'}:
+            raise TypeError("[-] Each 'INVENTORY_SOURCES' entry must be a mapping with 'name' and 'path'")
+        name = cls.validate_source_name(entry.get('name'))
+        raw_path = entry.get('path')
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise TypeError(f"[-] Inventory source '{name}' needs a 'path'")
+        is_builtin = raw_path.strip().lower() == cls.BUILTIN_SOURCE
+        if is_builtin != (name == cls.BUILTIN_SOURCE):
+            raise ValueError(
+                f"[-] The name '{cls.BUILTIN_SOURCE}' and the path '{cls.BUILTIN_SOURCE}' "
+                "always go together"
+            )
+        path = cls.BUILTIN_INVENTORY_PATH if is_builtin else Files.expand_path(raw_path)
+        return InventorySource(name=name, path=path, builtin=is_builtin)
+
+    @classmethod
+    def _normalize_sources(cls, value: object) -> list[InventorySource]:
+        if value is None:
+            return [InventorySource(cls.BUILTIN_SOURCE, cls.BUILTIN_INVENTORY_PATH, builtin=True)]
+        if not isinstance(value, list):
+            raise TypeError("[-] Config key 'INVENTORY_SOURCES' must be a list")
+        sources = [cls._normalize_source_entry(entry) for entry in value]
+        names = [source.name for source in sources]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"[-] Duplicate inventory source names: {', '.join(duplicates)}")
+        return sources
 
     @classmethod
     def _normalize_loaded_data(cls, data: object) -> dict[str, object]:
+        if data is None:
+            data = {}
         if not isinstance(data, dict):
             raise TypeError(f"[-] Config file '{cls.FILE.name}' must contain a mapping")
         conf: dict[str, object] = dict(data)
-        raw = conf.get('DEFAULT_INVENTORY_PATH')
-        if isinstance(raw, str) and raw.strip().lower() == 'builtin':
-            conf['DEFAULT_INVENTORY_PATH'] = cls.BUILTIN_INVENTORY_PATH
-        else:
-            expanded = Files.expand_path(raw)
-            if expanded.suffix.lower() not in {'.yml', '.yaml'}:
-                raise ValueError(
-                    f"[-] Config key 'DEFAULT_INVENTORY_PATH' must be 'builtin' "
-                    f"or a path ending in .yml / .yaml"
-                )
-            conf['DEFAULT_INVENTORY_PATH'] = expanded
+        obsolete = conf.pop(cls.OBSOLETE_INVENTORY_KEY, None)
+        cls.obsolete_inventory_path = None if obsolete is None else str(obsolete)
+        conf['INVENTORY_SOURCES'] = cls._normalize_sources(conf.get('INVENTORY_SOURCES'))
         if conf.get('DEFAULT_REPO_DIR') is not None:
             conf['DEFAULT_REPO_DIR'] = Files.expand_path(conf['DEFAULT_REPO_DIR'])
         if conf.get('DEFAULT_PACKAGE_MANAGER'):
@@ -595,23 +680,11 @@ class Config:
         Config.FILE.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(Config.DEFAULT_CONFIG_FILE, Config.FILE)
 
-    @staticmethod
-    def _ensure_inventory_file(conf: dict[str, object]) -> None:
-        inventory_path = conf['DEFAULT_INVENTORY_PATH']
-        if not isinstance(inventory_path, Path):
-            raise TypeError("[-] Config key 'DEFAULT_INVENTORY_PATH' must resolve to a path")
-        if inventory_path.exists():
-            return
-        if inventory_path == Config.BUILTIN_INVENTORY_PATH:
-            raise FileNotFoundError(f"[-] Built-in inventory not found at '{inventory_path}'")
-        inventory_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(Config.DEFAULT_INVENTORY_FILE, inventory_path)
-
     @classmethod
     def load(cls) -> dict[str, object]:
+        """Load the config file, creating it from the bundled default when missing."""
         cls._ensure_config_file()
         conf = cls._normalize_loaded_data(Yaml.load(cls.FILE))
-        cls._ensure_inventory_file(conf)
         cls.data.clear()
         cls.data.update(conf)
         return cls.data
@@ -621,32 +694,97 @@ class Config:
         return cls.data.get(key, default)
 
     @classmethod
+    def sources(cls) -> list[InventorySource]:
+        """Return the registered inventory sources, lowest priority first."""
+        sources = cls.data.get('INVENTORY_SOURCES')
+        if sources is None:
+            return cls._normalize_sources(None)
+        return list(sources)
+
+    @classmethod
     def open(cls, read_only: bool = False) -> None:
         Files.open_file(cls.FILE, read_only=read_only)
 
+    @staticmethod
+    def _display_path(path: Path) -> str:
+        try:
+            return f'~/{path.relative_to(Path.home()).as_posix()}'
+        except ValueError:
+            return str(path)
+
     @classmethod
-    def set_inventory_path(cls, new_path: str | Path) -> None:
-        if isinstance(new_path, str) and new_path.strip().lower() == 'builtin':
-            display = 'builtin'
+    def _source_entry_for_file(cls, source: InventorySource) -> dict[str, str]:
+        path = cls.BUILTIN_SOURCE if source.builtin else cls._display_path(source.path)
+        return {'name': source.name, 'path': path}
+
+    @classmethod
+    def _write_sources(cls, sources: list[InventorySource]) -> None:
+        """Persist ``sources`` to the config file, keeping its comments."""
+        from ruamel.yaml import YAML
+        from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+        yaml_rt = YAML()
+        yaml_rt.preserve_quotes = True
+        yaml_rt.indent(mapping=2, sequence=4, offset=2)
+        cls._ensure_config_file()
+        document = yaml_rt.load(cls.FILE.read_text())
+        if document is None:
+            document = CommentedMap()
+        entries = CommentedSeq()
+        for source in sources:
+            entry = CommentedMap()
+            entry.update(cls._source_entry_for_file(source))
+            entries.append(entry)
+        if 'INVENTORY_SOURCES' in document:
+            document['INVENTORY_SOURCES'] = entries
         else:
-            if isinstance(new_path, str):
-                new_path = Path(new_path)
-            home = Path.home()
-            try:
-                display = f'~/{new_path.relative_to(home)}'
-            except ValueError:
-                display = str(new_path)
-        lines = cls.FILE.read_text().splitlines(keepends=True)
-        new_line = f'DEFAULT_INVENTORY_PATH: {display}\n'
-        replaced = False
-        for i, line in enumerate(lines):
-            if re.match(r'^DEFAULT_INVENTORY_PATH:', line):
-                lines[i] = new_line
-                replaced = True
-                break
-        if not replaced:
-            lines.insert(0, new_line)
-        cls.FILE.write_text(''.join(lines))
+            document.insert(0, 'INVENTORY_SOURCES', entries)
+        buffer = io.StringIO()
+        yaml_rt.dump(document, buffer)
+        cls.FILE.write_text(buffer.getvalue())
+        cls.data['INVENTORY_SOURCES'] = list(sources)
+
+    @classmethod
+    def add_source(cls, name: str, path: str | Path | None = None) -> InventorySource:
+        """Register an inventory source with the highest source priority.
+
+        Args:
+            name: Unique source name. ``builtin`` registers the bundled
+                inventory and takes no path.
+            path: Local inventory file for any other name.
+
+        Raises:
+            ValueError: The name is invalid, reserved, already registered, or
+                the path is missing or unexpected.
+        """
+        cls.validate_source_name(name)
+        sources = cls.sources()
+        if any(source.name == name for source in sources):
+            raise ValueError(f"[-] Inventory source '{name}' is already registered")
+        if name == cls.BUILTIN_SOURCE:
+            if path is not None and str(path).strip().lower() != cls.BUILTIN_SOURCE:
+                raise ValueError(f"[-] Source '{cls.BUILTIN_SOURCE}' always points to the bundled inventory")
+            source = InventorySource(cls.BUILTIN_SOURCE, cls.BUILTIN_INVENTORY_PATH, builtin=True)
+        else:
+            if path is None:
+                raise ValueError(f"[-] Source '{name}' needs the path of an inventory file")
+            source = InventorySource(name, Files.expand_path(path).resolve())
+        cls._write_sources([*sources, source])
+        return source
+
+    @classmethod
+    def remove_source(cls, name: str) -> InventorySource:
+        """Unregister the source called ``name`` and return it.
+
+        Raises:
+            KeyError: No source with that name is registered.
+        """
+        sources = cls.sources()
+        for index, source in enumerate(sources):
+            if source.name == name:
+                cls._write_sources(sources[:index] + sources[index + 1:])
+                return source
+        raise KeyError(name)
 
 
 class IconResolver:

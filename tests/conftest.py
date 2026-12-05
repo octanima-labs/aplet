@@ -20,6 +20,10 @@ def modules(monkeypatch, tmp_path):
     repo_root = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(repo_root))
     monkeypatch.setenv('HOME', str(tmp_path))
+    # Keep platformdirs config paths inside the test HOME on every platform.
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path.joinpath('.config')))
+    monkeypatch.setenv('APPDATA', str(tmp_path.joinpath('AppData', 'Roaming')))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path.joinpath('AppData', 'Local')))
 
     for name in tuple(sys.modules):
         if name == 'aplet' or name.startswith('aplet.'):
@@ -34,9 +38,11 @@ def modules(monkeypatch, tmp_path):
     state_path = tmp_path / 'state' / 'state.yml'
     monkeypatch.setattr(state, 'default_state_path', lambda: state_path)
 
-    temp_inventory = tmp_path / 'inventory.yml'
+    # Tests start without registered sources; the user inventory is the only layer.
+    utils.Config.data['INVENTORY_SOURCES'] = []
+    temp_inventory = utils.Config.user_inventory_path()
+    temp_inventory.parent.mkdir(parents=True, exist_ok=True)
     temp_inventory.write_text('### APLET INVENTORY ###\napps: {}\n')
-    utils.Config.data['DEFAULT_INVENTORY_PATH'] = temp_inventory
 
     runners = importlib.import_module('aplet.runners')
     inventory = importlib.import_module('aplet.inventory')

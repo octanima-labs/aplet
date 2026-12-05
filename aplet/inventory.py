@@ -1,3 +1,4 @@
+from dataclasses import dataclass, field
 from pathlib import Path
 from rich.console import Group
 from rich.panel import Panel
@@ -10,7 +11,7 @@ import subprocess
 import yaml
 
 from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, Script, Probe
-from .state import StateStore
+from .state import InstallRecord, StateStore
 from . import utils as ut
 
 
@@ -66,6 +67,42 @@ def _manager_failure_message(operation: str, app_name: str, manager_name: str, e
     return message
 
 
+def orphan_origin(record: InstallRecord) -> str:
+    """Describe where an orphaned app was installed from, e.g. ``from 'alice' via apt``."""
+    parts: list[str] = []
+    if record.source:
+        parts.append(f"from '{record.source}'")
+    if record.method:
+        parts.append(f"via {record.method}")
+    return ' '.join(parts)
+
+
+def orphan_status(record: InstallRecord) -> str:
+    """Return the status text shown next to an orphaned app."""
+    origin = orphan_origin(record)
+    return f"orphaned: installed {origin}" if origin else 'orphaned'
+
+
+def orphan_label(record: InstallRecord) -> str:
+    """Return the one-line list label for an orphaned app."""
+    return f"{ut.Display.bold_green(record.name)} ({ut.Display.color_red(orphan_status(record))})"
+
+
+def orphan_details(record: InstallRecord) -> str:
+    """Return the detailed list entry for an orphaned app."""
+    def line(key: str, value: str | None) -> str:
+        shown = ut.Display.color_value(value) if value else ut.Display.color_dim('unknown')
+        return f"  - {ut.Display.color_key(key)}: {shown}"
+
+    return '\n'.join([
+        ut.Display.bold_green(record.name),
+        f"  - {ut.Display.color_key('status')}: {ut.Display.color_red('orphaned')}",
+        line('source', record.source),
+        line('method', record.method),
+        line('package', record.package),
+    ])
+
+
 class App:
     """A single application entry from an Aplet inventory.
 
@@ -81,6 +118,12 @@ class App:
             (see :mod:`aplet.state`) rather than from the inventory. ``None``
             means no state is recorded.
         dependencies: Other inventory app names that should be installed first.
+
+    Attributes:
+        source: Name of the inventory layer that defines this entry, set when
+            the entry is loaded from an inventory file.
+        hidden_sources: Lower-priority layers whose entries with the same name
+            this entry hides, lowest priority first.
     """
 
     def __init__(
@@ -107,6 +150,8 @@ class App:
         self.tags: list[str] = list(tags or [])
         self.installed: bool | None = installed
         self.dependencies: list[str] = normalized_dependencies
+        self.source: str | None = None
+        self.hidden_sources: list[str] = []
         self._inventory = None
         self._managers: dict[str, dict[str, str]] = dict()
         self._installers: dict[str, Script] = dict()
@@ -201,6 +246,11 @@ class App:
         preference = ', '.join(self.preference) if self.preference else 'auto'
         category = ' > '.join(self.category) if self.category else 'None'
         tags = ', '.join(self.tags) if self.tags else 'None'
+        origin = ''
+        if self.source is not None:
+            origin += f"\n{self._inventory_detail_line('source', self.source)}"
+        if self.hidden_sources:
+            origin += f"\n{self._inventory_detail_line('overrides', ', '.join(self.hidden_sources))}"
         return (
             f"{app_name}\n"
             f"{self._inventory_detail_line('managers', managers, dim=not self.managers)}\n"
@@ -212,6 +262,7 @@ class App:
             f"{self._inventory_detail_line('preference', preference, dim=not self.preference)}\n"
             f"{self._inventory_detail_line('category', category, dim=not self.category)}\n"
             f"{self._inventory_detail_line('tags', tags, dim=not self.tags)}"
+            f"{origin}"
         )
 
     def inventory_tag_label(self, *, installed: bool = False) -> str:
@@ -332,16 +383,48 @@ class App:
             pass
 
 
+@dataclass
+class InventoryLayer:
+    """One inventory file contributing apps to the combined catalog.
+
+    Attributes:
+        name: Layer name: a registered source name, or ``user`` for the user
+            inventory.
+        path: Location of the inventory file.
+        read_only: Whether Aplet refuses to edit this file.
+        status: ``ok`` when loaded, ``missing`` when the file does not exist,
+            or ``invalid`` when it cannot be read as an Aplet inventory.
+        apps: Valid app entries of this layer, by name.
+        error: Reason the layer could not be loaded.
+    """
+
+    name: str
+    path: Path
+    read_only: bool = False
+    status: str = 'ok'
+    apps: dict[str, 'App'] = field(default_factory=dict)
+    error: str | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self.status == 'ok'
+
+
 class AppInventory:
     """Load, query, render, install, and uninstall inventory entries.
 
-    ``AppInventory`` is the main library object behind the CLI. It owns a list
-    of :class:`App` instances, validates inventory data, resolves available
-    install methods for the current host, and dispatches install or uninstall
-    operations through backend adapters.
+    ``AppInventory`` is the main library object behind the CLI. It combines
+    inventory layers into one catalog of :class:`App` instances, validates
+    inventory data, resolves available install methods for the current host,
+    and dispatches install or uninstall operations through backend adapters.
+
+    Layers are the registered sources from the config, lowest priority first,
+    followed by the user inventory. When several layers define an app with
+    the same name, the whole entry from the highest-priority layer is used.
 
     Install state is read from and written to a :class:`~aplet.state.StateStore`;
-    runtime operations never modify the inventory file.
+    runtime operations never modify inventory files. Apps recorded as
+    installed that no layer defines are exposed as :attr:`orphans`.
 
     Args:
         state: State store for recorded install state. Defaults to the
@@ -349,43 +432,168 @@ class AppInventory:
     """
 
     TARGET_VERSION_PATTERN = re.compile(r'^(?P<name>.+?)(?P<specifier>(==|>=|<=|~=|!=|<|>)[^\s]+)$')
-    
+
     def __init__(self, state: StateStore | None = None) -> None:
         self._apps: list[App] = list()
+        self._layers: list[InventoryLayer] = list()
+        self._orphans: list[InstallRecord] = list()
         self._state = state if state is not None else StateStore()
+        self._load_args: tuple[str | Path | None, bool] = (None, False)
 
     @property
     def state(self) -> StateStore:
         return self._state
-    
+
     @property
     def apps(self) -> list[App]:
+        """Resolved catalog apps, in layer order."""
         return self._apps
 
-    def load(self, path: str | Path | None = None):
+    @property
+    def layers(self) -> list[InventoryLayer]:
+        """Loaded layers, lowest priority first."""
+        return self._layers
+
+    @property
+    def orphans(self) -> list[InstallRecord]:
+        """Apps recorded as installed that no layer defines, sorted by name."""
+        return self._orphans
+
+    def get_orphan(self, name: str) -> InstallRecord | None:
+        """Return the orphan record called ``name``, if any."""
+        for record in self._orphans:
+            if record.name == name:
+                return record
+        return None
+
+    def layer_for_path(self, path: str | Path) -> InventoryLayer | None:
+        """Return the loaded layer whose file is ``path``, comparing resolved paths."""
+        resolved = ut.Files.expand_path(path).resolve()
+        for layer in self._layers:
+            if layer.path.resolve() == resolved:
+                return layer
+        return None
+
+    @staticmethod
+    def configured_layers() -> list[InventoryLayer]:
+        """Return the unloaded layers from the config: sources, then ``user``."""
+        layers = [
+            InventoryLayer(name=source.name, path=source.path, read_only=ut.Config.is_read_only_inventory(source.path))
+            for source in ut.Config.sources()
+        ]
+        layers.append(InventoryLayer(name=ut.Config.USER_LAYER, path=ut.Config.user_inventory_path()))
+        return layers
+
+    def load(self, path: str | Path | None = None, *, strict: bool = False):
+        """Load the catalog and the recorded install state.
+
+        Args:
+            path: Inventory file to load as the only layer. When omitted, the
+                configured layers are loaded: the registered sources followed
+                by the user inventory.
+            strict: Raise on the first invalid layer, invalid entry, or
+                undeclared dependency instead of warning and skipping it.
+
+        Returns:
+            This inventory, for chaining.
         """
-        :param path: if equals is None loads default inventory. Else load from path
+        return self._load(path, strict=strict, quiet=False)
+
+    def reload(self):
+        """Load again with the arguments of the last :meth:`load` call.
+
+        Warnings already reported by that call are logged at debug level.
         """
+        path, strict = self._load_args
+        return self._load(path, strict=strict, quiet=True)
+
+    def _load(self, path: str | Path | None, *, strict: bool, quiet: bool):
         logger.debug("Loading inventory...")
-        if path is None: # Use default inventory
-            path = ut.Config.data['DEFAULT_INVENTORY_PATH']
-        _data = ut.Yaml.load(path) or {}
-        res: list[App] = list()
-        for _app_name, _app_data in _data.get('apps', {}).items():
-            res.append(self.parse_app_item(_app_name, _app_data))
-        logger.success(f"{len(res)} app(s) loaded")
-        self._apps = list(res)
+        warn = logger.debug if quiet else logger.warning
+        self._load_args = (path, strict)
+        if path is None:
+            layers = self.configured_layers()
+        else:
+            layer_path = ut.Files.expand_path(path)
+            name = (
+                ut.Config.USER_LAYER
+                if layer_path.resolve() == ut.Config.user_inventory_path().resolve()
+                else layer_path.stem
+            )
+            layers = [InventoryLayer(name=name, path=layer_path, read_only=ut.Config.is_read_only_inventory(layer_path))]
+        for layer in layers:
+            self._load_layer(layer, strict=strict, warn=warn)
+        self._layers = layers
+        self._apps = self._resolve_layers(layers, warn=warn)
         for app in self._apps:
             app._set_inventory(self)
-        self._validate_dependencies()
+        logger.success(f"{len(self._apps)} app(s) loaded")
+        if strict:
+            self._validate_dependencies()
         self._apply_recorded_state()
         return self
 
+    def _load_layer(self, layer: InventoryLayer, *, strict: bool, warn) -> None:
+        if not layer.path.exists():
+            layer.status = 'missing'
+            if strict:
+                raise FileNotFoundError(f"[-] Inventory file not found: '{layer.path}'")
+            if layer.name != ut.Config.USER_LAYER:
+                warn(f"Skipping inventory source '{layer.name}': file not found at '{layer.path}'")
+            return
+        try:
+            data = ut.Yaml.load(layer.path)
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+            data = exc
+        apps_data = data.get('apps') if isinstance(data, dict) else None
+        if isinstance(data, Exception) or not (data is None or isinstance(data, dict)) or not (apps_data is None or isinstance(apps_data, dict)):
+            layer.status = 'invalid'
+            layer.error = str(data) if isinstance(data, Exception) else "expected an 'apps' mapping"
+            if strict:
+                raise ValueError(f"[-] Inventory '{layer.path}' is not a valid Aplet inventory: {layer.error}")
+            warn(f"Skipping inventory '{layer.name}' at '{layer.path}': {layer.error}")
+            return
+        for app_name, app_data in (apps_data or {}).items():
+            try:
+                app = self.parse_app_item(app_name, app_data)
+            except (TypeError, ValueError) as exc:
+                if strict:
+                    raise
+                detail = str(exc).removeprefix('[-] ')
+                warn(f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}")
+                continue
+            app.source = layer.name
+            layer.apps[app_name] = app
+
+    @staticmethod
+    def _resolve_layers(layers: list[InventoryLayer], *, warn) -> list[App]:
+        resolved: dict[str, App] = {}
+        for layer in layers:
+            for name, app in layer.apps.items():
+                previous = resolved.get(name)
+                app.hidden_sources = [] if previous is None else [*previous.hidden_sources, previous.source]
+                resolved[name] = app
+        for app in resolved.values():
+            if app.hidden_sources and app.source != ut.Config.USER_LAYER:
+                hidden = ', '.join(f"'{source}'" for source in app.hidden_sources)
+                warn(
+                    f"App '{app.name}' is defined by several sources: using '{app.source}', hiding {hidden}. "
+                    f"Define it in your user inventory or remove a source to settle it."
+                )
+        return list(resolved.values())
+
     def _apply_recorded_state(self) -> None:
-        recorded = self._state.load()
+        records = self._state.records()
+        defined = set()
         for app in self._apps:
-            if app.name in recorded:
-                app.installed = recorded[app.name]
+            defined.add(app.name)
+            record = records.get(app.name)
+            if record is not None:
+                app.installed = record.installed
+        self._orphans = sorted(
+            (record for name, record in records.items() if record.installed and name not in defined),
+            key=lambda record: record.name,
+        )
 
     def _normalize_metadata_token(self, token: str, *, field: str, subject: str = 'Inventory entry field') -> str:
         if not isinstance(token, str):
@@ -596,6 +804,7 @@ class AppInventory:
         *,
         show_installed: bool = False,
         installed_states: dict[App, bool] | None = None,
+        orphans: list[InstallRecord] | None = None,
     ) -> Group:
         source_apps = self._apps if apps is None else apps
         tag_groups = self.build_tag_groups(apps=source_apps)
@@ -636,6 +845,21 @@ class AppInventory:
                     title=Text(title, style='bold yellow'),
                     title_align='left',
                     border_style='yellow',
+                )
+            )
+
+        if orphans:
+            label = Text(style='white')
+            for index, record in enumerate(sorted(orphans, key=lambda item: item.name)):
+                if index > 0:
+                    label.append(', ', style='white')
+                label.append(record.name, style='bold green')
+            panels.append(
+                Panel(
+                    label,
+                    title=Text(f'orphaned ({len(orphans)})', style='bold red'),
+                    title_align='left',
+                    border_style='red',
                 )
             )
 
@@ -740,13 +964,15 @@ class AppInventory:
         *,
         show_installed: bool = False,
         installed_states: dict[App, bool] | None = None,
+        orphans: list[InstallRecord] | None = None,
     ) -> Tree:
         source_apps = self._apps if apps is None else apps
+        orphans = sorted(orphans or [], key=lambda item: item.name)
         tree_data = self.build_category_tree(apps=source_apps)
         if installed_states is None:
             installed_states = self._installed_state_map(source_apps) if show_installed or show_methods else {}
         root_label = Text('apps', style='bold')
-        root_label.append(f" ({tree_data['total_apps']})", style='dim')
+        root_label.append(f" ({tree_data['total_apps'] + len(orphans)})", style='dim')
         root = Tree(root_label)
 
         def add_nodes(parent: Tree, nodes: dict[str, dict[str, object]]) -> None:
@@ -793,6 +1019,12 @@ class AppInventory:
                         installed=installed_states.get(app),
                     )
                 )
+        if orphans:
+            branch = root.add(Text('orphaned', style='bold red').append(f' ({len(orphans)})', style='dim'))
+            for record in orphans:
+                leaf = Text(record.name, style='bold green')
+                leaf.append(f' ({orphan_status(record)})', style='red')
+                branch.add(leaf)
         return root
 
     def search(self, name: str) -> App | None:
@@ -1155,9 +1387,25 @@ class AppInventory:
             return self._is_installed_via_named_manager(app, method_name)
         return self.is_app_installed(app)
 
-    def _set_installed_state(self, app: App, installed: bool) -> None:
-        app.installed = installed
-        self._state.set_installed(app.name, installed)
+    def _record_install(self, app: App, method_name: str, *, venv: str | None = None) -> None:
+        """Record a successful install of ``app`` through ``method_name`` with its provenance."""
+        app.installed = True
+        if method_name in app.managers:
+            target_mgr = app.managers[method_name]
+            self._state.record_install(
+                app.name,
+                source=app.source,
+                method=method_name,
+                package=self._get_manager_candidate(app, target_mgr),
+                manager=dict(target_mgr),
+                venv=venv if method_name == 'pip' else None,
+            )
+            return
+        self._state.record_install(app.name, source=app.source, method=method_name)
+
+    def _record_uninstall(self, app: App) -> None:
+        app.installed = False
+        self._state.record_uninstall(app.name)
 
     def _normalize_script_status(self, status: int | None) -> int:
         return SCRIPT_OK if status is None else status
@@ -1212,10 +1460,29 @@ class AppInventory:
         version_specifier: str | None = None,
         venv: str | None = None,
     ) -> None:
-        managers = _get_managers()
         target_mgr = app.managers[manager_name]
         candidate = self._get_manager_candidate(app, target_mgr)
-        manager = managers[manager_name]
+        self._uninstall_via_manager_settings(
+            manager_name,
+            target_mgr,
+            candidate,
+            remove_repo=remove_repo,
+            version_specifier=version_specifier,
+            venv=venv,
+        )
+
+    def _uninstall_via_manager_settings(
+        self,
+        manager_name: str,
+        target_mgr: dict[str, str],
+        candidate: str,
+        *,
+        remove_repo: bool = False,
+        version_specifier: str | None = None,
+        venv: str | None = None,
+    ) -> None:
+        """Remove ``candidate`` with ``manager_name`` using explicit manager settings."""
+        manager = _get_managers()[manager_name]
         if manager_name == 'pip':
             manager.uninstall_target(target_mgr, candidate, version_specifier=version_specifier, venv=venv)
         else:
@@ -1330,9 +1597,14 @@ class AppInventory:
                 return SCRIPT_OK
 
             missing_dependencies, unresolved_dependencies = self._missing_dependencies(app)
-            missing_dependency_names = [dependency.name for dependency in missing_dependencies] + unresolved_dependencies
+            if unresolved_dependencies:
+                logger.error(
+                    f"'{app.name}' depends on app(s) that no inventory defines: {', '.join(unresolved_dependencies)}"
+                )
+                return SCRIPT_ERROR
+            missing_dependency_names = [dependency.name for dependency in missing_dependencies]
             if missing_dependency_names:
-                if not needed or unresolved_dependencies:
+                if not needed:
                     logger.warning(f"Missing dependencies: {', '.join(missing_dependency_names)}")
                     return SCRIPT_OK
                 for dependency in missing_dependencies:
@@ -1364,7 +1636,7 @@ class AppInventory:
                 )
                 if status != SCRIPT_OK:
                     return status
-                self._set_installed_state(app, True)
+                self._record_install(app, selected_method, venv=venv)
                 logger.success(f"Installed '{app.name}'")
                 return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods)
 
@@ -1375,7 +1647,7 @@ class AppInventory:
                 if status == SCRIPT_ERROR:
                     logger.error(f"Failed to install '{app.name}'")
                 return status
-            self._set_installed_state(app, True)
+            self._record_install(app, selected_method)
             logger.success(f"Installed '{app.name}'")
             return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods)
         finally:
@@ -1418,6 +1690,12 @@ class AppInventory:
         return final_status
 
     def uninstall(self, *targets: str | App | list[str | App], remove_repo: bool = False, venv: str | None = None) -> int:
+        """Uninstall each target, following the recorded install method when known.
+
+        Targets that no layer defines are matched against :attr:`orphans`;
+        orphans installed through a package manager are removed with the
+        recorded package name and manager settings.
+        """
         flattened = self._flatten_targets(targets)
         if len(flattened) == 0:
             logger.warning("Specify a package to uninstall")
@@ -1425,45 +1703,156 @@ class AppInventory:
         warned_methods: set[str] = set()
         final_status = SCRIPT_OK
         for target in flattened:
-            app, version_specifier, _lookup_target = self._resolve_target_request(target)
+            app, version_specifier, lookup_target = self._resolve_target_request(target)
             if app is None:
-                logger.warning(f"No match for '{target}'")
-                continue
-            selected_method = self._select_uninstall_method(app)
-            if selected_method is None:
-                logger.warning(f"No uninstallation method available for '{app.name}' on this host")
-                continue
-            if venv is not None and selected_method != 'pip':
-                self._warn_ignored_venv(selected_method, warned_methods)
-            if selected_method in app.managers:
-                status, _ = self._run_manager_operation(
-                    'uninstall',
-                    app,
-                    selected_method,
-                    lambda: self._uninstall_via_named_manager(app, selected_method, remove_repo=remove_repo, version_specifier=version_specifier, venv=venv),
+                orphan = self.get_orphan(lookup_target) if isinstance(lookup_target, str) else None
+                if orphan is None:
+                    logger.warning(f"No match for '{target}'")
+                    continue
+                status = self._uninstall_orphan(
+                    orphan,
+                    remove_repo=remove_repo,
+                    version_specifier=version_specifier,
+                    venv=venv,
+                    warned_methods=warned_methods,
                 )
-                if status == SCRIPT_INTERRUPTED:
-                    return SCRIPT_INTERRUPTED
-                if status == SCRIPT_ERROR:
-                    final_status = SCRIPT_ERROR
-                    continue
             else:
-                status = self._normalize_script_status(self._run_uninstaller(app, selected_method))
-                if status == SCRIPT_INTERRUPTED:
-                    return SCRIPT_INTERRUPTED
-                if status == SCRIPT_ERROR:
-                    logger.error(f"Failed to remove '{app.name}'")
-                    final_status = SCRIPT_ERROR
-                    continue
-            self._set_installed_state(app, False)
-            logger.success(f"Removed '{app.name}'")
+                status = self._uninstall_app(
+                    app,
+                    remove_repo=remove_repo,
+                    version_specifier=version_specifier,
+                    venv=venv,
+                    warned_methods=warned_methods,
+                )
+            if status == SCRIPT_INTERRUPTED:
+                return SCRIPT_INTERRUPTED
+            if status == SCRIPT_ERROR:
+                final_status = SCRIPT_ERROR
         return final_status
 
-_SKIP_DIRS = frozenset({
-    '.cache', '.cargo', '.local', '.npm', '.rustup',
-    '.venv', 'venv', 'node_modules', '__pycache__',
-    '.Trash', '.git', '.svn', '.gradle', '.m2', 'Code - OSS'
-})
+    def _uninstall_app(
+        self,
+        app: App,
+        *,
+        remove_repo: bool,
+        version_specifier: str | None,
+        venv: str | None,
+        warned_methods: set[str],
+    ) -> int:
+        record = self._state.record(app.name)
+        if record is not None and record.installed and record.via_manager:
+            if record.source is not None and record.source != app.source:
+                logger.info(
+                    f"'{app.name}' was installed from '{record.source}' through '{record.method}'; "
+                    f"removing that installation"
+                )
+            status = self._uninstall_recorded_package(
+                app.name,
+                record,
+                remove_repo=remove_repo,
+                version_specifier=version_specifier,
+                venv=venv,
+                warned_methods=warned_methods,
+            )
+            if status == SCRIPT_OK:
+                self._record_uninstall(app)
+                logger.success(f"Removed '{app.name}'")
+            return status
+
+        selected_method = None
+        if record is not None and record.installed and record.method is not None and record.source is not None:
+            if record.source != app.source:
+                logger.warning(
+                    f"'{app.name}' was installed from '{record.source}' through '{record.method}', "
+                    f"but is now defined by '{app.source}'; no uninstaller was run"
+                )
+                return SCRIPT_OK
+            if record.method in app.uninstallers:
+                selected_method = record.method
+        if selected_method is None:
+            selected_method = self._select_uninstall_method(app)
+        if selected_method is None:
+            logger.warning(f"No uninstallation method available for '{app.name}' on this host")
+            return SCRIPT_OK
+        if venv is not None and selected_method != 'pip':
+            self._warn_ignored_venv(selected_method, warned_methods)
+        if selected_method in app.managers:
+            status, _ = self._run_manager_operation(
+                'uninstall',
+                app,
+                selected_method,
+                lambda: self._uninstall_via_named_manager(app, selected_method, remove_repo=remove_repo, version_specifier=version_specifier, venv=venv),
+            )
+            if status != SCRIPT_OK:
+                return status
+        else:
+            status = self._normalize_script_status(self._run_uninstaller(app, selected_method))
+            if status != SCRIPT_OK:
+                if status == SCRIPT_ERROR:
+                    logger.error(f"Failed to remove '{app.name}'")
+                return status
+        self._record_uninstall(app)
+        logger.success(f"Removed '{app.name}'")
+        return SCRIPT_OK
+
+    def _uninstall_recorded_package(
+        self,
+        app_name: str,
+        record: InstallRecord,
+        *,
+        remove_repo: bool,
+        version_specifier: str | None,
+        venv: str | None,
+        warned_methods: set[str],
+    ) -> int:
+        """Remove the package recorded in ``record`` without using any inventory definition."""
+        if venv is not None and record.method != 'pip':
+            self._warn_ignored_venv(record.method, warned_methods)
+        status, _ = self._run_manager_operation(
+            'uninstall',
+            App(app_name),
+            record.method,
+            lambda: self._uninstall_via_manager_settings(
+                record.method,
+                dict(record.manager or {}),
+                record.package or app_name,
+                remove_repo=remove_repo,
+                version_specifier=version_specifier,
+                venv=venv if venv is not None else record.venv,
+            ),
+        )
+        return status
+
+    def _uninstall_orphan(
+        self,
+        orphan: InstallRecord,
+        *,
+        remove_repo: bool,
+        version_specifier: str | None,
+        venv: str | None,
+        warned_methods: set[str],
+    ) -> int:
+        if not orphan.via_manager:
+            origin = f" from '{orphan.source}'" if orphan.source else ''
+            method = f" through '{orphan.method}'" if orphan.method else ''
+            logger.warning(
+                f"'{orphan.name}' has no definition in any inventory; it was installed{origin}{method}. "
+                f"Nothing was uninstalled"
+            )
+            return SCRIPT_OK
+        status = self._uninstall_recorded_package(
+            orphan.name,
+            orphan,
+            remove_repo=remove_repo,
+            version_specifier=version_specifier,
+            venv=venv,
+            warned_methods=warned_methods,
+        )
+        if status == SCRIPT_OK:
+            self._state.remove(orphan.name)
+            self._orphans = [record for record in self._orphans if record.name != orphan.name]
+            logger.success(f"Removed '{orphan.name}'")
+        return status
 
 
 def is_inventory_file(path: str | Path) -> bool:
@@ -1491,34 +1880,3 @@ def is_inventory_file(path: str | Path) -> bool:
     except (yaml.YAMLError, PermissionError, UnicodeDecodeError, OSError):
         # Ignore parsing, permission, and binary file errors
         return False
-
-
-def discover_inventories(search_root: Path | None = None) -> list[Path]:
-    """Discover Aplet inventory files below a directory.
-
-    Args:
-        search_root: Directory to scan. Defaults to the current user's home
-            directory.
-
-    Returns:
-        A list of matching inventory file paths.
-    """
-    if search_root is None:
-        search_root = Path.home()
-    results: list[Path] = []
-
-    def _walk(root: Path) -> None:
-        try:
-            for entry in root.iterdir():
-                if entry.is_dir():
-                    if entry.name in _SKIP_DIRS:
-                        continue
-                    _walk(entry)
-                elif entry.suffix in ('.yml', '.yaml'):
-                    if is_inventory_file(entry):
-                        results.append(entry)
-        except PermissionError:
-            pass
-
-    _walk(search_root)
-    return results

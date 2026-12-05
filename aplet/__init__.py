@@ -5,7 +5,7 @@ exported here are the supported library entry points for loading and working
 with inventory data from Python.
 """
 
-from .inventory import App, AppInventory, discover_inventories, is_inventory_file
+from .inventory import App, AppInventory, InventoryLayer, is_inventory_file
 from .runners import Action, Probe, Script
 
 
@@ -13,20 +13,21 @@ __all__ = [
     'Action',
     'App',
     'AppInventory',
+    'InventoryLayer',
     'Probe',
     'Script',
-    'discover_inventories',
     'is_inventory_file',
     'load_inventory',
 ]
 
 
 def load_inventory(path=None) -> AppInventory:
-    """Load an Aplet inventory file.
+    """Load the Aplet catalog.
 
     Args:
-        path: Optional path to an inventory YAML file. When omitted, Aplet uses
-            the configured default inventory path.
+        path: Optional path to an inventory YAML file to load as the only
+            layer. When omitted, Aplet combines the registered inventory
+            sources and the user inventory.
 
     Returns:
         A loaded :class:`aplet.inventory.AppInventory` instance.

@@ -15,6 +15,26 @@ apps:
         candidate: org.mozilla.firefox
 ```
 
+## Inventory Layers
+
+Aplet combines several inventories into one catalog. From lowest to highest priority:
+
+1. The registered sources, in the order of `INVENTORY_SOURCES` in the config file. By default this is only `builtin`, the inventory bundled with Aplet. See [](configuration.md).
+2. Your user inventory, `inventory.yml` next to the config file (`~/.config/aplet/inventory.yml` on Linux). It is always active and always wins.
+
+Every app from every layer is listed and installable by name. Dependencies can name apps from any layer.
+
+When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
+
+- An entry in your user inventory overriding a source is intentional: Aplet reports it when you add it and stays quiet afterwards.
+- Two sources defining the same app, without a user entry, produce a warning on every run naming the winner and the hidden sources. Define the app in your user inventory, or remove a source, to settle it.
+
+A broken layer does not stop Aplet:
+
+- A missing or unreadable source file, or a file without an `apps` mapping, is skipped with a warning; `aplet inv source list` shows its status.
+- An invalid app entry is skipped with a warning naming the layer and the app; the other entries of that layer are kept. `aplet inv add` still rejects invalid entries.
+- An app whose dependency no layer defines is listed normally, but `aplet install` of that app fails with an error naming the missing dependency.
+
 ## App Fields
 
 Supported top-level app fields include:
@@ -46,20 +66,30 @@ Aplet records whether each app is installed in a state file kept outside the inv
 apps:
   docker:
     installed: true
+    source: builtin       # layer whose definition was used
+    method: apt           # package manager or custom installer used
+    package: docker.io    # package-manager installs only
+    manager: {}           # manager settings used, package-manager installs only
+  mytool:
+    installed: true
+    source: user
+    method: linux
   htop:
     installed: false
 ```
 
-- A successful `aplet install` records the app as installed; a successful `aplet uninstall` records it as not installed.
-- Entries are keyed by app name and shared across inventories: switching inventories with `aplet inv set` keeps the recorded state for apps with the same name.
+- A successful `aplet install` records the app as installed, together with the layer and method used. A successful `aplet uninstall` records it as not installed.
+- Entries are keyed by app name and apply to whichever layer currently defines that name, so moving a definition between layers keeps its recorded state.
+- `aplet uninstall` follows the recorded method: a package-manager install is removed with the recorded package and settings; a custom-installer install runs the uninstaller of the same name only while the same layer still defines the app. Without a recorded method, the uninstall method is selected from the current definition.
+- An app recorded as installed that no layer defines is **orphaned**. Orphans appear in every `aplet inv list` view. Orphans installed through a package manager can still be uninstalled; the others are reported and left untouched.
 - A recorded value takes precedence over detection. Without one, Aplet falls back to probes, manager queries, and `PATH` lookup. `aplet install -f` still bypasses the installed check.
 - The file is machine-written. If it cannot be parsed, Aplet warns, names the file, and continues as if no state were recorded.
 
 ## Editing The Inventory
 
-The inventory is a human-authored file. Install, uninstall, and other runtime operations never modify it.
+Inventories are human-authored files. Install, uninstall, and other runtime operations never modify them.
 
-`aplet inv add --source <file>` and `aplet inv rm <name>` edit the file in place and preserve comments, blank lines, `|` block scalars, and entry order:
+`aplet inv add --source <file>` and `aplet inv rm <name>` edit your user inventory, or the file given with `--inventory PATH`, in place. The built-in inventory is read-only. Edits preserve comments, blank lines, `|` block scalars, and entry order:
 
 - `inv add` appends the new app to the end of `apps`, together with the comments inside its definition in the source file. With `--force`, an existing app is replaced in its original position.
 - `inv rm` removes only that app's entry. Comments placed directly after the removed entry, before the next app, belong to the removed entry and are removed with it.

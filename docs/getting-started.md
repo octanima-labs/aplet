@@ -28,8 +28,11 @@ aplet --help
 Aplet creates user runtime files when needed:
 
 - Config: `~/.config/aplet/aplet.conf`
-- Default inventory: `~/.local/share/aplet/inventory.yml`
+- User inventory: `~/.config/aplet/inventory.yml`, created on the first `aplet inv add` or `aplet inv edit`
+- Install state: `~/.local/state/aplet/state.yml`
 - Logs: `~/.local/state/aplet/aplet.log`
+
+Paths are for Linux; see [](configuration.md) for other platforms. Out of the box, `aplet inv` lists the inventory bundled with Aplet; your own apps go in the user inventory, and shared inventories are added with `aplet inv source add`.
 
 For local smoke tests that should not read or write the real home directory, run commands with `HOME=$PWD`:
 

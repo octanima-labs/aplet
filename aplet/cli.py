@@ -2,9 +2,8 @@ from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from pathlib import Path
 from rich.console import Console
 
-import shutil
 from . import utils as ut
-from .inventory import AppInventory
+from .inventory import AppInventory, is_inventory_file, orphan_details, orphan_label
 from .inventory_file import InventoryFile
 from .runners import SCRIPT_INTERRUPTED
 
@@ -18,6 +17,13 @@ def initialize_runtime(load_inventory: bool = True, log_level: str = 'INFO') -> 
     if not ut.Config.data:
         ut.Config.load()
     ut.configure_logging(level=log_level)
+    if ut.Config.obsolete_inventory_path is not None:
+        obsolete = ut.Config.obsolete_inventory_path
+        logger.warning(
+            f"Config key '{ut.Config.OBSOLETE_INVENTORY_KEY}' is no longer used (value: '{obsolete}'). "
+            f"Register that inventory with 'aplet inv source add NAME {obsolete}', or move it to "
+            f"'{ut.Config.user_inventory_path()}', then remove the key from '{ut.Config.FILE}'"
+        )
     if load_inventory and INVENTORY is None:
         INVENTORY = AppInventory().load()
     return INVENTORY
@@ -29,6 +35,15 @@ def _log_level_from_verbosity(verbosity: int) -> str:
     if verbosity == 1:
         return 'DEBUG'
     return 'TRACE'
+
+
+def _add_inventory_target_argument(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        '--inventory',
+        dest='inventory_path',
+        metavar='PATH',
+        help='modify this local inventory file instead of your user inventory',
+    )
 
 
 def cli_parser() -> ArgumentParser:
@@ -129,8 +144,10 @@ def cli_parser() -> ArgumentParser:
         aliases=['inv'],
         help='list, search, or modify the inventory',
         description=(
-            'List inventory entries, search by name/category/tag, or modify the '
-            'inventory file. With no subcommand, all entries are shown.'
+            'List inventory entries, search by name/category/tag, modify your '
+            'inventory, or manage inventory sources. Apps from every source and '
+            'from your user inventory are combined. With no subcommand, all '
+            'entries are shown.'
         ),
         epilog=(
             'Examples:\n'
@@ -141,11 +158,9 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory edit\n'
             '  aplet inventory rm firefox\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
-            '  aplet inventory set\n'
-            '  aplet inventory set ~/my-inventory.yml\n'
-            '  aplet inventory set builtin\n'
-            '  aplet inventory new ~/my-inventory.yml\n'
-            '  aplet inventory new ~/my-inventory.yml --inherit'
+            '  aplet inventory new ~/shared/alice.yml\n'
+            '  aplet inventory source add alice ~/shared/alice.yml\n'
+            '  aplet inventory source list'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
@@ -156,7 +171,10 @@ def cli_parser() -> ArgumentParser:
     inv_list_parser = inv_subparsers.add_parser(
         'list',
         help='list all inventory entries',
-        description='List all app entries in the inventory file.',
+        description=(
+            'List all app entries from every inventory layer, plus orphaned apps: '
+            'apps recorded as installed that no inventory defines anymore.'
+        ),
         epilog=(
             'Examples:\n'
             '  aplet inventory list\n'
@@ -275,12 +293,16 @@ def cli_parser() -> ArgumentParser:
 
     inv_rm_parser = inv_subparsers.add_parser(
         'rm',
-        help='remove an app from the inventory',
-        description='Remove a single app entry from the inventory file.',
+        help='remove an app from your inventory',
+        description=(
+            'Remove a single app entry from your user inventory, or from the '
+            'inventory given with --inventory.'
+        ),
         epilog=(
             'Examples:\n'
             '  aplet inventory rm firefox\n'
-            '  aplet inventory rm firefox --force'
+            '  aplet inventory rm firefox --force\n'
+            '  aplet inventory rm neovim --inventory ~/shared/alice.yml'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
@@ -288,34 +310,43 @@ def cli_parser() -> ArgumentParser:
     inv_rm_parser.add_argument(
         '-f', '--force', action='store_true', help='remove without prompting for confirmation'
     )
+    _add_inventory_target_argument(inv_rm_parser)
 
-    inv_subparsers.add_parser(
+    inv_edit_parser = inv_subparsers.add_parser(
         'edit',
-        help='open the inventory file in your editor',
-        description='Open the inventory file in your editor.',
+        help='open your inventory in your editor',
+        description=(
+            'Open your user inventory in your editor, creating it when missing, '
+            'or open the inventory given with --inventory.'
+        ),
         epilog=(
             'Examples:\n'
-            '  aplet inventory edit'
+            '  aplet inventory edit\n'
+            '  aplet inventory edit --inventory ~/shared/alice.yml'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
+    _add_inventory_target_argument(inv_edit_parser)
 
     inv_add_parser = inv_subparsers.add_parser(
         'add',
-        help='add an app to the inventory from YAML',
+        help='add an app to your inventory from YAML',
         description=(
-            'Add a single app entry from a YAML file. The source file must contain '
-            'exactly one inventory item.'
+            'Add a single app entry from a YAML file to your user inventory, '
+            'creating it when missing, or to the inventory given with --inventory. '
+            'The source file must contain exactly one inventory item. An app that '
+            'another source defines is overridden by your entry.'
         ),
         epilog=(
             'Examples:\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
-            '  aplet inventory add --source ./tmp/new-app.yaml --force'
+            '  aplet inventory add --source ./tmp/new-app.yaml --force\n'
+            '  aplet inventory add --source ./neovim.yml --inventory ~/shared/alice.yml'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
     inv_add_parser.add_argument(
-        '-f', '--force', action='store_true', help='overwrite an existing entry if needed'
+        '-f', '--force', action='store_true', help='replace an entry that the target inventory already defines'
     )
     inv_add_parser.add_argument(
         '-s',
@@ -323,34 +354,18 @@ def cli_parser() -> ArgumentParser:
         help='path to a YAML file with exactly one inventory item',
     )
 
-    inv_set_parser = inv_subparsers.add_parser(
-        'set',
-        help='set the active inventory file',
-        description='Set the active inventory file by path, index, or choose interactively.',
-        epilog=(
-            'Examples:\n'
-            '  aplet inv set\n'
-            '  aplet inv set ~/my-inventory.yml\n'
-            '  aplet inv set 1\n'
-            '  aplet inv set builtin'
-        ),
-        formatter_class=RawDescriptionHelpFormatter,
-    )
-    inv_set_parser.add_argument(
-        'target',
-        nargs='?',
-        metavar='PATH|INDEX|builtin',
-        help='path to an inventory file, index from discovered list, or "builtin"',
-    )
+    _add_inventory_target_argument(inv_add_parser)
 
     inv_new_parser = inv_subparsers.add_parser(
         'new',
         help='create a new inventory file',
-        description='Create a new inventory file and point the config to it.',
+        description=(
+            'Create a new, empty inventory file. The file is not registered as a '
+            'source; register it with "aplet inventory source add" to use its apps.'
+        ),
         epilog=(
             'Examples:\n'
-            '  aplet inv new ~/my-inventory.yml\n'
-            '  aplet inv new ~/my-inventory.yml --inherit'
+            '  aplet inv new ~/shared/alice.yml'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
@@ -359,10 +374,47 @@ def cli_parser() -> ArgumentParser:
         metavar='INVENTORY_PATH',
         help='path to the new inventory file (must end in .yml or .yaml)',
     )
-    inv_new_parser.add_argument(
-        '-i', '--inherit',
-        action='store_true',
-        help='copy the current inventory contents into the new file',
+
+    inv_source_parser = inv_subparsers.add_parser(
+        'source',
+        help='manage inventory sources',
+        description=(
+            'Register, unregister, or list inventory sources. Apps from every '
+            'source are combined; when two sources define the same app, the one '
+            'registered later wins. Your user inventory always wins over sources.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet inv source list\n'
+            '  aplet inv source add alice ~/shared/alice.yml\n'
+            '  aplet inv source add builtin\n'
+            '  aplet inv source rm alice'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    source_subparsers = inv_source_parser.add_subparsers(
+        dest='source_cmd', required=True, title='source commands'
+    )
+    source_add_parser = source_subparsers.add_parser(
+        'add',
+        help='register an inventory source',
+        description=(
+            'Register a local inventory file as the highest-priority source. '
+            '"builtin" without a path registers the inventory bundled with Aplet.'
+        ),
+    )
+    source_add_parser.add_argument('name', metavar='NAME', help='unique source name (lowercase letters, digits, - or _)')
+    source_add_parser.add_argument('path', metavar='PATH', nargs='?', help='path to an Aplet inventory file')
+    source_rm_parser = source_subparsers.add_parser(
+        'rm',
+        help='unregister an inventory source',
+        description='Unregister a source. Its file and installed apps are left untouched.',
+    )
+    source_rm_parser.add_argument('name', metavar='NAME', help='source name to unregister')
+    source_subparsers.add_parser(
+        'list',
+        help='list inventory sources',
+        description='List sources from lowest to highest priority, followed by your user inventory.',
     )
 
     conf_parser = subparsers.add_parser(
@@ -449,19 +501,21 @@ def _print_inventory_list(
     icons: bool = False,
     all_methods: bool = False,
     installed_state_map=None,
+    orphans=(),
 ) -> None:
-    if not apps:
+    if not apps and not orphans:
         ut.Display.print_list()
         return
     icon_resolver = ut.IconResolver() if icons else None
     installed_states = _installed_state_list(apps, installed_state_map)
+    orphan_values = [orphan_details(record) if detailed else orphan_label(record) for record in orphans]
     if detailed:
         values = [
             _inventory_detail_with_icon(app, icon_resolver, installed=installed)
             if icon_resolver else app.inventory_details(installed=installed)
             for app, installed in zip(apps, installed_states)
         ]
-        ut.Display.print_list(values)
+        ut.Display.print_list(values + orphan_values)
         return
     if tag_labels:
         values = [
@@ -470,7 +524,7 @@ def _print_inventory_list(
         ]
         if icon_resolver:
             values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-        ut.Display.print_list(values)
+        ut.Display.print_list(values + orphan_values)
         return
     if all_methods:
         values = [
@@ -484,7 +538,7 @@ def _print_inventory_list(
         ]
         if icon_resolver:
             values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-        ut.Display.print_list(values)
+        ut.Display.print_list(values + orphan_values)
         return
     values = [
         app.inventory_label(
@@ -496,7 +550,7 @@ def _print_inventory_list(
     ]
     if icon_resolver:
         values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-    ut.Display.print_list(values)
+    ut.Display.print_list(values + orphan_values)
 
 
 def _handle_new(args):
@@ -508,88 +562,175 @@ def _handle_new(args):
     if new_path.exists():
         logger.warning(f"File already exists: '{new_path}'")
         return
-    new_path.parent.mkdir(parents=True, exist_ok=True)
-    if args.inherit:
-        current = ut.Config.data['DEFAULT_INVENTORY_PATH']
-        if not current.exists():
-            logger.warning(f"Current inventory not found: '{current}'")
-            return
-        shutil.copy2(current, new_path)
-    else:
-        new_path.write_text('### APLET INVENTORY ###\napps: {}\n')
-    ut.Config.set_inventory_path(new_path)
+    InventoryFile.create(new_path)
     logger.success(f"Created new inventory at '{new_path}'")
+    logger.info(f"Register it to use its apps: aplet inv source add NAME {new_path}")
 
 
-def _handle_set(args):
-    from .inventory import is_inventory_file, discover_inventories
+def _edit_target(args, *, create: bool) -> Path | None:
+    """Return the inventory file an edit command modifies, or ``None`` when it is refused.
 
-    target = args.target
+    Without ``--inventory`` the target is the user inventory, created first
+    when ``create`` is true. With ``--inventory`` the file must be an existing,
+    writable Aplet inventory.
+    """
+    raw_path = getattr(args, 'inventory_path', None)
+    if raw_path is None:
+        target = ut.Config.user_inventory_path()
+        if create and not target.exists():
+            InventoryFile.create(target)
+            logger.info(f"Created your user inventory at '{target}'")
+        return target
+    target = ut.Files.expand_path(raw_path)
+    if ut.Config.is_read_only_inventory(target):
+        logger.warning(f"The built-in inventory is read-only: '{raw_path}'")
+        return None
+    if not target.exists():
+        logger.warning(f"Inventory file not found: '{raw_path}'")
+        return None
+    if not is_inventory_file(target):
+        logger.warning(f"Not an Aplet inventory file: '{raw_path}'")
+        return None
+    return target
 
+
+def _target_label(target: Path) -> str:
+    if target == ut.Config.user_inventory_path():
+        return 'your user inventory'
+    return f"'{target}'"
+
+
+def _overridden_source(app) -> str | None:
+    """Return the highest-priority layer below the user inventory that defines ``app``."""
+    if app is None:
+        return None
+    if app.source != ut.Config.USER_LAYER:
+        return app.source
+    return app.hidden_sources[-1] if app.hidden_sources else None
+
+
+def _handle_rm(args) -> None:
+    target = _edit_target(args, create=False)
     if target is None:
-        inventories = discover_inventories()
-        if not inventories:
-            logger.warning("No inventory files found in HOME directory")
-            return
-        current = ut.Config.data['DEFAULT_INVENTORY_PATH']
-        display_items: list[str] = []
-        for p in inventories:
-            if p == current:
-                display_items.append(f'[current] {p}')
-            else:
-                display_items.append(str(p))
-        ut.Display.print_list(display_items)
-        try:
-            choice = logger.prompt("Select inventory by index (or Enter to keep current):").strip()
-        except (KeyboardInterrupt, EOFError):
-            Console().print()
-            return
-        if not choice:
-            logger.debug("Keeping current inventory")
-            return
-        try:
-            index = int(choice) - 1
-        except ValueError:
-            logger.warning(f"Invalid index: {choice}")
-            return
-        if index < 0 or index >= len(inventories):
-            logger.warning(f"Invalid index: {choice}")
-            return
-        selected = inventories[index]
-        if selected == current:
-            logger.debug("Already using this inventory")
-            return
-        ut.Config.set_inventory_path(selected)
-        logger.success(f"Switched inventory to '{selected}'")
         return
-
-    if target.strip().lower() == 'builtin':
-        ut.Config.set_inventory_path('builtin')
-        logger.success("Switched to built-in inventory")
-        return
-
-    if target.isdigit():
-        inventories = discover_inventories()
-        if not inventories:
-            logger.warning("No inventory files found in HOME directory")
-            return
-        index = int(target) - 1
-        if index < 0 or index >= len(inventories):
-            logger.warning(f"Invalid index: {target} (found {len(inventories)} inventories)")
-            return
-        ut.Config.set_inventory_path(inventories[index])
-        logger.success(f"Switched inventory to '{inventories[index]}'")
-        return
-
-    path = ut.Files.expand_path(target)
-    if not is_inventory_file(path):
-        if path.exists():
-            logger.warning(f"Not a valid Aplet inventory file: '{target}'")
+    catalog_app = INVENTORY.get_app(args.name)
+    if args.name not in InventoryFile(target).app_names():
+        if catalog_app is not None and catalog_app.source is not None:
+            logger.warning(
+                f"'{args.name}' is defined by '{catalog_app.source}', not by {_target_label(target)}; nothing was removed"
+            )
         else:
-            logger.warning(f"File not found: '{target}'")
+            logger.warning(f"No app match for '{args.name}' in {_target_label(target)}")
         return
-    ut.Config.set_inventory_path(path)
-    logger.success(f"Switched inventory to '{path}'")
+    if not args.force:
+        answer = logger.prompt(f"Remove '{args.name}' from {_target_label(target)}? [y/N]:").strip().lower()
+        if answer not in {'y', 'yes'}:
+            logger.debug('Removal cancelled')
+            return
+    InventoryFile(target).remove(args.name)
+    logger.success(f"Removed '{args.name}' from inventory")
+    target_layer = INVENTORY.layer_for_path(target)
+    if (
+        catalog_app is not None
+        and target_layer is not None
+        and catalog_app.source == target_layer.name
+        and catalog_app.hidden_sources
+    ):
+        logger.info(f"The definition of '{args.name}' from '{catalog_app.hidden_sources[-1]}' is now active")
+    INVENTORY.reload()
+
+
+def _handle_add(args) -> None:
+    if args.source is None:
+        logger.error('Interactive inventory add is not implemented yet')
+        return
+    source_path = Path(args.source)
+    if not source_path.exists():
+        logger.warning(f"Source file not found: '{args.source}'")
+        return
+    if source_path.suffix.lower() not in {'.yml', '.yaml'}:
+        logger.warning(f"Source must be a YAML file: '{args.source}'")
+        return
+    source_data = ut.Yaml.load(source_path)
+    if not isinstance(source_data, dict) or len(source_data) != 1:
+        logger.warning(f"Source must contain exactly one inventory item: '{args.source}'")
+        return
+    app_name, app_data = next(iter(source_data.items()))
+    try:
+        INVENTORY.parse_app_item(app_name, app_data)
+    except (TypeError, ValueError) as exc:
+        logger.warning(str(exc))
+        return
+    target = _edit_target(args, create=True)
+    if target is None:
+        return
+    if app_name in InventoryFile(target).app_names() and not args.force:
+        logger.error(f"App '{app_name}' already defined in {_target_label(target)}; use --force to replace it")
+        return
+    overridden = (
+        _overridden_source(INVENTORY.get_app(app_name))
+        if target == ut.Config.user_inventory_path() else None
+    )
+    InventoryFile(target).add_from_source(app_name, source_path)
+    logger.success(f"Added '{app_name}' to inventory")
+    if overridden is not None:
+        logger.info(f"'{app_name}' in your user inventory overrides the definition from '{overridden}'")
+    INVENTORY.reload()
+
+
+def _handle_source(args) -> None:
+    if args.source_cmd == 'list':
+        _print_sources()
+        return
+    if args.source_cmd == 'rm':
+        try:
+            removed = ut.Config.remove_source(args.name)
+        except KeyError:
+            logger.warning(f"No inventory source named '{args.name}'")
+            return
+        logger.success(f"Unregistered inventory source '{removed.name}'")
+        return
+    name, path = args.name, args.path
+    if name != ut.Config.BUILTIN_SOURCE or path is not None:
+        if path is None:
+            logger.warning(f"Source '{name}' needs the path of an inventory file")
+            return
+        expanded = ut.Files.expand_path(path)
+        if not expanded.exists():
+            logger.warning(f"File not found: '{path}'")
+            return
+        if not is_inventory_file(expanded):
+            logger.warning(f"Not an Aplet inventory file: '{path}'")
+            return
+    try:
+        added = ut.Config.add_source(name, path)
+    except ValueError as exc:
+        logger.warning(str(exc).removeprefix('[-] '))
+        return
+    logger.success(f"Registered inventory source '{added.name}' at '{added.path}'")
+
+
+def _print_sources() -> None:
+    layers = {layer.name: layer for layer in INVENTORY.layers}
+    status_labels = {'ok': 'loaded', 'missing': 'file not found', 'invalid': 'invalid'}
+    rows: list[str] = []
+    for source in ut.Config.sources():
+        layer = layers.get(source.name)
+        location = ut.Config.BUILTIN_SOURCE if source.builtin else str(source.path)
+        if layer is None:
+            rows.append(f"{ut.Display.bold(source.name)}  {location}  ({ut.Display.color_dim('not loaded')})")
+            continue
+        status = status_labels.get(layer.status, layer.status)
+        rows.append(f"{ut.Display.bold(source.name)}  {location}  ({len(layer.apps)} apps, {status})")
+    user_layer = layers.get(ut.Config.USER_LAYER)
+    user_path = ut.Config.user_inventory_path()
+    if user_layer is None or user_layer.status == 'missing':
+        user_status = 'not created yet'
+    else:
+        user_status = f"{len(user_layer.apps)} apps, {status_labels.get(user_layer.status, user_layer.status)}"
+    rows.append(f"{ut.Display.bold(ut.Config.USER_LAYER)}  {user_path}  ({user_status})")
+    print('Inventory layers, lowest priority first:')
+    ut.Display.print_list(rows)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -602,55 +743,21 @@ def _main(argv: list[str] | None = None) -> int:
 
     if ARGS.cmd in {'inventory', 'inv'}:
         if ARGS.inv_cmd == 'edit':
-            ut.Files.open_file(ut.Config.data['DEFAULT_INVENTORY_PATH'])
+            target = _edit_target(ARGS, create=True)
+            if target is not None:
+                ut.Files.open_file(target)
             return 0
         if ARGS.inv_cmd == 'rm':
-            app = INVENTORY.get_app(ARGS.name)
-            if app is None:
-                logger.warning(f"No app match for '{ARGS.name}'")
-                return 0
-            if not ARGS.force:
-                answer = logger.prompt(f"Remove '{app.name}' from inventory? [y/N]:").strip().lower()
-                if answer not in {'y', 'yes'}:
-                    logger.debug('Removal cancelled')
-                    return 0
-            INVENTORY.remove_app(app)
-            InventoryFile(ut.Config.data['DEFAULT_INVENTORY_PATH']).remove(app.name)
-            logger.success(f"Removed '{app.name}' from inventory")
+            _handle_rm(ARGS)
             return 0
         if ARGS.inv_cmd == 'add':
-            if ARGS.source is None:
-                logger.error('Interactive inventory add is not implemented yet')
-                return 0
-            source_path = Path(ARGS.source)
-            if not source_path.exists():
-                logger.warning(f"Source file not found: '{ARGS.source}'")
-                return 0
-            if source_path.suffix.lower() not in {'.yml', '.yaml'}:
-                logger.warning(f"Source must be a YAML file: '{ARGS.source}'")
-                return 0
-            source_data = ut.Yaml.load(source_path)
-            if not isinstance(source_data, dict) or len(source_data) != 1:
-                logger.warning(f"Source must contain exactly one inventory item: '{ARGS.source}'")
-                return 0
-            app_name, app_data = next(iter(source_data.items()))
-            try:
-                app = INVENTORY.parse_app_item(app_name, app_data)
-            except (TypeError, ValueError) as exc:
-                logger.warning(str(exc))
-                return 0
-            if not INVENTORY.add_app(app, force=ARGS.force):
-                return 0
-            InventoryFile(ut.Config.data['DEFAULT_INVENTORY_PATH']).add_from_source(app.name, source_path)
-            logger.success(f"Added '{app.name}' to inventory")
+            _handle_add(ARGS)
             return 0
-
-        if ARGS.inv_cmd == 'set':
-            _handle_set(ARGS)
-            return 0
-
         if ARGS.inv_cmd == 'new':
             _handle_new(ARGS)
+            return 0
+        if ARGS.inv_cmd == 'source':
+            _handle_source(ARGS)
             return 0
 
         if ARGS.inv_cmd == 'search':
@@ -684,6 +791,7 @@ def _main(argv: list[str] | None = None) -> int:
             installed_only=getattr(ARGS, 'installed', False),
             installed_state_map=installed_state_map,
         )
+        orphans = list(getattr(INVENTORY, 'orphans', []))
 
         if ARGS.inv_cmd == 'list' and ARGS.categories:
             icon_resolver = ut.IconResolver() if ARGS.icons else None
@@ -695,6 +803,7 @@ def _main(argv: list[str] | None = None) -> int:
                     icon_resolver=icon_resolver,
                     show_installed=True,
                     installed_states=installed_state_map,
+                    orphans=orphans,
                 )
             )
             return 0
@@ -707,6 +816,7 @@ def _main(argv: list[str] | None = None) -> int:
                     icon_resolver=icon_resolver,
                     show_installed=True,
                     installed_states=installed_state_map,
+                    orphans=orphans,
                 )
             )
             return 0
@@ -717,6 +827,7 @@ def _main(argv: list[str] | None = None) -> int:
                 detailed=True,
                 icons=ARGS.icons,
                 installed_state_map=installed_state_map,
+                orphans=orphans,
             )
             return 0
 
@@ -726,6 +837,7 @@ def _main(argv: list[str] | None = None) -> int:
                 tag_labels=True,
                 icons=ARGS.icons,
                 installed_state_map=installed_state_map,
+                orphans=orphans,
             )
             return 0
 
@@ -735,6 +847,7 @@ def _main(argv: list[str] | None = None) -> int:
                 all_methods=True,
                 icons=ARGS.icons,
                 installed_state_map=installed_state_map,
+                orphans=orphans,
             )
             return 0
 
@@ -742,6 +855,7 @@ def _main(argv: list[str] | None = None) -> int:
             list_apps,
             icons=getattr(ARGS, 'icons', False),
             installed_state_map=installed_state_map,
+            orphans=orphans,
         )
     elif ARGS.cmd == 'install':
         return INVENTORY.install(*ARGS.targets, installer=ARGS.installer, force=ARGS.force, venv=ARGS.venv, needed=ARGS.needed)

@@ -457,7 +457,7 @@ class TestCLI:
 
         modules.main.main()
 
-        assert calls == [(modules.main.ut.Config.data['DEFAULT_INVENTORY_PATH'], False)]
+        assert calls == [(modules.utils.Config.user_inventory_path(), False)]
 
     def test_main_inventory_rm_confirms_and_removes_exact_app(self, modules, monkeypatch, capsys, caplog):
         write_inventory(modules, DEMO_INVENTORY)
@@ -558,7 +558,7 @@ class TestCLI:
         class FakeInventory:
             _apps = []
 
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None):
+            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
                 assert apps == []
                 assert show_tags is False
                 assert show_methods is False
@@ -585,7 +585,7 @@ class TestCLI:
         class FakeInventory:
             _apps = []
 
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None):
+            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
                 assert apps == []
                 assert show_tags is True
                 assert show_methods is True
@@ -619,7 +619,7 @@ class TestCLI:
                 calls.append(app)
                 return app is installed_app
 
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None):
+            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
                 assert apps == [installed_app]
                 assert installed_states == {installed_app: True, missing_app: False}
                 return 'tree-object'
@@ -643,7 +643,7 @@ class TestCLI:
         class FakeInventory:
             _apps = []
 
-            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None):
+            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
                 assert apps == []
                 assert icon_resolver is None
                 assert show_installed is True
@@ -675,7 +675,7 @@ class TestCLI:
                 calls.append(app)
                 return app is installed_app
 
-            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None):
+            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
                 assert apps == [installed_app]
                 assert installed_states == {installed_app: True, missing_app: False}
                 return 'tag-panels'
@@ -705,254 +705,31 @@ class TestCLI:
 
         assert args.inv_cmd == 'new'
         assert args.path == 'path.yml'
-        assert args.inherit is False
-
-    def test_cli_parser_parses_new_inherit(self, modules):
-        args_short = modules.main.cli_parser().parse_args(['inv', 'new', 'path.yml', '-i'])
-        args_long = modules.main.cli_parser().parse_args(['inv', 'new', 'path.yml', '--inherit'])
-
-        assert args_short.inv_cmd == 'new'
-        assert args_short.path == 'path.yml'
-        assert args_short.inherit is True
-        assert args_long.inherit is True
 
     def test_main_new_rejects_non_yaml_extension(self, modules, monkeypatch, caplog):
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', 'path.txt'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
 
         modules.main.main()
 
         assert 'INVENTORY_PATH must end in .yml or .yaml' in caplog.text
-        assert calls == []
 
     def test_main_new_rejects_existing_file(self, modules, monkeypatch, tmp_path, caplog):
         target = tmp_path / 'items.yml'
         target.write_text('apps: {}')
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target)])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
 
         modules.main.main()
 
         assert f"File already exists: '{target}'" in caplog.text
-        assert calls == []
+        assert target.read_text() == 'apps: {}'
 
-    def test_main_new_creates_empty_inventory(self, modules, monkeypatch, tmp_path, caplog):
-        target = tmp_path / 'items.yml'
+    def test_main_new_creates_unregistered_inventory_and_suggests_source_add(self, modules, monkeypatch, tmp_path, caplog):
+        target = tmp_path.joinpath('shared', 'alice.yml')
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target)])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
 
         modules.main.main()
 
         assert target.read_text() == '### APLET INVENTORY ###\napps: {}\n'
-        assert calls == [target]
         assert f"Created new inventory at '{target}'" in caplog.text
-
-    def test_main_new_inherit_copies_current_inventory(self, modules, monkeypatch, tmp_path, caplog):
-        current = tmp_path / 'current.yml'
-        current.write_text('### APLET INVENTORY ###\napps:\n  demo:\n    candidate: demo\n')
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', current)
-        target = tmp_path / 'items.yml'
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target), '--inherit'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert target.read_text() == current.read_text()
-        assert calls == [target]
-        assert f"Created new inventory at '{target}'" in caplog.text
-
-    def test_main_new_inherit_rejects_missing_current_inventory(self, modules, monkeypatch, tmp_path, caplog):
-        missing = tmp_path / 'missing.yml'
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', missing)
-        target = tmp_path / 'items.yml'
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target), '--inherit'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert f"Current inventory not found: '{missing}'" in caplog.text
-        assert calls == []
-
-    def test_main_new_inherit_rejects_existing_target(self, modules, monkeypatch, tmp_path, caplog):
-        current = tmp_path / 'current.yml'
-        current.write_text('apps: {}')
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', current)
-        target = tmp_path / 'items.yml'
-        target.write_text('existing')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target), '--inherit'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert f"File already exists: '{target}'" in caplog.text
-        assert target.read_text() == 'existing'
-        assert calls == []
-
-    def test_main_new_creates_parent_dirs(self, modules, monkeypatch, tmp_path, capsys):
-        target = tmp_path / 'a' / 'b' / 'items.yml'
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'new', str(target)])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert target.read_text() == '### APLET INVENTORY ###\napps: {}\n'
-        assert calls == [target]
-        assert (tmp_path / 'a' / 'b').is_dir()
-
-    def test_cli_parser_parses_inv_set(self, modules):
-        args_no_target = modules.main.cli_parser().parse_args(['inv', 'set'])
-        args_path = modules.main.cli_parser().parse_args(['inv', 'set', 'foo.yml'])
-        args_builtin = modules.main.cli_parser().parse_args(['inv', 'set', 'builtin'])
-        args_index = modules.main.cli_parser().parse_args(['inv', 'set', '1'])
-
-        assert args_no_target.inv_cmd == 'set'
-        assert args_no_target.target is None
-        assert args_path.inv_cmd == 'set'
-        assert args_path.target == 'foo.yml'
-        assert args_builtin.target == 'builtin'
-        assert args_index.target == '1'
-
-    def test_main_inv_set_interactive_no_inventories(self, modules, monkeypatch, caplog):
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert 'No inventory files found in HOME directory' in caplog.text
-        assert calls == []
-
-    def test_main_inv_set_interactive_keeps_current(self, modules, monkeypatch, capsys, caplog):
-        p = Path('/fake/inventory.yml')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [p])
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', Path('/different/current.yml'))
-        monkeypatch.setattr('builtins.input', lambda prompt='': '')
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert 'Keeping current inventory' in caplog.text
-        assert calls == []
-
-    def test_main_inv_set_interactive_selects_index(self, modules, monkeypatch, capsys, caplog):
-        p1 = Path('/fake/one.yml')
-        p2 = Path('/fake/two.yml')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [p1, p2])
-        monkeypatch.setattr('builtins.input', lambda prompt='': '2')
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == [p2]
-        assert f"Switched inventory to '{p2}'" in caplog.text
-
-    def test_main_inv_set_interactive_keyboard_interrupt(self, modules, monkeypatch, capsys):
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [Path('/fake/one.yml')])
-        monkeypatch.setattr('builtins.input', lambda prompt='': (_ for _ in ()).throw(KeyboardInterrupt()))
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == []
-
-    def test_main_inv_set_builtin(self, modules, monkeypatch, caplog):
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set', 'builtin'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == ['builtin']
-        assert 'Switched to built-in inventory' in caplog.text
-
-    def test_main_inv_set_by_index(self, modules, monkeypatch, caplog):
-        p1 = Path('/fake/one.yml')
-        p2 = Path('/fake/two.yml')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set', '2'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [p1, p2])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == [p2]
-        assert f"Switched inventory to '{p2}'" in caplog.text
-
-    def test_main_inv_set_by_path(self, modules, monkeypatch, tmp_path, caplog):
-        inv = tmp_path / 'my-inventory.yml'
-        inv.write_text('### APLET INVENTORY ###\napps:\n  demo:\n    candidate: demo\n')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set', str(inv)])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == [inv]
-        assert f"Switched inventory to '{inv}'" in caplog.text
-
-    def test_main_inv_set_by_path_accepts_legacy_header(self, modules, monkeypatch, tmp_path, caplog):
-        inv = tmp_path / 'my-inventory.yml'
-        inv.write_text('### APPLET INVENTORY ###\napps:\n  demo:\n    candidate: demo\n')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set', str(inv)])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == [inv]
-        assert f"Switched inventory to '{inv}'" in caplog.text
-
-    def test_main_inv_set_rejects_invalid_path(self, modules, monkeypatch, caplog):
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set', '/nonexistent/path.yml'])
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert "File not found: '/nonexistent/path.yml'" in caplog.text
-        assert calls == []
-
-    def test_main_inv_set_interactive_shows_current_marker(self, modules, monkeypatch, capsys, caplog):
-        p1 = Path('/fake/one.yml')
-        p2 = Path('/fake/two.yml')
-        p3 = Path('/fake/three.yml')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [p1, p2, p3])
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', p2)
-        monkeypatch.setattr('builtins.input', lambda prompt='': '1')
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert calls == [p1]
-        assert f"Switched inventory to '{p1}'" in caplog.text
-
-    def test_main_inv_set_interactive_selects_current_noop(self, modules, monkeypatch, capsys, caplog):
-        p1 = Path('/fake/one.yml')
-        p2 = Path('/fake/two.yml')
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'set'])
-        monkeypatch.setattr(modules.inventory, 'discover_inventories', lambda search_root=None: [p1, p2])
-        monkeypatch.setitem(modules.utils.Config.data, 'DEFAULT_INVENTORY_PATH', p1)
-        monkeypatch.setattr('builtins.input', lambda prompt='': '1')
-        calls = []
-        monkeypatch.setattr(modules.utils.Config, 'set_inventory_path', lambda new_path: calls.append(new_path))
-
-        modules.main.main()
-
-        assert 'Already using this inventory' in caplog.text
-        assert calls == []
+        assert f"aplet inv source add NAME {target}" in caplog.text
+        assert modules.utils.Config.sources() == []

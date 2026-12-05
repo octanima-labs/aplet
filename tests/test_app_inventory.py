@@ -152,7 +152,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' installer 'linux' expects a list of actions"
         else:
@@ -168,7 +168,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' uninstaller 'linux' expects a list of actions"
         else:
@@ -184,7 +184,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' post-install 'linux' expects a list of actions"
         else:
@@ -200,7 +200,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' probe 'linux' expects a list of actions"
         else:
@@ -216,7 +216,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' probe manager 'flatpak' requires a matching manager entry"
         else:
@@ -242,7 +242,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' probe 'linux': Unknown action 'patch_file'. Allowed: cmd"
         else:
@@ -265,7 +265,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' has invalid preference entries: apt"
         else:
@@ -281,7 +281,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry field 'category' has invalid token 'Dev'"
         else:
@@ -297,7 +297,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry field 'tags' must be a list of strings"
         else:
@@ -326,7 +326,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except TypeError as exc:
             assert str(exc) == "[-] Inventory entry field 'dependencies' must be a list of strings"
         else:
@@ -342,7 +342,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' dependency 'missing' is not declared"
         else:
@@ -358,7 +358,7 @@ class TestAppInventory:
         )
 
         try:
-            modules.inventory.AppInventory().load(inventory_path)
+            modules.inventory.AppInventory().load(inventory_path, strict=True)
         except ValueError as exc:
             assert str(exc) == "[-] Inventory entry 'demo' cannot depend on itself"
         else:
@@ -1267,7 +1267,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         api.install('demo')
 
@@ -1328,7 +1329,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         api.install('demo')
 
@@ -1352,7 +1354,8 @@ class TestAppInventory:
         monkeypatch.setattr(modules.runners.Script, 'run', lambda self, *, app_name, manager_map: None)
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         api.install('demo')
 
@@ -1627,7 +1630,8 @@ class TestAppInventory:
         saved = []
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(check_installed))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         status = api.install('demo')
 
@@ -1654,7 +1658,8 @@ class TestAppInventory:
         )
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
         exception_logs = []
         monkeypatch.setattr(modules.inventory.logger, 'exception', lambda *args, **kwargs: exception_logs.append(args))
 
@@ -1687,7 +1692,8 @@ class TestAppInventory:
 
         monkeypatch.setattr(api, '_install_via_named_manager', install_named)
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         status = api.install('first', 'second')
 
@@ -1930,7 +1936,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: calls.append(('manager', manager_name)))
         monkeypatch.setattr(api, '_run_uninstaller', lambda app, uninstaller_name: calls.append(('uninstaller', uninstaller_name)))
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         api.uninstall('demo')
 
@@ -2071,7 +2078,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: None)
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         api.uninstall('demo')
 
@@ -2094,7 +2102,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_run_uninstaller', lambda app, uninstaller_name: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         try:
             api.uninstall('demo')
@@ -2115,7 +2124,8 @@ class TestAppInventory:
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         status = api.uninstall('demo')
 
@@ -2143,7 +2153,8 @@ class TestAppInventory:
 
         monkeypatch.setattr(api, '_uninstall_via_named_manager', uninstall_named)
         saved = []
-        monkeypatch.setattr(api.state, 'set_installed', lambda name, installed: saved.append((name, installed)))
+        monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
+        monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
         status = api.uninstall('first', 'second')
 

@@ -33,8 +33,32 @@ class InventoryFile:
         path: Inventory file to edit.
     """
 
+    HEADER = '### APLET INVENTORY ###'
+
     def __init__(self, path: str | Path):
         self.path = Path(path)
+
+    @classmethod
+    def create(cls, path: str | Path) -> 'InventoryFile':
+        """Create an empty inventory file with the Aplet header.
+
+        Parent directories are created as needed.
+
+        Raises:
+            FileExistsError: ``path`` already exists.
+        """
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('x', encoding='utf-8') as handle:
+            handle.write(f'{cls.HEADER}\napps: {{}}\n')
+        return cls(target)
+
+    def app_names(self) -> list[str]:
+        """Return the app names defined in the file, or an empty list when it does not exist."""
+        if not self.path.exists():
+            return []
+        apps = self._load().get('apps')
+        return list(apps) if isinstance(apps, dict) else []
 
     def add_from_source(self, app_name: str, source_path: str | Path) -> None:
         """Insert ``app_name`` from a single-item source file, keeping its comments.

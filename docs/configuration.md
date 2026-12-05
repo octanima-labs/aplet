@@ -1,16 +1,53 @@
 # Configuration
 
-Aplet reads runtime configuration from `~/.config/aplet/aplet.conf`. When the file is missing, it is created from `aplet/resources/aplet.conf`.
+Aplet reads runtime configuration from `aplet.conf` in the platform's user config directory. When the file is missing, it is created from `aplet/resources/aplet.conf`.
+
+| Platform | Config directory |
+|---|---|
+| Linux | `~/.config/aplet/` (or `$XDG_CONFIG_HOME/aplet/`) |
+| macOS | `~/Library/Application Support/aplet/` |
+| Windows | `%LOCALAPPDATA%\aplet\aplet\` |
 
 Aplet uses these files:
 
 | File | Default location (Linux) | Written by |
 |---|---|---|
-| Configuration | `~/.config/aplet/aplet.conf` | You, plus `aplet inv set` |
-| Inventory | `~/.local/share/aplet/inventory.yml` (`DEFAULT_INVENTORY_PATH`) | You, plus `aplet inv add` / `aplet inv rm` |
+| Configuration | `~/.config/aplet/aplet.conf` | You, plus `aplet inv source add` / `aplet inv source rm` |
+| User inventory | `~/.config/aplet/inventory.yml` | You, plus `aplet inv add` / `aplet inv rm` / `aplet inv edit` |
 | Install state | `~/.local/state/aplet/state.yml` | `aplet install` / `aplet uninstall` |
 
-See [](inventory.md) for the install state file on other platforms.
+See [](inventory.md) for how inventories combine and for the install state file on other platforms.
+
+## Inventory Sources
+
+`INVENTORY_SOURCES` lists the inventories Aplet combines with your user inventory, lowest priority first:
+
+```yaml
+INVENTORY_SOURCES:
+  - name: builtin
+    path: builtin            # the inventory bundled with Aplet
+  - name: alice
+    path: ~/shared/alice.yml
+```
+
+- A fresh config registers only `builtin`. A config without the key behaves the same way.
+- Each name is unique and uses lowercase letters, digits, `-`, or `_`. `user` is reserved for your user inventory, and the name `builtin` always goes with the path `builtin`.
+- When two sources define the same app, the later one wins. Your user inventory is always above every source.
+- Manage the list with `aplet inv source add|rm|list`, or reorder entries by editing the file.
+
+## Migrating From Single-Inventory Versions
+
+Earlier versions used one active inventory selected with `DEFAULT_INVENTORY_PATH` and `aplet inv set`. These changes are breaking:
+
+- `DEFAULT_INVENTORY_PATH` is no longer used. When it is present, Aplet warns on every run and ignores it. Keep your inventory by either:
+  - moving it to the user inventory path: `mv ~/.local/share/aplet/inventory.yml ~/.config/aplet/inventory.yml`, or
+  - registering it as a source: `aplet inv source add mine ~/.local/share/aplet/inventory.yml`.
+
+  Then remove the key from `aplet.conf`. If your old inventory was a copy of the bundled one, also consider `aplet inv source rm builtin` to avoid duplicate-definition warnings, or simply delete the copy.
+- `aplet inv set` and the scan of your home directory for inventories are removed; register inventories with `aplet inv source add`.
+- `aplet inv new --inherit` is removed, and `aplet inv new` no longer activates the new file.
+- On macOS and Windows, `aplet.conf` moved to the platform config directory listed above. Move an existing `~/.config/aplet/aplet.conf` there.
+- `aplet install` exits with an error status when an app depends on an app that no inventory defines.
 
 ## Preference Order
 
@@ -72,7 +109,7 @@ Rules:
 
 Built-in app and keyword icon mappings live in `aplet/resources/icons.yml`.
 
-`~/.config/aplet/aplet.conf` can override those defaults with a nested `ICON_OVERRIDES` section:
+`aplet.conf` can override those defaults with a nested `ICON_OVERRIDES` section:
 
 ```yaml
 ICON_OVERRIDES:
