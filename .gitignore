@@ -2,7 +2,7 @@
 **__pycache*__/
 **.*_cache/
 docs/_build/
-.conf/
+.config/
 .local/
 *.egg-info/
 # Tool caches created by HOME=$PWD smoke tests
