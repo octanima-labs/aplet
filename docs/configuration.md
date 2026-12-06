@@ -1,22 +1,70 @@
 # Configuration
 
-Aplet reads runtime configuration from `aplet.conf` in the platform's user config directory. When the file is missing, it is created from `aplet/resources/aplet.conf`.
+Aplet works without any config file: every setting has a built-in default. Settings combine per key from three places, lowest priority first:
 
-| Platform | Config directory |
-|---|---|
-| Linux | `~/.config/aplet/` (or `$XDG_CONFIG_HOME/aplet/`) |
-| macOS | `~/Library/Application Support/aplet/` |
-| Windows | `%LOCALAPPDATA%\aplet\aplet\` |
+1. **Built-in defaults**, shipped with Aplet.
+2. **System config file**, for administrators. Aplet only reads it.
+3. **Your config file**, which wins. It only needs the settings you change.
+
+| Platform | Your config file | System config file |
+|---|---|---|
+| Linux, macOS | `~/.config/aplet/config.yaml` (or `$XDG_CONFIG_HOME/aplet/config.yaml`) | `/etc/xdg/aplet/config.yaml` (each `$XDG_CONFIG_DIRS` entry; the first listed wins) |
+| Windows | `%LOCALAPPDATA%\aplet\config.yaml` | `%PROGRAMDATA%\aplet\config.yaml` |
+
+- A setting missing from a file keeps its value from the level below.
+- A list, such as `INVENTORY_SOURCES` or `PREFERENCE`, comes whole from the highest file that defines it; lists are never merged.
+- A malformed system file is skipped with a warning naming it.
+- Your config file is created the first time something saves it: `aplet conf`, or a command that changes a setting such as `aplet inv source add`.
 
 Aplet uses these files:
 
 | File | Default location (Linux) | Written by |
 |---|---|---|
-| Configuration | `~/.config/aplet/aplet.conf` | You, plus `aplet inv source add` / `aplet inv source rm` |
-| User inventory | `~/.config/aplet/inventory.yml` | You, plus `aplet inv add` / `aplet inv rm` / `aplet inv edit` |
+| Configuration | `~/.config/aplet/config.yaml` | You through `aplet conf`, plus `aplet inv source add` / `aplet inv source rm` |
+| User inventory | `~/.config/aplet/inventory.yml`, always next to your config file | You, plus `aplet inv add` / `aplet inv rm` / `aplet inv edit` |
 | Install state | `~/.local/state/aplet/state.yml` | `aplet install` / `aplet uninstall` |
 
 See [](inventory.md) for how inventories combine and for the install state file on other platforms.
+
+## Editing The Config
+
+`aplet conf` opens your config file in Aplet's built-in terminal editor; no external editor is needed.
+
+- A missing file opens with every built-in default as a commented example. Uncomment a setting, together with its parent section for nested settings, to override it. Accepting the examples unchanged creates a file that changes nothing.
+- **F2** or **F3** accepts and saves, **Ctrl+Q** cancels, **F1** lists every key, **F4**/**F5** find and replace.
+- Before saving, Aplet checks the text: invalid YAML or a setting Aplet cannot use (an unknown `PREFERENCE` entry, an invalid source name, …) is reported in the editor, and nothing is saved until you fix it or cancel. Accepted text is saved exactly as you wrote it, comments included.
+- Cancelling leaves the file as it was and exits with status 130.
+- The editor needs an interactive terminal; with redirected input or output, `aplet conf` exits with an error.
+- `aplet conf` opens even an invalid file, so it is always the way to repair it. Other commands stop on an invalid config file, name it, and suggest `aplet conf`.
+
+Commands that change a setting (`aplet inv source add|rm`) write only that setting and keep the rest of your file, comments included.
+
+The checks judge the combined result of all three levels, so a system file holding a value Aplet cannot use makes every edit fail until the administrator fixes it.
+
+## Showing The Effective Configuration
+
+`aplet conf --read-only` prints every setting Aplet uses, its value, and where the value comes from:
+
+```text
+INVENTORY_SOURCES          [{name: builtin, path: builtin}]  (default)
+DEFAULT_REPO_DIR           /opt/apps  (system)
+DEFAULT_PACKAGE_MANAGER    null  (default)
+PREFERENCE                 [pacman, flatpak]  (user)
+ICON_OVERRIDES.apps        {}  (default)
+...
+```
+
+Nested settings use dotted keys. Nothing is created or opened.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `INVENTORY_SOURCES` | only `builtin` | Inventories combined with your user inventory; see below. |
+| `DEFAULT_REPO_DIR` | `$HOME/Apps` | Where repositories are cloned. `~` and environment variables are expanded. |
+| `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
+| `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
+| `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
 
 ## Inventory Sources
 
@@ -30,10 +78,22 @@ INVENTORY_SOURCES:
     path: ~/shared/alice.yml
 ```
 
-- A fresh config registers only `builtin`. A config without the key behaves the same way.
+- Without the key in any config file, only `builtin` is registered.
 - Each name is unique and uses lowercase letters, digits, `-`, or `_`. `user` is reserved for your user inventory, and the name `builtin` always goes with the path `builtin`.
 - When two sources define the same app, the later one wins. Your user inventory is always above every source.
-- Manage the list with `aplet inv source add|rm|list`, or reorder entries by editing the file.
+- Manage the list with `aplet inv source add|rm|list`, or reorder entries with `aplet conf`.
+- An administrator can preset the list in the system config file. `aplet inv source add|rm` starts from the list in effect and saves the result to your config file; from then on your list replaces the system one, so later changes to the system list no longer reach you. Remove `INVENTORY_SOURCES` from your file to follow the system list again.
+
+## Migrating To `config.yaml`
+
+This release replaces Aplet's own config handling. These changes are breaking:
+
+- The config file is now `config.yaml`. `aplet.conf` is no longer read; copy the settings you changed into `config.yaml` with `aplet conf`.
+- On macOS, the config file and the user inventory now live in `~/.config/aplet/`; on Windows, in `%LOCALAPPDATA%\aplet\`. Files in the previous locations are not read.
+- Aplet no longer creates a config file on first run. A file copied from the old template sets every setting explicitly, so later changes to Aplet's defaults do not reach it; keep only the settings you changed.
+- `aplet conf` and `aplet inv edit` use the built-in terminal editor instead of `$EDITOR`.
+- `aplet conf --read-only` shows the effective settings with their origin instead of printing the file.
+- `aplet inv edit` creates a missing user inventory only when you accept the edit.
 
 ## Migrating From Single-Inventory Versions
 
@@ -43,10 +103,9 @@ Earlier versions used one active inventory selected with `DEFAULT_INVENTORY_PATH
   - moving it to the user inventory path: `mv ~/.local/share/aplet/inventory.yml ~/.config/aplet/inventory.yml`, or
   - registering it as a source: `aplet inv source add mine ~/.local/share/aplet/inventory.yml`.
 
-  Then remove the key from `aplet.conf`. If your old inventory was a copy of the bundled one, also consider `aplet inv source rm builtin` to avoid duplicate-definition warnings, or simply delete the copy.
+  Then remove the key from your config file. If your old inventory was a copy of the bundled one, also consider `aplet inv source rm builtin` to avoid duplicate-definition warnings, or simply delete the copy.
 - `aplet inv set` and the scan of your home directory for inventories are removed; register inventories with `aplet inv source add`.
 - `aplet inv new --inherit` is removed, and `aplet inv new` no longer activates the new file.
-- On macOS and Windows, `aplet.conf` moved to the platform config directory listed above. Move an existing `~/.config/aplet/aplet.conf` there.
 - `aplet install` exits with an error status when an app depends on an app that no inventory defines.
 
 ## Preference Order
@@ -109,7 +168,7 @@ Rules:
 
 Built-in app and keyword icon mappings live in `aplet/resources/icons.yml`.
 
-`aplet.conf` can override those defaults with a nested `ICON_OVERRIDES` section:
+Your config file can override those defaults with a nested `ICON_OVERRIDES` section:
 
 ```yaml
 ICON_OVERRIDES:

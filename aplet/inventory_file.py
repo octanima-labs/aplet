@@ -4,13 +4,16 @@ The inventory is a human-authored YAML document. Commands that modify it
 (``aplet inv add`` and ``aplet inv rm``) go through :class:`InventoryFile`, which
 uses ``ruamel.yaml`` in round-trip mode so comments, blank lines, block scalars,
 and entry order survive the edit. Indentation is normalized to the bundled
-inventory style on the first edit; later edits are stable.
+inventory style on the first edit; later edits are stable. ``aplet inv edit``
+saves the accepted editor text unchanged through :meth:`InventoryFile.install_text`.
 
 Validation is not done here: callers validate entries with
 :class:`~aplet.inventory.AppInventory` before writing.
 """
 
 import io
+import os
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -50,7 +53,57 @@ class InventoryFile:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('x', encoding='utf-8') as handle:
-            handle.write(f'{cls.HEADER}\napps: {{}}\n')
+            handle.write(cls.initial_text())
+        return cls(target)
+
+    @classmethod
+    def initial_text(cls) -> str:
+        """Return the contents of a new, empty inventory file."""
+        return f'{cls.HEADER}\napps: {{}}\n'
+
+    @classmethod
+    def install_text(cls, path: str | Path, text: str, *, create_only: bool = False) -> 'InventoryFile':
+        """Replace ``path`` with ``text`` exactly as given, atomically.
+
+        The text is written to a temporary file in the same directory, which
+        then replaces the target, so readers never see a partial file. Parent
+        directories are created as needed.
+
+        Args:
+            path: Inventory file to write.
+            text: Complete file contents; no reformatting is applied.
+            create_only: Refuse to replace a file that already exists, for
+                example one created while the user was editing.
+
+        Raises:
+            FileExistsError: ``create_only`` is true and ``path`` exists.
+        """
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.', suffix='.tmp')
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as handle:
+                handle.write(text)
+            if target.exists():
+                if create_only:
+                    raise FileExistsError(f"'{target}' was created while it was being edited")
+                os.chmod(temporary, target.stat().st_mode & 0o7777)
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(temporary, 0o666 & ~umask)
+            if create_only:
+                # link() fails when the target appeared meanwhile, unlike replace().
+                try:
+                    os.link(temporary, target)
+                except OSError as exc:
+                    if isinstance(exc, FileExistsError) or target.exists():
+                        raise FileExistsError(f"'{target}' was created while it was being edited") from exc
+                    os.replace(temporary, target)  # file system without hard links
+            else:
+                os.replace(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
         return cls(target)
 
     def app_names(self) -> list[str]:

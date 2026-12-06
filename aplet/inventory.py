@@ -1880,3 +1880,41 @@ def is_inventory_file(path: str | Path) -> bool:
     except (yaml.YAMLError, PermissionError, UnicodeDecodeError, OSError):
         # Ignore parsing, permission, and binary file errors
         return False
+
+
+def check_inventory_text(text: str) -> str | None:
+    """Check edited inventory text before it is saved.
+
+    The text must be valid YAML, start with an Aplet inventory header, define
+    ``apps`` as a mapping, and contain only valid app entries (including no
+    self-dependency). Dependencies on apps from other inventories are not
+    checked here; they are reported after saving.
+
+    Args:
+        text: Candidate inventory file contents.
+
+    Returns:
+        ``None`` when the text is acceptable, otherwise the reason it is not,
+        naming the app when one entry is at fault.
+    """
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        return f"Invalid YAML: {exc}"
+    first_line = text.lstrip('﻿').splitlines()[0].strip() if text.strip() else ''
+    if first_line not in INVENTORY_HEADERS:
+        return "The first line must be the Aplet inventory header '### APLET INVENTORY ###'"
+    if not isinstance(data, dict) or 'apps' not in data:
+        return "The inventory needs an 'apps' mapping"
+    apps = data['apps']
+    if apps is None:
+        return None
+    if not isinstance(apps, dict):
+        return "'apps' must be a mapping of app names to entries"
+    checker = AppInventory()
+    for name, entry in apps.items():
+        try:
+            checker.parse_app_item(name, entry)
+        except (TypeError, ValueError) as exc:
+            return str(exc).removeprefix('[-] ')
+    return None

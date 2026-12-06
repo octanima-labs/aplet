@@ -149,31 +149,6 @@ class TestUtils:
         assert located['git'] == '/usr/bin/git'
         assert located['apt'] is None
 
-    def test_highlight_yaml_adds_ansi_codes_to_keys_comments_and_values(self, modules):
-        rendered = modules.utils.Yaml.highlight(
-            'candidate: sublime-text\n# comment\nDEFAULT_PACKAGE_MANAGER: null\n'
-        )
-
-        assert '\033[92mcandidate\033[0m:' in rendered
-        assert '\033[96msublime-text\033[0m' in rendered
-        assert '\033[90m# comment\033[0m' in rendered
-        assert '\033[93mnull\033[0m' in rendered
-
-    def test_open_conf_read_only_prints_plain_text_when_color_disabled(self, modules, monkeypatch, capsys):
-        monkeypatch.setattr(modules.utils.Display, 'supports_color', lambda: False)
-
-        modules.utils.Config.open(read_only=True)
-
-        assert capsys.readouterr().out == modules.utils.Config.FILE.read_text()
-
-    def test_open_conf_read_only_prints_highlighted_text_when_color_enabled(self, modules, monkeypatch, capsys):
-        monkeypatch.setattr(modules.utils.Display, 'supports_color', lambda: True)
-        monkeypatch.setattr(modules.utils.Yaml, 'highlight', lambda text: f'<hl>{text}</hl>')
-
-        modules.utils.Config.open(read_only=True)
-
-        assert capsys.readouterr().out == f"<hl>{modules.utils.Config.FILE.read_text()}</hl>"
-
     def test_patch_file_expands_path_and_creates_parent_dirs(self, modules):
         modules.utils.Files.patch_file('~/.config/demo/config.sh', 'demo-block', ['export DEMO=1'], app_name='demo')
 

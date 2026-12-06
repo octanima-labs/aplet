@@ -1,7 +1,6 @@
 import os
 import sys
 
-import platformdirs
 import pytest
 import yaml
 
@@ -40,9 +39,12 @@ def fake_brew(modules, monkeypatch, api=None, installed=False):
 
 class TestConfigSources:
     def test_config_and_user_inventory_live_in_platform_config_dir(self, modules):
-        config_dir = platformdirs.user_config_path('aplet')
+        if sys.platform == 'win32':
+            config_dir = modules.home.joinpath('AppData', 'Local', 'aplet')
+        else:
+            config_dir = modules.home.joinpath('.config', 'aplet')
 
-        assert modules.utils.Config.FILE == config_dir.joinpath('aplet.conf')
+        assert modules.utils.Config.FILE == config_dir.joinpath('config.yaml')
         assert modules.utils.Config.user_inventory_path() == config_dir.joinpath('inventory.yml')
         assert config_dir.is_relative_to(modules.home)
 
@@ -105,14 +107,15 @@ class TestConfigSources:
         assert modules.main.INVENTORY.get_app('mytool') is not None
 
     def test_add_source_appends_and_keeps_config_comments(self, modules):
+        modules.utils.Config.FILE.write_text('# My settings\nDEFAULT_REPO_DIR: ~/src  # clones\n')
         modules.utils.Config.load()
         alice = write_inventory(modules.home.joinpath('shared', 'alice.yml'), {})
 
         modules.utils.Config.add_source('alice', alice)
 
         text = modules.utils.Config.FILE.read_text()
-        assert '# Inventory sources, lowest priority first.' in text
-        assert 'ICON_OVERRIDES' in text
+        assert '# My settings' in text
+        assert 'DEFAULT_REPO_DIR: ~/src  # clones' in text
         assert yaml.safe_load(text)['INVENTORY_SOURCES'] == [
             {'name': 'builtin', 'path': 'builtin'},
             {'name': 'alice', 'path': '~/shared/alice.yml'},
@@ -122,14 +125,13 @@ class TestConfigSources:
 
     def test_add_source_rejects_duplicates_and_reserved_names(self, modules):
         modules.utils.Config.load()
-        before = modules.utils.Config.FILE.read_text()
 
         with pytest.raises(ValueError):
             modules.utils.Config.add_source('builtin')
         with pytest.raises(ValueError):
             modules.utils.Config.add_source('user', modules.inventory_path)
 
-        assert modules.utils.Config.FILE.read_text() == before
+        assert not modules.utils.Config.FILE.exists()
 
     def test_remove_and_re_add_builtin(self, modules):
         modules.utils.Config.load()
@@ -473,14 +475,22 @@ class TestEditTargets:
         assert modules.inventory_path.read_text().startswith(HEADER)
         assert modules.main.INVENTORY.get_app('mytool').source == 'user'
 
-    def test_edit_creates_the_user_inventory_and_opens_it(self, modules, monkeypatch):
+    def test_edit_opens_header_and_creates_the_user_inventory_on_accept(self, modules, monkeypatch):
+        import edital
+
         modules.inventory_path.unlink()
-        opened = []
-        monkeypatch.setattr(modules.main.ut.Files, 'open_file', lambda path, read_only=False: opened.append(path))
+        seen = []
+
+        def accept(text, *, title, validator):
+            seen.append((text, modules.inventory_path.exists()))
+            return edital.EditResult('accepted', text)
+
+        monkeypatch.setattr(modules.main, '_require_terminal', lambda: True)
+        monkeypatch.setattr(edital, 'edit_text', accept)
 
         run_cli(modules, monkeypatch, 'inv', 'edit')
 
-        assert opened == [modules.inventory_path]
+        assert seen == [(HEADER + 'apps: {}\n', False)]
         assert modules.inventory_path.read_text() == HEADER + 'apps: {}\n'
 
     def test_inventory_option_targets_another_file(self, modules, monkeypatch):
@@ -581,23 +591,21 @@ class TestSourceCommands:
     def test_source_add_duplicate_name_leaves_config_unchanged(self, modules, monkeypatch, caplog):
         modules.utils.Config.load()
         other = write_inventory(modules.home.joinpath('other.yml'), {})
-        before = modules.utils.Config.FILE.read_text()
 
         run_cli(modules, monkeypatch, 'inv', 'source', 'add', 'builtin', str(other))
 
         assert "Inventory source 'builtin' is already registered" in caplog.text
-        assert modules.utils.Config.FILE.read_text() == before
+        assert not modules.utils.Config.FILE.exists()
 
     def test_source_add_rejects_files_without_the_header(self, modules, monkeypatch, caplog):
         modules.utils.Config.load()
         notes = modules.home.joinpath('notes.yml')
         notes.write_text('apps: {}\n')
-        before = modules.utils.Config.FILE.read_text()
 
         run_cli(modules, monkeypatch, 'inv', 'source', 'add', 'notes', str(notes))
 
         assert f"Not an Aplet inventory file: '{notes}'" in caplog.text
-        assert modules.utils.Config.FILE.read_text() == before
+        assert not modules.utils.Config.FILE.exists()
 
     def test_source_rm_builtin_hides_builtin_apps_and_orphans_installed_ones(self, modules, monkeypatch):
         modules.utils.Config.load()

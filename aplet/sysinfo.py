@@ -167,17 +167,18 @@ def _package_managers_section(include_versions: bool) -> dict:
 
 
 def _config_status() -> str:
-    """Return ``ok``, ``missing``, or ``invalid`` for the config file, loading it when needed."""
-    if not ut.Config.FILE.exists():
-        return 'missing'
-    if ut.Config.data:
-        return 'ok'
-    try:
-        ut.Config.load()
-    except Exception as exc:  # any load failure means the file is unusable
-        logger.debug(f"Unable to load config file: {exc}")
-        return 'invalid'
-    return 'ok'
+    """Return ``ok``, ``missing``, or ``invalid`` for the user config file, loading it when needed.
+
+    ``missing`` means Aplet runs on built-in defaults (and any system config
+    file); the settings, including the sources, are still known.
+    """
+    if not ut.Config.data:
+        try:
+            ut.Config.load()
+        except Exception as exc:  # any load failure means the file is unusable
+            logger.debug(f"Unable to load config file: {exc}")
+            return 'invalid'
+    return 'ok' if ut.Config.FILE.exists() else 'missing'
 
 
 def _aplet_version() -> str | None:
@@ -197,7 +198,7 @@ def _aplet_section(config_status: str) -> dict:
         'config': {'path': _mask_path(ut.Config.FILE), 'status': config_status},
         'user_inventory': _file_entry(ut.Config.user_inventory_path()),
         'state': _file_entry(state.default_state_path()),
-        'sources': len(ut.Config.sources()) if config_status == 'ok' else None,
+        'sources': len(ut.Config.sources()) if config_status != 'invalid' else None,
     }
 
 

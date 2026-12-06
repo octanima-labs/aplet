@@ -92,14 +92,12 @@ class TestCLI:
         assert add_args.force is True
         assert add_args.source == 'item.yml'
 
-    def test_main_conf_calls_open_conf(self, modules, monkeypatch):
-        calls = []
+    def test_main_conf_read_only_prints_effective_settings(self, modules, monkeypatch, capsys):
         monkeypatch.setattr(sys, 'argv', ['aplet', 'conf', '-r'])
-        monkeypatch.setattr(modules.main.ut.Config, 'open', lambda read_only: calls.append(read_only))
 
-        modules.main.main()
+        assert modules.main.main() == 0
 
-        assert calls == [True]
+        assert 'PREFERENCE' in capsys.readouterr().out
 
     def test_main_install_calls_inventory_with_all_targets_and_installer(self, modules, monkeypatch):
         calls = []
@@ -454,13 +452,20 @@ class TestCLI:
         assert printed == [['demo\n  - managers: brew\n  - installers: None\n  - preference: auto\n  - category: dev\n  - tags: favorite']]
 
     def test_main_inventory_edit_opens_default_inventory_path(self, modules, monkeypatch):
+        import edital
+
         calls = []
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'edit'])
-        monkeypatch.setattr(modules.main.ut.Files, 'open_file', lambda path, read_only=False: calls.append((path, read_only)))
+        monkeypatch.setattr(modules.main, '_require_terminal', lambda: True)
+        monkeypatch.setattr(
+            edital,
+            'edit_text',
+            lambda text, *, title, validator: calls.append(title) or edital.EditResult('cancelled'),
+        )
 
         modules.main.main()
 
-        assert calls == [(modules.utils.Config.user_inventory_path(), False)]
+        assert calls == [str(modules.utils.Config.user_inventory_path())]
 
     def test_main_inventory_rm_confirms_and_removes_exact_app(self, modules, monkeypatch, capsys, caplog):
         write_inventory(modules, DEMO_INVENTORY)
@@ -757,7 +762,8 @@ class TestCLI:
 
     def test_info_json_keeps_warnings_out_of_stdout(self, modules, monkeypatch, capsys):
         config = modules.utils.Config.FILE
-        config.write_text(config.read_text() + 'DEFAULT_INVENTORY_PATH: ~/old.yml\n')
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('DEFAULT_INVENTORY_PATH: ~/old.yml\n')
         monkeypatch.setattr(modules.utils.Config, 'data', {})
         monkeypatch.setattr(modules.main, 'INVENTORY', None)
         streams = []

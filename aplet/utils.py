@@ -1,19 +1,19 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-import io
 import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import signal
 import subprocess
 import sys
-import platformdirs
 import tuning
+import warnings
 import yaml
+from confease import DEF, SYS, USR, Confease, ConfeaseWarning
+from confease.locations import app_locations
 
 
 PACKAGE_DIR: Path = Path(__file__).parent
@@ -110,48 +110,6 @@ class Yaml:
     def load(path: str | Path):
         with open(path, 'r') as file:
             return yaml.safe_load(file)
-
-    @staticmethod
-    def _colorize_value(value: str) -> str:
-        stripped = value.strip()
-        if stripped in {'null', 'true', 'false'}:
-            return Display.color_special(value, force=True)
-        if re.fullmatch(r'-?\d+(?:\.\d+)?', stripped):
-            return Display.color_special(value, force=True)
-        return Display.color_value(value, force=True)
-
-    @staticmethod
-    def highlight(text: str) -> str:
-        highlighted_lines: list[str] = []
-        for line in text.splitlines(keepends=True):
-            newline = '\n' if line.endswith('\n') else ''
-            body = line[:-1] if newline else line
-            if not body.strip():
-                highlighted_lines.append(line)
-                continue
-            if body.lstrip().startswith('#'):
-                highlighted_lines.append(f"{Display.color_dim(body, force=True)}{newline}")
-                continue
-
-            key_match = re.match(r'^(\s*(?:-\s+)?)?([^:#\n][^:#\n]*?):(?:\s*(.*))?$', body)
-            if key_match is None:
-                highlighted_lines.append(f"{body}{newline}")
-                continue
-
-            prefix = key_match.group(1) or ''
-            key = key_match.group(2)
-            value = key_match.group(3)
-            rendered = f"{prefix}{Display.color_key(key, force=True)}:"
-            if value is not None and value != '':
-                if '#' in value:
-                    value_part, comment = value.split('#', 1)
-                    rendered += f" {Yaml._colorize_value(value_part.rstrip())}"
-                    rendered += f" {Display.color_dim(f'#{comment}', force=True)}"
-                else:
-                    rendered += f" {Yaml._colorize_value(value)}"
-            highlighted_lines.append(f"{rendered}{newline}")
-
-        return ''.join(highlighted_lines)
 
 
 class Shell:
@@ -424,16 +382,6 @@ class Files:
         subprocess.run(helper_cmd, input=json.dumps(payload), text=True, check=True)
 
     @staticmethod
-    def open_file(path: str | Path, read_only: bool = False) -> None:
-        target_path = Files.expand_path(path)
-        if read_only:
-            contents = target_path.read_text()
-            print(Yaml.highlight(contents) if Display.supports_color() else contents, end='')
-            return
-        editor_cmd = shlex.split(os.environ.get('EDITOR', 'nano')) or ['nano']
-        subprocess.run([*editor_cmd, str(target_path)], check=True)
-
-    @staticmethod
     def write_text(path: str | Path, content: str, create_parents: bool = False) -> None:
         target_path = Files.expand_path(path)
         if Files._can_write_directly(target_path):
@@ -584,17 +532,58 @@ class InventorySource:
     builtin: bool = False
 
 
-class Config:
-    """User configuration stored in ``aplet.conf``.
+class ConfigError(ValueError):
+    """The config file cannot be loaded or holds settings Aplet cannot use.
 
-    The file lives in the platform's user config directory for Aplet
-    (``~/.config/aplet/aplet.conf`` on Linux), next to the user inventory.
-    ``INVENTORY_SOURCES`` holds the registered inventory sources, lowest
-    priority first; the user inventory is always layered above them.
+    Attributes:
+        path: Config file that was being loaded.
+        reason: Human-readable cause, without the ``[-]`` log prefix.
     """
 
-    FILE = platformdirs.user_config_path('aplet').joinpath('aplet.conf')
-    DEFAULT_CONFIG_FILE = RESOURCE_DIR / 'aplet.conf'
+    def __init__(self, path: Path, reason: object):
+        self.path = path
+        self.reason = str(reason).removeprefix('[-] ').strip()
+        super().__init__(f"Invalid config file '{path}': {self.reason}")
+
+
+class _RecordingEditor:
+    """Embedded editor for Confease that remembers whether the last edit was accepted.
+
+    Confease's ``edit_file()`` returns the same value for both outcomes, so
+    Aplet assigns this editor to read the outcome afterwards.
+    """
+
+    def __init__(self):
+        self.outcome: str | None = None
+
+    def edit(self, initial_text: str, *, title: str, validator=None):
+        import edital
+
+        result = edital.edit_text(initial_text, title=title, validator=validator)
+        self.outcome = result.outcome
+        return result
+
+
+class Config:
+    """Aplet configuration: built-in defaults, a system file, and the user file.
+
+    Settings combine per key in increasing priority: :meth:`defaults`, the
+    system ``config.yaml`` (``$XDG_CONFIG_DIRS``/``/etc/xdg`` on Linux and
+    macOS, ``%PROGRAMDATA%`` on Windows), and the user ``config.yaml``
+    (``~/.config/aplet/config.yaml`` on Linux and macOS,
+    ``%LOCALAPPDATA%\\aplet\\config.yaml`` on Windows). Lists are taken whole
+    from the highest-priority file that defines them. The user file holds only
+    the user's overrides and is created when first saved. The user inventory
+    lives next to it.
+
+    Loading and writing go through Confease; :meth:`_normalize` holds Aplet's
+    rules and is used both to interpret the loaded configuration and to reject
+    edits and writes that Aplet cannot use.
+    """
+
+    APP_NAME = 'aplet'
+    FILE_NAME = 'config.yaml'
+    FILE: Path = app_locations(APP_NAME, FILE_NAME).user_config
     BUILTIN_INVENTORY_PATH = RESOURCE_DIR / 'inventory.yml'
     USER_INVENTORY_FILE_NAME = 'inventory.yml'
     BUILTIN_SOURCE = 'builtin'
@@ -620,12 +609,49 @@ class Config:
         'custom_installers',
     ]
     VALID_PREFERENCE_TOKENS = set(DEFAULT_PREFERENCE)
+    ORIGIN_LABELS = {DEF: 'default', SYS: 'system', USR: 'user'}
     data: dict[str, object] = {}
     obsolete_inventory_path: str | None = None
+    load_warnings: list[str] = []
+    _conf: Confease | None = None
+
+    @classmethod
+    def defaults(cls) -> dict[str, object]:
+        """Return the built-in value of every setting.
+
+        ``DEFAULT_REPO_DIR`` is a path, so overrides such as ``~/src`` or
+        ``$HOME/src`` are expanded. ``ICON_OVERRIDES`` declares its empty
+        sections so their structure shows in the commented defaults.
+        """
+        return {
+            'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
+            'DEFAULT_REPO_DIR': Path.home().joinpath('Apps'),
+            'DEFAULT_PACKAGE_MANAGER': None,
+            'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
+            'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
+        }
+
+    @classmethod
+    def system_files(cls) -> tuple[Path, ...]:
+        """Return the system config files Aplet reads, most important first."""
+        return app_locations(cls.APP_NAME, cls.FILE_NAME).site_configs
+
+    @classmethod
+    def _bind(cls) -> Confease:
+        """Create an unloaded Confease instance and refresh :attr:`FILE` from the environment."""
+        cls.FILE = app_locations(cls.APP_NAME, cls.FILE_NAME).user_config
+        cls._conf = Confease.for_app(
+            cls.APP_NAME,
+            cls.FILE_NAME,
+            items=cls.defaults(),
+            autoload=False,
+            validator=cls._normalize,
+        )
+        return cls._conf
 
     @classmethod
     def user_inventory_path(cls) -> Path:
-        """Return the fixed location of the user inventory, next to the config file."""
+        """Return the fixed location of the user inventory, next to the user config file."""
         return cls.FILE.parent.joinpath(cls.USER_INVENTORY_FILE_NAME)
 
     @classmethod
@@ -684,14 +710,30 @@ class Config:
         return sources
 
     @classmethod
-    def _normalize_loaded_data(cls, data: object) -> dict[str, object]:
-        if data is None:
-            data = {}
-        if not isinstance(data, dict):
+    def _normalize(cls, effective: object) -> dict[str, object]:
+        """Apply Aplet's rules to the effective configuration and return the normalized settings.
+
+        Pure function: used as Confease's validator (before edits and writes
+        are saved) and by :meth:`load`. The obsolete ``DEFAULT_INVENTORY_PATH``
+        key is dropped here and reported by :meth:`load`.
+
+        Args:
+            effective: Merged settings from defaults, the system file, and the user file.
+
+        Returns:
+            Settings with sources as :class:`InventorySource` objects, the
+            repository directory as a path, and validated preference and icons.
+
+        Raises:
+            TypeError: A setting has the wrong type.
+            ValueError: A setting has a value Aplet cannot use.
+        """
+        if effective is None:
+            effective = {}
+        if not isinstance(effective, dict):
             raise TypeError(f"[-] Config file '{cls.FILE.name}' must contain a mapping")
-        conf: dict[str, object] = dict(data)
-        obsolete = conf.pop(cls.OBSOLETE_INVENTORY_KEY, None)
-        cls.obsolete_inventory_path = None if obsolete is None else str(obsolete)
+        conf: dict[str, object] = dict(effective)
+        conf.pop(cls.OBSOLETE_INVENTORY_KEY, None)
         conf['INVENTORY_SOURCES'] = cls._normalize_sources(conf.get('INVENTORY_SOURCES'))
         if conf.get('DEFAULT_REPO_DIR') is not None:
             conf['DEFAULT_REPO_DIR'] = Files.expand_path(conf['DEFAULT_REPO_DIR'])
@@ -710,20 +752,47 @@ class Config:
         conf['ICON_OVERRIDES'] = Icons.normalize_overrides(conf.get('ICON_OVERRIDES'))
         return conf
 
-    @staticmethod
-    def _ensure_config_file() -> None:
-        if Config.FILE.exists():
-            return
-        Config.FILE.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(Config.DEFAULT_CONFIG_FILE, Config.FILE)
+    @classmethod
+    def _read(cls, conf: Confease, keys) -> dict[str, object]:
+        """Return ``{key: conf.get(key)}`` for ``keys``, collecting system-file warnings.
+
+        Raises:
+            ConfigError: The user config file cannot be read or parsed.
+        """
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always', ConfeaseWarning)
+            try:
+                values = {key: conf.get(key) for key in keys}
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                raise ConfigError(cls.FILE, exc) from exc
+        cls.load_warnings = [
+            str(warning.message) for warning in caught if issubclass(warning.category, ConfeaseWarning)
+        ]
+        return values
 
     @classmethod
     def load(cls) -> dict[str, object]:
-        """Load the config file, creating it from the bundled default when missing."""
-        cls._ensure_config_file()
-        conf = cls._normalize_loaded_data(Yaml.load(cls.FILE))
+        """Load the effective configuration into :attr:`data` without creating any file.
+
+        Warnings about unusable system files are kept in :attr:`load_warnings`
+        and an obsolete ``DEFAULT_INVENTORY_PATH`` value in
+        :attr:`obsolete_inventory_path`, for the caller to report once logging
+        is configured.
+
+        Raises:
+            ConfigError: The user config file is unreadable, malformed, or
+                holds settings Aplet cannot use.
+        """
+        conf = cls._bind()
+        effective = cls._read(conf, [*cls.defaults(), cls.OBSOLETE_INVENTORY_KEY])
+        try:
+            normalized = cls._normalize(effective)
+        except (ValueError, TypeError) as exc:
+            raise ConfigError(cls.FILE, exc) from exc
+        obsolete = effective.get(cls.OBSOLETE_INVENTORY_KEY)
+        cls.obsolete_inventory_path = None if obsolete is None else str(obsolete)
         cls.data.clear()
-        cls.data.update(conf)
+        cls.data.update(normalized)
         return cls.data
 
     @classmethod
@@ -739,8 +808,56 @@ class Config:
         return list(sources)
 
     @classmethod
-    def open(cls, read_only: bool = False) -> None:
-        Files.open_file(cls.FILE, read_only=read_only)
+    def edit(cls) -> str:
+        """Open the user config file in the built-in terminal editor.
+
+        The file is opened with its exact contents even when it is invalid; a
+        missing file opens with the built-in defaults as commented examples.
+        Text is saved only when it is accepted and valid for Aplet.
+
+        Returns:
+            ``accepted`` or ``cancelled``.
+
+        Raises:
+            RuntimeError: No interactive terminal is available.
+        """
+        conf = cls._bind()
+        editor = _RecordingEditor()
+        conf.editor = editor
+        conf.edit_file()
+        return editor.outcome or 'cancelled'
+
+    @classmethod
+    def effective_settings(cls) -> list[tuple[str, object, str]]:
+        """Return every setting Aplet uses with its value and origin.
+
+        Nested settings are flattened to dotted keys; lists and empty sections
+        are single entries. Nothing is created or modified.
+
+        Returns:
+            ``(key, value, origin)`` tuples in default-declaration order, where
+            origin is ``default``, ``system``, or ``user``.
+
+        Raises:
+            ConfigError: The user config file cannot be read or parsed.
+        """
+        conf = cls._bind()
+        values = cls._read(conf, cls.defaults())
+
+        def leaves(prefix: str, value: object):
+            if isinstance(value, dict) and value:
+                for key, child in value.items():
+                    yield from leaves(f"{prefix}.{key}", child)
+            else:
+                yield prefix, value
+
+        settings: list[tuple[str, object, str]] = []
+        for key, value in values.items():
+            for dotted, leaf in leaves(key, value):
+                item = conf.get_item(dotted)
+                origin = item.origin if item is not None else DEF
+                settings.append((dotted, leaf, cls.ORIGIN_LABELS.get(origin, origin.lower())))
+        return settings
 
     @staticmethod
     def _display_path(path: Path) -> str:
@@ -756,34 +873,30 @@ class Config:
 
     @classmethod
     def _write_sources(cls, sources: list[InventorySource]) -> None:
-        """Persist ``sources`` to the config file, keeping its comments."""
-        from ruamel.yaml import YAML
-        from ruamel.yaml.comments import CommentedMap, CommentedSeq
+        """Save ``sources`` as ``INVENTORY_SOURCES`` in the user config file.
 
-        yaml_rt = YAML()
-        yaml_rt.preserve_quotes = True
-        yaml_rt.indent(mapping=2, sequence=4, offset=2)
-        cls._ensure_config_file()
-        document = yaml_rt.load(cls.FILE.read_text())
-        if document is None:
-            document = CommentedMap()
-        entries = CommentedSeq()
-        for source in sources:
-            entry = CommentedMap()
-            entry.update(cls._source_entry_for_file(source))
-            entries.append(entry)
-        if 'INVENTORY_SOURCES' in document:
-            document['INVENTORY_SOURCES'] = entries
-        else:
-            document.insert(0, 'INVENTORY_SOURCES', entries)
-        buffer = io.StringIO()
-        yaml_rt.dump(document, buffer)
-        cls.FILE.write_text(buffer.getvalue())
+        Only that setting changes; other settings and comments stay, and the
+        file is created when missing.
+
+        Raises:
+            confease.ConfigRejected: The resulting configuration is invalid;
+                the file is unchanged.
+        """
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        try:
+            conf.set('INVENTORY_SOURCES', [cls._source_entry_for_file(source) for source in sources])
+            conf.save()
+        except Exception:
+            cls._conf = None  # drop the rejected in-memory value
+            raise
         cls.data['INVENTORY_SOURCES'] = list(sources)
 
     @classmethod
     def add_source(cls, name: str, path: str | Path | None = None) -> InventorySource:
         """Register an inventory source with the highest source priority.
+
+        Starts from the sources in effect (which may come from the system
+        config file) and saves the result to the user config file.
 
         Args:
             name: Unique source name. ``builtin`` registers the bundled
@@ -812,6 +925,9 @@ class Config:
     @classmethod
     def remove_source(cls, name: str) -> InventorySource:
         """Unregister the source called ``name`` and return it.
+
+        Starts from the sources in effect and saves the result to the user
+        config file.
 
         Raises:
             KeyError: No source with that name is registered.

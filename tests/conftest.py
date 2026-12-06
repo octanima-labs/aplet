@@ -15,6 +15,22 @@ def capture_all_logs(caplog):
     caplog.set_level(0)
 
 
+@pytest.fixture(autouse=True)
+def isolate_config_dirs(monkeypatch, tmp_path):
+    """Point user and system config directories at ``tmp_path`` so no test reads real config files."""
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path.joinpath('.config')))
+    monkeypatch.setenv('XDG_CONFIG_DIRS', str(tmp_path.joinpath('etc', 'xdg')))
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path.joinpath('AppData', 'Local')))
+    monkeypatch.setenv('PROGRAMDATA', str(tmp_path.joinpath('ProgramData')))
+
+
+def system_config_path(tmp_path: Path) -> Path:
+    """Return the system config file the isolated environment exposes for Aplet."""
+    if sys.platform == 'win32':
+        return tmp_path.joinpath('ProgramData', 'aplet', 'config.yaml')
+    return tmp_path.joinpath('etc', 'xdg', 'aplet', 'config.yaml')
+
+
 @pytest.fixture
 def modules(monkeypatch, tmp_path):
     repo_root = Path(__file__).resolve().parents[1]

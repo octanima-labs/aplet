@@ -3,16 +3,19 @@ from pathlib import Path
 import json
 import sys
 
+import yaml
+
 from rich.console import Console
 
 from . import sysinfo
 from . import utils as ut
-from .inventory import AppInventory, is_inventory_file, orphan_details, orphan_label
+from .inventory import AppInventory, check_inventory_text, is_inventory_file, orphan_details, orphan_label
 from .inventory_file import InventoryFile
 from .runners import SCRIPT_INTERRUPTED
 
 
 logger = ut.get_logger(__name__)
+EDIT_CANCELLED = 130
 INVENTORY: AppInventory | None = None
 
 
@@ -22,8 +25,9 @@ def initialize_runtime(
     *,
     log_stream=None,
     strict_config: bool = True,
+    load_config: bool = True,
 ) -> AppInventory | None:
-    """Load the config, configure logging, and optionally load the inventory.
+    """Configure logging, load the config, and optionally load the inventory.
 
     Args:
         load_inventory: Load the combined inventory into ``INVENTORY``.
@@ -31,15 +35,24 @@ def initialize_runtime(
         log_stream: Console log stream; ``None`` keeps the default (stdout).
         strict_config: When false, a config file that fails to load is
             tolerated and left unloaded instead of raising.
+        load_config: When false, the config is not loaded at all, so a
+            broken config file cannot stop the command (``aplet conf``).
+
+    Raises:
+        ConfigError: The config file is invalid and ``strict_config`` is true.
     """
     global INVENTORY
+    ut.configure_logging(level=log_level, stream=log_stream)
+    if not load_config:
+        return INVENTORY
     if not ut.Config.data:
         try:
             ut.Config.load()
-        except Exception:
+        except ut.ConfigError:
             if strict_config:
                 raise
-    ut.configure_logging(level=log_level, stream=log_stream)
+    for message in ut.Config.load_warnings:
+        logger.warning(message)
     if ut.Config.obsolete_inventory_path is not None:
         obsolete = ut.Config.obsolete_inventory_path
         logger.warning(
@@ -51,6 +64,56 @@ def initialize_runtime(
     if load_inventory and INVENTORY is None:
         INVENTORY = AppInventory().load()
     return INVENTORY
+
+
+def _require_terminal() -> bool:
+    """Return whether stdin and stdout are interactive terminals, reporting when they are not."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        return True
+    logger.error('Editing needs an interactive terminal; run the command without redirecting input or output')
+    return False
+
+
+def _report_not_saved() -> int:
+    logger.warning('Edit cancelled; no changes were saved')
+    return EDIT_CANCELLED
+
+
+def _print_effective_config() -> int:
+    """Print every setting with its value and origin; return the exit status."""
+    try:
+        settings = ut.Config.effective_settings()
+    except ut.ConfigError as exc:
+        _report_config_error(exc)
+        return 1
+    for message in ut.Config.load_warnings:
+        logger.warning(message)
+    width = max(len(key) for key, _, _ in settings)
+    for key, value, origin in settings:
+        print(f"{ut.Display.color_key(key.ljust(width))}  {_format_setting(value)}  {ut.Display.color_dim(f'({origin})')}")
+    return 0
+
+
+def _format_setting(value) -> str:
+    if isinstance(value, Path):
+        value = ut.Config._display_path(value)
+    return yaml.safe_dump(value, default_flow_style=True, width=10**6).strip().removesuffix('...').strip()
+
+
+def _report_config_error(exc: ut.ConfigError) -> None:
+    logger.error(f"Invalid config file '{ut.Config._display_path(exc.path)}': {exc.reason}")
+    logger.info('Fix it with: aplet conf')
+
+
+def _handle_conf(args) -> int:
+    if args.read_only:
+        return _print_effective_config()
+    if not _require_terminal():
+        return 1
+    if ut.Config.edit() == 'cancelled':
+        return _report_not_saved()
+    logger.success(f"Saved '{ut.Config._display_path(ut.Config.FILE)}'")
+    return 0
 
 
 def _log_level_from_verbosity(verbosity: int) -> str:
@@ -339,10 +402,13 @@ def cli_parser() -> ArgumentParser:
 
     inv_edit_parser = inv_subparsers.add_parser(
         'edit',
-        help='open your inventory in your editor',
+        help='edit your inventory in the built-in editor',
         description=(
-            'Open your user inventory in your editor, creating it when missing, '
-            'or open the inventory given with --inventory.'
+            'Edit your user inventory, or the inventory given with --inventory, in the '
+            'built-in terminal editor. Invalid YAML or app entries are reported in the editor '
+            'and saved only once fixed; accepted text is saved exactly as written. A missing '
+            'user inventory opens with the inventory header and is created when you accept. '
+            'F2/F3 accept, Ctrl+Q cancels, F1 shows every key.'
         ),
         epilog=(
             'Examples:\n'
@@ -444,9 +510,26 @@ def cli_parser() -> ArgumentParser:
 
     conf_parser = subparsers.add_parser(
         'conf',
-        help='open the config file',
-        description='Open the Aplet config file for viewing or editing.',
+        help='edit or show your configuration',
+        description=(
+            'Edit your config file (config.yaml) in the built-in terminal editor, or show '
+            'the settings in effect with --read-only.\n\n'
+            'Settings combine from the built-in defaults, the system config file, and '
+            'your config file, which wins. Your file only needs the settings you change; '
+            'a new file opens with every default as a commented example. Edits that Aplet '
+            'cannot use are reported in the editor and saved only once fixed. '
+            'F2/F3 accept, Ctrl+Q cancels, F1 shows every key.'
+        ),
         epilog=(
+            'Settings:\n'
+            '  INVENTORY_SOURCES        inventories combined with your user inventory, lowest\n'
+            '                           priority first; manage with `aplet inv source add|rm|list`\n'
+            '  DEFAULT_REPO_DIR         where repositories are cloned\n'
+            '  DEFAULT_PACKAGE_MANAGER  package manager to prefer, or null to detect it\n'
+            '  PREFERENCE               installation method order\n'
+            '  ICON_OVERRIDES           icons for `aplet inv list --icons`; sections defaults,\n'
+            '                           apps, categories, tags, keywords; "" disables an icon\n'
+            '\n'
             'Examples:\n'
             '  aplet conf\n'
             '  aplet conf --read-only'
@@ -454,7 +537,10 @@ def cli_parser() -> ArgumentParser:
         formatter_class=RawDescriptionHelpFormatter,
     )
     conf_parser.add_argument(
-        '-r', '--read-only', action='store_true', help='open the config file in read-only mode'
+        '-r',
+        '--read-only',
+        action='store_true',
+        help='show every setting in effect and where it comes from (default, system, or user)',
     )
 
     info_parser = subparsers.add_parser(
@@ -622,8 +708,9 @@ def _edit_target(args, *, create: bool) -> Path | None:
     """Return the inventory file an edit command modifies, or ``None`` when it is refused.
 
     Without ``--inventory`` the target is the user inventory, created first
-    when ``create`` is true. With ``--inventory`` the file must be an existing,
-    writable Aplet inventory.
+    when ``create`` is true (``add``); ``edit`` passes false and creates it
+    only when the edit is accepted. With ``--inventory`` the file must be an
+    existing, writable Aplet inventory.
     """
     raw_path = getattr(args, 'inventory_path', None)
     if raw_path is None:
@@ -643,6 +730,45 @@ def _edit_target(args, *, create: bool) -> Path | None:
         logger.warning(f"Not an Aplet inventory file: '{raw_path}'")
         return None
     return target
+
+
+def _handle_edit(args) -> int:
+    """Edit an inventory in the built-in editor and save it only when accepted and valid."""
+    import edital
+
+    target = _edit_target(args, create=False)
+    if target is None:
+        return 0
+    if not _require_terminal():
+        return 1
+    missing = not target.exists()
+    initial = InventoryFile.initial_text() if missing else target.read_bytes().decode('utf-8')
+    try:
+        result = edital.edit_text(initial, title=str(target), validator=check_inventory_text)
+    except ValueError as exc:  # mixed or bare-CR line endings in the file
+        logger.error(f"Cannot edit '{target}': {exc}")
+        return 1
+    if result.outcome != 'accepted' or result.text is None:
+        return _report_not_saved()
+    try:
+        InventoryFile.install_text(target, result.text, create_only=missing)
+    except FileExistsError as exc:
+        logger.error(f"{exc}; your edit was not saved")
+        return 1
+    logger.success(f"Saved {_target_label(target)}")
+    _warn_undefined_dependencies(result.text)
+    return 0
+
+
+def _warn_undefined_dependencies(text: str) -> None:
+    """Reload the catalog and warn about dependencies in ``text`` that no inventory defines."""
+    apps = (yaml.safe_load(text) or {}).get('apps') or {}
+    INVENTORY.reload()
+    known = {app.name for app in INVENTORY.apps} | set(apps)
+    for name, entry in apps.items():
+        for dependency in (entry or {}).get('dependencies') or []:
+            if dependency not in known:
+                logger.warning(f"'{name}' depends on the undefined app '{dependency}'")
 
 
 def _target_label(target: Path) -> str:
@@ -801,21 +927,18 @@ def _main(argv: list[str] | None = None) -> int:
         log_level=_log_level_from_verbosity(ARGS.verbose),
         log_stream=sys.stderr if is_info and ARGS.json else None,
         strict_config=not is_info,
+        load_config=ARGS.cmd != 'conf',
     )
 
     if is_info:
         return _handle_info(ARGS)
 
     if ARGS.cmd == 'conf':
-        ut.Config.open(ARGS.read_only)
-        return 0
+        return _handle_conf(ARGS)
 
     if ARGS.cmd in {'inventory', 'inv'}:
         if ARGS.inv_cmd == 'edit':
-            target = _edit_target(ARGS, create=True)
-            if target is not None:
-                ut.Files.open_file(target)
-            return 0
+            return _handle_edit(ARGS)
         if ARGS.inv_cmd == 'rm':
             _handle_rm(ARGS)
             return 0
@@ -936,6 +1059,9 @@ def _main(argv: list[str] | None = None) -> int:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
+    except ut.ConfigError as exc:
+        _report_config_error(exc)
+        return 1
     except KeyboardInterrupt:
         Console().print()
         logger.warning("Execution interrupted by user")

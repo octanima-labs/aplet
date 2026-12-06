@@ -66,7 +66,7 @@ Listings combine apps from every inventory source and from your user inventory. 
 
 ### Editing Inventories
 
-`add`, `rm`, and `edit` modify your user inventory (`~/.config/aplet/inventory.yml` on Linux). `add` and `edit` create it when it does not exist yet.
+`add`, `rm`, and `edit` modify your user inventory (`~/.config/aplet/inventory.yml` on Linux). `add` creates it when it does not exist yet.
 
 ```bash
 aplet inv add --source ./docker.yml                                   # overrides another source's docker
@@ -79,6 +79,7 @@ aplet inv edit --inventory ~/shared/alice.yml
 - `--force` on `add` is needed only when the target file already defines the app.
 - `rm` removes the app only from the target file. When another source defines the app, Aplet names that source; when your entry was overriding a source, Aplet reports that the source's definition is active again.
 - `new PATH` creates an empty inventory file without registering it.
+- `edit` opens the file in Aplet's built-in terminal editor (**F2**/**F3** accept, **Ctrl+Q** cancels, **F1** lists every key). Invalid YAML, a missing inventory header or `apps` mapping, and invalid app entries are reported in the editor, naming the app, and nothing is saved until you fix them or cancel. Accepted text is saved exactly as written. After saving, Aplet warns about dependencies that no inventory defines. A missing user inventory opens with the inventory header and is created only when you accept. Cancelling exits with status 130; the editor needs an interactive terminal.
 
 ### Inventory Sources
 
@@ -144,7 +145,7 @@ Package managers
 
 Aplet
   Version         0.1.0
-  Config          ~/.config/aplet/aplet.conf
+  Config          ~/.config/aplet/config.yaml
   User inventory  ~/.config/aplet/inventory.yml (not created yet)
   State           ~/.local/state/aplet/state.yml
   Sources         1
@@ -160,7 +161,7 @@ Aplet
   "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
   "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
   "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
-  "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/aplet.conf", "status": "ok"}, "sources": 1}
+  "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "sources": 1}
 }
 ```
 
@@ -173,4 +174,6 @@ aplet conf
 aplet conf --read-only
 ```
 
-`aplet conf --read-only` is meant for inspecting the current config without editing it.
+`aplet conf` edits your config file in the built-in terminal editor. A missing file opens with every default as a commented example, and settings Aplet cannot use are reported in the editor before anything is saved. It opens even an invalid file, so it is the way to repair one.
+
+`aplet conf --read-only` prints every setting in effect with its value and where it comes from: `default`, `system`, or `user`. See [](configuration.md).

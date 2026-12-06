@@ -27,8 +27,8 @@ aplet --help
 
 Aplet creates user runtime files when needed:
 
-- Config: `~/.config/aplet/aplet.conf`
-- User inventory: `~/.config/aplet/inventory.yml`, created on the first `aplet inv add` or `aplet inv edit`
+- Config: `~/.config/aplet/config.yaml`, created when you first save it with `aplet conf` or change a setting such as `aplet inv source add`; until then Aplet uses its built-in defaults
+- User inventory: `~/.config/aplet/inventory.yml`, created on the first `aplet inv add` or accepted `aplet inv edit`
 - Install state: `~/.local/state/aplet/state.yml`
 - Logs: `~/.local/state/aplet/aplet.log`
 
