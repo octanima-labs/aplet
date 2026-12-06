@@ -1,3 +1,8 @@
+import subprocess
+
+from tests.conftest import completed
+
+
 class TestPackageManagerBase:
     def test_select_installed_manager_prefers_configured_manager(self, modules):
         selected = modules.managers._select_installed_manager(['choco', 'scoop'], 'scoop')
@@ -69,3 +74,93 @@ class TestPackageManagerBase:
         modules.managers.Brew._run_cmd('brew update')
 
         assert commands == ['sudo apt-get update', 'brew update']
+
+    def _available(self, modules, monkeypatch, manager, available=True):
+        monkeypatch.setattr(manager, 'available_on_host', classmethod(lambda cls: available))
+
+    def test_version_skips_unavailable_manager_without_running_commands(self, modules, monkeypatch):
+        commands = []
+        self._available(modules, monkeypatch, modules.managers.Apt, available=False)
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd))
+
+        assert modules.managers.Apt.version() is None
+        assert commands == []
+
+    def test_version_runs_unelevated_with_timeout_and_closed_stdin(self, modules, monkeypatch):
+        calls = []
+        self._available(modules, monkeypatch, modules.managers.Apt)
+        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell,
+            'run',
+            lambda cmd, **kwargs: calls.append((cmd, kwargs)) or completed(stdout='apt 2.7.14 (amd64)\n'),
+        )
+
+        assert modules.managers.Apt.version() == '2.7.14'
+        assert calls == [(
+            'apt --version',
+            {'check': False, 'timeout': 5, 'stdin': subprocess.DEVNULL},
+        )]
+
+    def test_version_uses_custom_command(self, modules, monkeypatch):
+        commands = []
+
+        class Dummy(modules.managers._PackageManager):
+            NAME = 'dummy'
+            VERSION_CMD = 'dummy -V'
+
+        self._available(modules, monkeypatch, Dummy)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell,
+            'run',
+            lambda cmd, **kwargs: commands.append(cmd) or completed(stdout='dummy 1.2\n'),
+        )
+
+        assert Dummy.version() == '1.2'
+        assert commands == ['dummy -V']
+
+    def test_version_reads_stderr(self, modules, monkeypatch):
+        self._available(modules, monkeypatch, modules.managers.Apt)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: completed(stderr='apt 2.7.14\n')
+        )
+
+        assert modules.managers.Apt.version() == '2.7.14'
+
+    def test_version_is_none_on_non_zero_exit(self, modules, monkeypatch):
+        self._available(modules, monkeypatch, modules.managers.Apt)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: completed(stdout='apt 2.7.14', returncode=1)
+        )
+
+        assert modules.managers.Apt.version() is None
+
+    def test_version_is_none_on_timeout(self, modules, monkeypatch):
+        def timeout(cmd, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+
+        self._available(modules, monkeypatch, modules.managers.Apt)
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', timeout)
+
+        assert modules.managers.Apt.version() is None
+
+    def test_version_is_none_without_match(self, modules, monkeypatch):
+        self._available(modules, monkeypatch, modules.managers.Apt)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: completed(stdout='no digits here\n')
+        )
+
+        assert modules.managers.Apt.version() is None
+
+    def test_parse_version_override_wins(self, modules):
+        class Dummy(modules.managers._PackageManager):
+            NAME = 'dummy'
+
+            @classmethod
+            def parse_version(cls, output):
+                return output.split()[-1]
+
+        assert Dummy.parse_version('build abc1234') == 'abc1234'
+
+    def test_default_pattern_skips_digits_embedded_in_words(self, modules):
+        assert modules.managers._PackageManager.parse_version('python3.13 tool v1.2.3') == '1.2.3'

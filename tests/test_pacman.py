@@ -128,3 +128,19 @@ fpr:::::::::2222222222222222222222222222222222222222:
         modules.managers.Pacman.install('demo')
 
         assert commands == ['sudo pacman -S --noconfirm --needed demo']
+
+    def test_parse_version_reads_pacman_banner_not_libalpm(self, modules):
+        output = (
+            '\n'
+            ' .--.                  Pacman v7.1.0 - libalpm v16.0.1\n'
+            "/ _.-' .-.  .-.  .-.   Copyright (C) 2006-2025 Pacman Development Team\n"
+            "\\  '-. '-'  '-'  '-'   Copyright (C) 2002-2006 Judd Vinet\n"
+            " '--'\n"
+            '                       This program may be freely redistributed under\n'
+            '                       the terms of the GNU General Public License.\n'
+        )
+
+        assert modules.managers.Pacman.parse_version(output) == '7.1.0'
+
+    def test_parse_version_ignores_libalpm_when_it_comes_first(self, modules):
+        assert modules.managers.Pacman.parse_version('libalpm v16.0.1 / Pacman v7.1.0') == '7.1.0'

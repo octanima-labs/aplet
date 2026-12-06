@@ -16,6 +16,18 @@ Backends generally provide operations for:
 
 The inventory layer selects adapters through runtime availability and preference order. Custom installer actions can also call implemented manager actions directly.
 
+### Version Reporting
+
+Every adapter answers `version()` with the version string the manager reports, or `None` when the manager is unavailable, the query fails, times out, or prints nothing recognizable. It never raises and never runs elevated. `aplet info --versions` uses it.
+
+Adapters customize version reporting from least to most code:
+
+1. `VERSION_CMD`: the command to run. Defaults to `<NAME> --version`.
+2. `VERSION_PATTERN`: a regular expression with a `version` named group. The default matches the first dotted version number. Anchor it when the output carries several versions, as `Pacman` and `Yay` do with the `libalpm` version.
+3. `parse_version(output)`: override for output a regular expression cannot express.
+
+`parse_version()` is a pure function of the command output, so pin each adapter's real output in a fixture test next to its other tests.
+
 ## Repository And GPG Support
 
 Repo and GPG support varies by backend. Several list/remove flows are intentionally incomplete or backend-specific, so documentation should avoid promising consistent behavior across all managers until those implementations are complete.

@@ -4,6 +4,7 @@ from typing import Never
 import json
 import shlex
 import shutil
+import subprocess
 import tempfile
 import os
 
@@ -71,6 +72,12 @@ class _PackageManager:
     TARGET_PLARFORMS: list[str] = []
     NAME: str = None
     REQUIRES_ELEVATION: bool = False
+    # Version reporting, customizable per adapter from least to most code:
+    # VERSION_CMD (command), VERSION_PATTERN (regex with a 'version' group),
+    # or an overridden parse_version().
+    VERSION_CMD: str | None = None
+    VERSION_PATTERN: re.Pattern = re.compile(r'(?<![\w.])v?(?P<version>\d+(?:\.\d+)+[\w.+~-]*)')
+    VERSION_TIMEOUT: int = 5
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
@@ -124,6 +131,42 @@ class _PackageManager:
         except TypeError:
             installed = ut.Platform.detect_package_managers()
         return cls.NAME in (installed or [])
+
+    @classmethod
+    def version(cls) -> str | None:
+        """Return the version this package manager reports, or ``None`` when unknown.
+
+        Runs :attr:`VERSION_CMD` (``"<NAME> --version"`` when unset) without
+        elevation and with stdin closed, then delegates to
+        :meth:`parse_version` with stdout followed by stderr. Never raises:
+        an unavailable manager, a command that fails to start, times out
+        after :attr:`VERSION_TIMEOUT` seconds, or exits non-zero, and output
+        without a recognizable version all yield ``None``.
+        """
+        if not cls.available_on_host():
+            return None
+        cmd = cls.VERSION_CMD or f"{cls.NAME} --version"
+        try:
+            result = cls._run_read_cmd(
+                cmd, check=False, timeout=cls.VERSION_TIMEOUT, stdin=subprocess.DEVNULL
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug(f"Unable to query {cls.NAME} version: {exc}")
+            return None
+        if result.returncode != 0:
+            return None
+        return cls.parse_version(f"{result.stdout or ''}\n{result.stderr or ''}")
+
+    @classmethod
+    def parse_version(cls, output: str) -> str | None:
+        """Extract the version from the output of :attr:`VERSION_CMD`.
+
+        Returns the ``version`` group of the first :attr:`VERSION_PATTERN`
+        match, or ``None`` when nothing matches. Override this method for
+        output a regular expression cannot express.
+        """
+        match = cls.VERSION_PATTERN.search(output or '')
+        return match.group('version') if match else None
 
     def list_gpg() -> Never:
         """List currently installed GPG keys"""
@@ -312,6 +355,8 @@ class Pacman(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Arch']
     NAME: str = 'pacman'
     REQUIRES_ELEVATION: bool = True
+    # The banner also prints the libalpm version; anchor on pacman's own.
+    VERSION_PATTERN: re.Pattern = re.compile(r'Pacman v(?P<version>\S+)')
     CONF_FILE: Path = Path('/etc/pacman.conf')
     REPO_INCLUDE_FILE: Path = Path('/etc/pacman.d/aplet.conf')
     LEGACY_REPO_INCLUDE_FILE: Path = Path('/etc/pacman.d/applet.conf')
@@ -555,6 +600,8 @@ class Yay(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['Arch']
     NAME: str = 'yay'
+    # Output also carries the libalpm version; anchor on yay's own.
+    VERSION_PATTERN: re.Pattern = re.compile(r'^yay v(?P<version>\S+)', re.MULTILINE)
 
     @classmethod
     def list_gpg(cls) -> list[str]:

@@ -1,3 +1,4 @@
+import json
 import sys
 import yaml
 from pathlib import Path
@@ -122,7 +123,9 @@ class TestCLI:
                 return 0
 
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut, 'configure_logging', lambda level='INFO': levels.append(level))
+        monkeypatch.setattr(
+            modules.main.ut, 'configure_logging', lambda level='INFO', stream=None: levels.append(level)
+        )
 
         modules.main.main(['install', 'demo'])
         modules.main.main(['-v', 'install', 'demo'])
@@ -733,3 +736,72 @@ class TestCLI:
         assert f"Created new inventory at '{target}'" in caplog.text
         assert f"aplet inv source add NAME {target}" in caplog.text
         assert modules.utils.Config.sources() == []
+
+    def test_cli_parser_parses_info_flags(self, modules):
+        args = modules.main.cli_parser().parse_args(['info', '--json', '--versions'])
+
+        assert args.cmd == 'info'
+        assert args.json is True
+        assert args.versions is True
+        assert modules.main.cli_parser().parse_args(['info']).json is False
+
+    def test_info_json_skips_inventory_and_prints_only_json(self, modules, monkeypatch, capsys):
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+
+        assert modules.main.main(['info', '--json']) == 0
+
+        report = json.loads(capsys.readouterr().out)
+        assert modules.main.INVENTORY is None
+        assert report['schema_version'] == 1
+        assert {'system', 'platform', 'package_managers', 'aplet'} <= set(report)
+
+    def test_info_json_keeps_warnings_out_of_stdout(self, modules, monkeypatch, capsys):
+        config = modules.utils.Config.FILE
+        config.write_text(config.read_text() + 'DEFAULT_INVENTORY_PATH: ~/old.yml\n')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+        streams = []
+        monkeypatch.setattr(
+            modules.main.ut, 'configure_logging', lambda level='INFO', stream=None: streams.append(stream)
+        )
+
+        assert modules.main.main(['info', '--json']) == 0
+
+        json.loads(capsys.readouterr().out)
+        assert streams == [sys.stderr]
+
+    def test_info_text_without_terminal_has_no_escape_sequences(self, modules, monkeypatch, capsys):
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+
+        assert modules.main.main(['info']) == 0
+
+        out = capsys.readouterr().out
+        assert '\x1b[' not in out
+        for heading in ('System', 'Platform matching', 'Package managers', 'Aplet'):
+            assert f"\n{heading}\n" in f"\n{out}"
+
+    def test_info_tolerates_invalid_config(self, modules, monkeypatch, capsys):
+        modules.utils.Config.FILE.write_text('PREFERENCE: [unclosed\n')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+
+        assert modules.main.main(['info', '--json']) == 0
+
+        report = json.loads(capsys.readouterr().out)
+        assert report['aplet']['config']['status'] == 'invalid'
+        assert report['aplet']['sources'] is None
+
+    def test_info_ignores_broken_inventory_source(self, modules, monkeypatch, capsys, caplog):
+        broken = modules.home.joinpath('broken.yml')
+        broken.write_text('apps: [unclosed\n')
+        modules.utils.Config.data['INVENTORY_SOURCES'] = [
+            modules.utils.InventorySource(name='broken', path=broken, builtin=False)
+        ]
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+        caplog.clear()
+
+        assert modules.main.main(['info']) == 0
+
+        assert modules.main.INVENTORY is None
+        assert 'broken' not in caplog.text
+        assert 'Sources         1' in capsys.readouterr().out

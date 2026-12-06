@@ -146,3 +146,8 @@ class TestPip:
 
         assert installed is True
         assert calls == [("source /tmp/demo-venv/bin/activate && pip show PyYAML", False)]
+
+    def test_parse_version_ignores_python_version_in_path(self, modules):
+        output = 'pip 26.2.1 from /home/demo/.local/lib/python3.13/site-packages/pip (python 3.13)\n'
+
+        assert modules.managers.Pip.parse_version(output) == '26.2.1'

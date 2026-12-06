@@ -2,6 +2,8 @@ import io
 import tarfile
 import zipfile
 
+from tests.conftest import completed
+
 
 class FakeResponse:
     def __init__(self, *, payload=None, chunks=None, status_code=200):
@@ -372,3 +374,18 @@ class TestGitManager:
         monkeypatch.setattr(modules.managers.Brew, 'available_on_host', classmethod(lambda cls: False))
 
         assert api._ordered_available_methods(app) == ['git']
+
+    def test_parse_version_reads_git_output(self, modules):
+        assert modules.managers.GitManager.parse_version('git version 2.56.1\n') == '2.56.1'
+
+    def test_version_uses_git_availability(self, modules, monkeypatch):
+        commands = []
+        monkeypatch.setattr(modules.managers.shutil, 'which', lambda name: '/usr/bin/git' if name == 'git' else None)
+        monkeypatch.setattr(
+            modules.managers.ut.Shell,
+            'run',
+            lambda cmd, **kwargs: commands.append(cmd) or completed(stdout='git version 2.56.1\n'),
+        )
+
+        assert modules.managers.GitManager.version() == '2.56.1'
+        assert commands == ['git --version']

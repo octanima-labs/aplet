@@ -1,7 +1,11 @@
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from pathlib import Path
+import json
+import sys
+
 from rich.console import Console
 
+from . import sysinfo
 from . import utils as ut
 from .inventory import AppInventory, is_inventory_file, orphan_details, orphan_label
 from .inventory_file import InventoryFile
@@ -12,17 +16,37 @@ logger = ut.get_logger(__name__)
 INVENTORY: AppInventory | None = None
 
 
-def initialize_runtime(load_inventory: bool = True, log_level: str = 'INFO') -> AppInventory | None:
+def initialize_runtime(
+    load_inventory: bool = True,
+    log_level: str = 'INFO',
+    *,
+    log_stream=None,
+    strict_config: bool = True,
+) -> AppInventory | None:
+    """Load the config, configure logging, and optionally load the inventory.
+
+    Args:
+        load_inventory: Load the combined inventory into ``INVENTORY``.
+        log_level: Root log level name.
+        log_stream: Console log stream; ``None`` keeps the default (stdout).
+        strict_config: When false, a config file that fails to load is
+            tolerated and left unloaded instead of raising.
+    """
     global INVENTORY
     if not ut.Config.data:
-        ut.Config.load()
-    ut.configure_logging(level=log_level)
+        try:
+            ut.Config.load()
+        except Exception:
+            if strict_config:
+                raise
+    ut.configure_logging(level=log_level, stream=log_stream)
     if ut.Config.obsolete_inventory_path is not None:
         obsolete = ut.Config.obsolete_inventory_path
         logger.warning(
             f"Config key '{ut.Config.OBSOLETE_INVENTORY_KEY}' is no longer used (value: '{obsolete}'). "
             f"Register that inventory with 'aplet inv source add NAME {obsolete}', or move it to "
-            f"'{ut.Config.user_inventory_path()}', then remove the key from '{ut.Config.FILE}'"
+            f"'{ut.Config._display_path(ut.Config.user_inventory_path())}', then remove the key from "
+            f"'{ut.Config._display_path(ut.Config.FILE)}'"
         )
     if load_inventory and INVENTORY is None:
         INVENTORY = AppInventory().load()
@@ -59,6 +83,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory search -n firefox neovim\n'
             '  aplet install firefox\n'
             '  aplet uninstall firefox\n'
+            '  aplet info\n'
             '  aplet conf --read-only'
         ),
         formatter_class=RawDescriptionHelpFormatter,
@@ -432,6 +457,32 @@ def cli_parser() -> ArgumentParser:
         '-r', '--read-only', action='store_true', help='open the config file in read-only mode'
     )
 
+    info_parser = subparsers.add_parser(
+        'info',
+        help='show how Aplet sees this system',
+        description=(
+            'Show system facts, the platform tokens used to match installers, '
+            'the available package managers, and where Aplet keeps its files. '
+            'Hostname and user name are left out, and paths under your home '
+            'directory are shown with ~, so the output is safe to share.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet info\n'
+            '  aplet info --versions\n'
+            '  aplet info --json'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    info_parser.add_argument(
+        '--json', action='store_true', help='print the report as a JSON document'
+    )
+    info_parser.add_argument(
+        '--versions',
+        action='store_true',
+        help='include the version of each available package manager (runs one command per manager)',
+    )
+
     return parser
 
 
@@ -733,9 +784,27 @@ def _print_sources() -> None:
     ut.Display.print_list(rows)
 
 
+def _handle_info(args) -> int:
+    report = sysinfo.collect_info(include_versions=args.versions)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        sysinfo.render_text(report)
+    return 0
+
+
 def _main(argv: list[str] | None = None) -> int:
     ARGS = cli_parser().parse_args(argv)
-    initialize_runtime(load_inventory=ARGS.cmd != 'conf', log_level=_log_level_from_verbosity(ARGS.verbose))
+    is_info = ARGS.cmd == 'info'
+    initialize_runtime(
+        load_inventory=ARGS.cmd not in {'conf', 'info'},
+        log_level=_log_level_from_verbosity(ARGS.verbose),
+        log_stream=sys.stderr if is_info and ARGS.json else None,
+        strict_config=not is_info,
+    )
+
+    if is_info:
+        return _handle_info(ARGS)
 
     if ARGS.cmd == 'conf':
         ut.Config.open(ARGS.read_only)

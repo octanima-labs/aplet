@@ -61,3 +61,6 @@ class TestYay:
             'yay -S --noconfirm --needed visual-studio-code-bin',
             'yay -Rns --noconfirm visual-studio-code-bin',
         ]
+
+    def test_parse_version_reads_yay_not_libalpm(self, modules):
+        assert modules.managers.Yay.parse_version('yay v13.1.0 - libalpm v16.0.1\n') == '13.1.0'

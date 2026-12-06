@@ -65,6 +65,7 @@ Useful non-mutating smoke tests:
 HOME=$PWD python3 -m aplet --help
 HOME=$PWD python3 -m aplet inv
 HOME=$PWD python3 -m aplet inv search -n sublime-text
+HOME=$PWD python3 -m aplet info
 ```
 
 Avoid using `python3 -m aplet install ...` for routine smoke tests because install commands can invoke real package managers and write to system locations.
@@ -91,6 +92,13 @@ Install and uninstall apps from the inventory:
 aplet install firefox
 aplet install --needed pyenv
 aplet uninstall firefox
+```
+
+See how Aplet sees your system (OS, matched platform tokens, available package managers). The output hides your hostname and user name, so include it when reporting a bug:
+
+```bash
+aplet info
+aplet info --json --versions
 ```
 
 ## Minimal Inventory

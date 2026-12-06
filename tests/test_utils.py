@@ -18,9 +18,19 @@ class TestUtils:
                 'level': 'DEBUG',
                 'max_bytes': '10 MB',
                 'backup_count': 3,
+                'stream': None,
             }
         ]
         assert (tmp_path / 'state').exists()
+
+    def test_configure_logging_forwards_console_stream(self, modules, monkeypatch, tmp_path):
+        calls = []
+        monkeypatch.setattr(modules.utils, 'LOG_FILE', tmp_path / 'state' / 'aplet.log')
+        monkeypatch.setattr(modules.utils.tuning, 'basicConfig', lambda **kwargs: calls.append(kwargs))
+
+        modules.utils.configure_logging(level='INFO', stream=sys.stderr)
+
+        assert calls[0]['stream'] is sys.stderr
 
     def test_conf_loads_default_preference_list(self, modules):
         assert modules.utils.Config.data['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
@@ -117,6 +127,27 @@ class TestUtils:
         )
 
         assert modules.utils.Platform.host_install_tokens() == {'linux', 'arch'}
+
+    def test_get_host_install_tokens_without_os_release_keeps_linux(self, modules, monkeypatch):
+        def missing():
+            raise OSError('no os-release')
+
+        monkeypatch.setattr(modules.utils.platform, 'system', lambda: 'Linux')
+        monkeypatch.setattr(modules.utils.platform, 'freedesktop_os_release', missing)
+
+        assert modules.utils.Platform.os_release() == {}
+        assert modules.utils.Platform.host_install_tokens() == {'linux'}
+
+    def test_locate_package_managers_maps_every_manager_to_its_path(self, modules, monkeypatch):
+        found = {'pacman': '/usr/bin/pacman', 'git': '/usr/bin/git'}
+        monkeypatch.setattr(modules.utils.shutil, 'which', lambda name: found.get(name))
+
+        located = modules.utils.Platform.locate_package_managers()
+
+        assert set(located) == {*modules.utils.Platform.PACKAGE_MANAGERS, 'git'}
+        assert located['pacman'] == '/usr/bin/pacman'
+        assert located['git'] == '/usr/bin/git'
+        assert located['apt'] is None
 
     def test_highlight_yaml_adds_ansi_codes_to_keys_comments_and_values(self, modules):
         rendered = modules.utils.Yaml.highlight(

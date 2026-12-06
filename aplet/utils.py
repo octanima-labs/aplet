@@ -21,7 +21,14 @@ RESOURCE_DIR: Path = PACKAGE_DIR / 'resources'
 LOG_FILE: Path = Path.home() / '.local' / 'state' / 'aplet' / 'aplet.log'
 
 
-def configure_logging(level: str = 'INFO') -> None:
+def configure_logging(level: str = 'INFO', stream=None) -> None:
+    """Configure file and console logging.
+
+    Args:
+        level: Root log level name.
+        stream: Console stream; ``None`` keeps the default (stdout). Pass
+            ``sys.stderr`` when stdout must carry only machine-readable output.
+    """
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     tuning.basicConfig(
         filename=str(LOG_FILE),
@@ -29,6 +36,7 @@ def configure_logging(level: str = 'INFO') -> None:
         level=level,
         max_bytes='10 MB',
         backup_count=3,
+        stream=stream,
     )
 
 
@@ -287,11 +295,40 @@ class Platform:
         return tokens
 
     @classmethod
+    def os_release(cls) -> dict[str, str]:
+        """Return the host's freedesktop OS release data.
+
+        Returns:
+            The parsed ``os-release`` key/value pairs, or an empty mapping when
+            the host provides no such file (non-Linux hosts, minimal containers).
+        """
+        try:
+            return dict(platform.freedesktop_os_release())
+        except OSError:
+            return {}
+
+    @classmethod
+    def locate_package_managers(cls) -> dict[str, str | None]:
+        """Return every supported package manager mapped to its resolved executable path.
+
+        Covers the names in :attr:`PACKAGE_MANAGERS` plus ``git``. Managers that
+        are not found on ``PATH`` map to ``None``.
+        """
+        names = [*cls.PACKAGE_MANAGERS, 'git']
+        return {name: shutil.which(name) for name in names}
+
+    @classmethod
     def host_install_tokens(cls) -> set[str]:
+        """Return the platform tokens this host matches for installer and probe keys.
+
+        On Linux the set always contains ``linux`` plus every recognized token
+        from the OS release ``ID`` and ``ID_LIKE`` fields; Windows yields
+        ``win`` and macOS ``macos``.
+        """
         system = platform.system().lower()
         if system == 'linux':
             tokens = {'linux'}
-            release_data = platform.freedesktop_os_release()
+            release_data = cls.os_release()
             id_like = release_data.get('ID_LIKE', '')
             for token in id_like.split():
                 normalized = cls.maybe_normalize_installer_token(token)

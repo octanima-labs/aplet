@@ -105,6 +105,67 @@ aplet inv list --all
 aplet inv list --icons
 ```
 
+## Info
+
+```bash
+aplet info
+aplet info --versions
+aplet info --json
+```
+
+`aplet info` reports how Aplet sees the host, so you can predict what `aplet install` will pick:
+
+- **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet, and whether you run as root/administrator and have `sudo`.
+- **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot.
+- **Package managers**: every supported manager in your `PREFERENCE` order, whether it is available and where it was found, and the one Aplet uses by default. Managers found inside a virtual environment, or Windows binaries reached through WSL interop, are flagged.
+- **Aplet**: version, the config, user inventory, and install state locations, and the number of registered inventory sources.
+
+The report leaves out your hostname and user name and shows paths under your home directory with `~`, so you can paste it into a bug report. It never loads the inventory and always exits with status 0. Values that cannot be determined are shown as `unknown`.
+
+```text
+System
+  OS              Linux
+  Distribution    EndeavourOS
+  Kernel          6.18.65-1-lts
+  Architecture    x86_64
+  WSL             no
+  Python          3.13.1 (~/.venv/bin/python3, virtualenv)
+  Privileges      user, sudo available
+
+Platform matching
+  Install tokens  arch, linux
+  Distro IDs      endeavouros (not recognized), arch
+
+Package managers
+  ✓ pacman    /usr/bin/pacman  default
+  ✓ yay       /usr/bin/yay
+  ✗ apt
+  ...
+
+Aplet
+  Version         0.1.0
+  Config          ~/.config/aplet/aplet.conf
+  User inventory  ~/.config/aplet/inventory.yml (not created yet)
+  State           ~/.local/state/aplet/state.yml
+  Sources         1
+```
+
+`--versions` adds each available manager's version. It is off by default because it runs one command per manager.
+
+`--json` prints the same report as a JSON document on standard output; log messages go to standard error. The document has a top-level `schema_version` and the sections `system`, `platform`, `package_managers`, and `aplet`; unknown values are `null`, and manager `version` keys appear only with `--versions`.
+
+```json
+{
+  "schema_version": 1,
+  "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
+  "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
+  "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
+  "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/aplet.conf", "status": "ok"}, "sources": 1}
+}
+```
+
+New fields can appear without notice and keep the same `schema_version`. Renaming or removing a field, or changing its meaning, increases `schema_version`.
+
 ## Config
 
 ```bash

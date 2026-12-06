@@ -80,3 +80,6 @@ class TestNpm:
             'npm install -g typescript',
             'npm uninstall -g typescript',
         ]
+
+    def test_parse_version_reads_bare_version(self, modules):
+        assert modules.managers.Npm.parse_version('12.0.2\n') == '12.0.2'

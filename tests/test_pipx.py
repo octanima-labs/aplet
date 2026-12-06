@@ -122,3 +122,6 @@ class TestPipx:
 
         assert modules.managers.Pipx.is_installed_target({'candidate': 'httpie', 'global': True}, 'httpie') is True
         assert calls == [True]
+
+    def test_parse_version_reads_bare_version(self, modules):
+        assert modules.managers.Pipx.parse_version('1.18.4\n') == '1.18.4'
