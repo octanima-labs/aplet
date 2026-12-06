@@ -40,7 +40,7 @@ Important local pages:
 - `brew`
 - `choco`
 - `scoop`
-- `git`
+- `gtr` (release assets from GitHub, GitLab, and other forges)
 - `flatpak`
 - `snap`
 - `npm`

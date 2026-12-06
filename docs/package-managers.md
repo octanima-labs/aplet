@@ -24,43 +24,74 @@ Flatpak defaults:
 
 If a custom Flatpak repo is used, `remote_name` must be set explicitly.
 
-## Git
+## gtr
 
-`git` is supported as an inventory manager for public GitHub and GitLab repositories.
+`gtr` installs apps published as release assets on GitHub, GitHub Enterprise, GitLab (gitlab.com and self-managed), and the other forges [gtr](https://github.com/octanima-labs/gtr) supports. gtr picks the asset for the host's OS, architecture, and libc, extracts it, creates launchers if asked, and keeps its own install records. Aplet drives the gtr CLI and reads its documented YAML output.
 
 ```yaml
 apps:
-  neovim-nightly:
-    preference:
-      - git
-      - apt
+  uv:
     managers:
-      git:
-        url: https://github.com/neovim/neovim.git
-        release: latest
-        candidate: '*AppImage'
+      gtr:
+        candidate: github/astral-sh/uv       # PROVIDER/OWNER/REPO, required
+        # tag: 0.9.0                         # default: latest stable release
+        # asset: '*musl*.tar.gz'             # an extension (.tar.gz) or a file name pattern
+        # links: ['uv:uv', 'uvx:uvx']        # NAME:PATH launchers; none when absent
+  glab:
+    managers:
+      gtr:
+        candidate: gitlab/gitlab-org/cli
+  tool:
+    managers:
+      gtr:
+        candidate: gitlab/group/subgroup/tool   # nested groups are part of the owner
 ```
 
-Git manager notes:
+gtr fields:
 
-- `url` is required and must use either `https://host/OWNER/REPO.git` or `git@host:OWNER/REPO.git`.
-- If both `release` and `candidate` are omitted, Aplet installs from source by cloning into `~/Apps/<owner>/<repo>`.
-- If either `release` or `candidate` is provided, Aplet resolves a release and downloads the first matching asset.
-- Wildcard asset matching is case-insensitive.
-- Default release candidates are platform-aware.
-- Downloaded release assets are stored under `~/Apps/<owner>/<repo>/_releases/<tag>`.
-- `.zip` and `.tar.gz` assets are extracted after download.
-- `.deb` assets are installed then removed.
-- Other asset types are only downloaded.
-- Uninstall removes the full `~/Apps/<owner>/<repo>` tree, including downloaded assets.
+- `candidate` is required and names the repository as `PROVIDER/OWNER/REPO`. The app-level `candidate` is not used for gtr.
+- `tag` selects a release; without it gtr uses the latest stable release. Tags may contain `/`.
+- `asset` narrows the asset: an extension such as `.tar.gz`, `.AppImage`, or `.zip`, or a quoted pattern such as `'*musl*.tar.gz'`. Without it, gtr's own `assets.<os>.preferred_extensions` setting (`gtr config`) chooses the kind.
+- `links` lists launchers as `NAME:PATH` (path inside the extracted app). Without `links`, no launcher or menu shortcut is created.
 
-Default release candidates:
+### Installing gtr
 
-- Ubuntu/Debian: `*.deb`, then `*.AppImage`, then `*.tar.gz`.
-- Linux: `*.AppImage`, then `*.tar.gz`.
-- macOS: `*.DMG`.
-- Windows: `*.exe`, then `*.msi`, then `*.zip`.
-- Unknown hosts: `*.tar.gz`.
+The `gtr` manager is available only when `gtr` 0.4.0 or later (YAML schema 2) is on `PATH`. Aplet checks it once per run with `gtr --yaml --version`; `aplet info` shows `gtr` as unavailable with the reason when it is missing, too old, or speaks an unknown YAML schema. The bundled inventory does not define a `gtr` app, because the PyPI name `gtr` belongs to an unrelated project. gtr's repository is private for now, so installing it needs SSH access to it: `pipx install git+ssh://git@github.com/octanima-labs/gtr.git`. When one of your inventories defines an app named `gtr`, Aplet suggests `aplet install gtr` for apps that need it.
+
+### Behavior
+
+- Aplet runs gtr with stdin closed, so gtr never asks a question. When gtr cannot choose a single asset, the install fails and gtr's list of candidates and hint are shown; set `asset` to choose.
+- gtr keeps several installed versions of an app side by side; the **active** one owns the launchers. An app counts as installed when gtr has any version of its repository, active or inactive, also when it was installed with gtr directly. Apps installed without `links` have no active version.
+- gtr's `KEEP_VERSIONS` setting (`gtr config`, default `3`) decides how many versions stay installed; gtr removes the oldest inactive ones after an install or update.
+- `.deb`/`.rpm` assets: gtr only downloads them. Aplet installs the package with its own `apt`, `dnf`, or `zypper` manager (with `sudo`), then records it with `gtr install --confirm`. Uninstalling removes the package the same way and confirms with `gtr uninstall --confirm`.
+- Uninstalling removes every installed version of the repository in one step (`gtr uninstall REPO -y`), including versions installed with gtr directly, so no version is made active along the way.
+- Windows installers (`.exe`/`.msi` that gtr runs): uninstalling removes gtr's launchers and record and marks the app uninstalled, but the program stays on the system; Aplet warns to remove it from Windows Settings.
+- Post-install scripts can use `{{install:destination}}`, the directory gtr installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
+- Python apps published on PyPI belong to the `pipx` manager; use `gtr` for apps whose installable files exist only as release assets.
+
+### Migrating from `git`
+
+The `git` manager was removed; Aplet no longer clones repositories, and the `DEFAULT_REPO_DIR` setting is obsolete. An inventory entry that still declares `git` is skipped with an error pointing to `gtr`, and a `git` entry in `PREFERENCE` is rejected. Rewrite entries like this:
+
+```yaml
+# Before
+neovim-nightly:
+  managers:
+    git:
+      url: https://github.com/neovim/neovim.git
+      release: nightly
+      candidate: '*AppImage'
+
+# After
+neovim-nightly:
+  managers:
+    gtr:
+      candidate: github/neovim/neovim
+      tag: nightly
+      asset: .AppImage
+```
+
+To build from source, install the release source archive with `asset: .tar.gz` and run the build in a post-install script with `{{install:destination}}`.
 
 ## npm
 

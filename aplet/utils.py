@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -113,6 +114,13 @@ class Yaml:
 
 
 class Shell:
+    @staticmethod
+    def quote(value: str) -> str:
+        """Quote ``value`` as one argument for the shell :meth:`run` uses (bash, or PowerShell on Windows)."""
+        if platform.system() == 'Windows':
+            return "'" + value.replace("'", "''") + "'"
+        return shlex.quote(value)
+
     @staticmethod
     def run(cmd: str, **kwargs) -> subprocess.CompletedProcess:
         capture_output = kwargs.pop('capture_output', True)
@@ -269,10 +277,10 @@ class Platform:
     def locate_package_managers(cls) -> dict[str, str | None]:
         """Return every supported package manager mapped to its resolved executable path.
 
-        Covers the names in :attr:`PACKAGE_MANAGERS` plus ``git``. Managers that
+        Covers the names in :attr:`PACKAGE_MANAGERS` plus ``gtr``. Managers that
         are not found on ``PATH`` map to ``None``.
         """
-        names = [*cls.PACKAGE_MANAGERS, 'git']
+        names = [*cls.PACKAGE_MANAGERS, 'gtr']
         return {name: shutil.which(name) for name in names}
 
     @classmethod
@@ -590,6 +598,8 @@ class Config:
     USER_LAYER = 'user'
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
     OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
+    OBSOLETE_REPO_DIR_KEY = 'DEFAULT_REPO_DIR'
+    REMOVED_PREFERENCE_TOKENS = {'git': 'gtr'}
     DEFAULT_PREFERENCE = [
         'apt',
         'pacman',
@@ -600,7 +610,7 @@ class Config:
         'brew',
         'choco',
         'scoop',
-        'git',
+        'gtr',
         'npm',
         'pip',
         'pipx',
@@ -612,6 +622,7 @@ class Config:
     ORIGIN_LABELS = {DEF: 'default', SYS: 'system', USR: 'user'}
     data: dict[str, object] = {}
     obsolete_inventory_path: str | None = None
+    obsolete_repo_dir: bool = False
     load_warnings: list[str] = []
     _conf: Confease | None = None
 
@@ -619,13 +630,11 @@ class Config:
     def defaults(cls) -> dict[str, object]:
         """Return the built-in value of every setting.
 
-        ``DEFAULT_REPO_DIR`` is a path, so overrides such as ``~/src`` or
-        ``$HOME/src`` are expanded. ``ICON_OVERRIDES`` declares its empty
-        sections so their structure shows in the commented defaults.
+        ``ICON_OVERRIDES`` declares its empty sections so their structure
+        shows in the commented defaults.
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
-            'DEFAULT_REPO_DIR': Path.home().joinpath('Apps'),
             'DEFAULT_PACKAGE_MANAGER': None,
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
             'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
@@ -715,14 +724,16 @@ class Config:
 
         Pure function: used as Confease's validator (before edits and writes
         are saved) and by :meth:`load`. The obsolete ``DEFAULT_INVENTORY_PATH``
-        key is dropped here and reported by :meth:`load`.
+        and ``DEFAULT_REPO_DIR`` keys are dropped here and reported by
+        :meth:`load`. A removed preference token such as ``git`` is rejected
+        with the name of its replacement.
 
         Args:
             effective: Merged settings from defaults, the system file, and the user file.
 
         Returns:
-            Settings with sources as :class:`InventorySource` objects, the
-            repository directory as a path, and validated preference and icons.
+            Settings with sources as :class:`InventorySource` objects and
+            validated preference and icons.
 
         Raises:
             TypeError: A setting has the wrong type.
@@ -734,9 +745,8 @@ class Config:
             raise TypeError(f"[-] Config file '{cls.FILE.name}' must contain a mapping")
         conf: dict[str, object] = dict(effective)
         conf.pop(cls.OBSOLETE_INVENTORY_KEY, None)
+        conf.pop(cls.OBSOLETE_REPO_DIR_KEY, None)
         conf['INVENTORY_SOURCES'] = cls._normalize_sources(conf.get('INVENTORY_SOURCES'))
-        if conf.get('DEFAULT_REPO_DIR') is not None:
-            conf['DEFAULT_REPO_DIR'] = Files.expand_path(conf['DEFAULT_REPO_DIR'])
         if conf.get('DEFAULT_PACKAGE_MANAGER'):
             conf['DEFAULT_PACKAGE_MANAGER'] = str(conf['DEFAULT_PACKAGE_MANAGER']).lower()
         preference = conf.get('PREFERENCE')
@@ -745,7 +755,13 @@ class Config:
         elif isinstance(preference, list) and all(isinstance(item, str) for item in preference):
             invalid = [item for item in preference if item not in cls.VALID_PREFERENCE_TOKENS]
             if invalid:
-                raise ValueError(f"[-] Invalid PREFERENCE entries: {', '.join(invalid)}")
+                hints = [
+                    f"'{item}' was removed, use '{cls.REMOVED_PREFERENCE_TOKENS[item]}'"
+                    for item in invalid
+                    if item in cls.REMOVED_PREFERENCE_TOKENS
+                ]
+                hint = f" ({'; '.join(hints)})" if hints else ''
+                raise ValueError(f"[-] Invalid PREFERENCE entries: {', '.join(invalid)}{hint}")
             conf['PREFERENCE'] = list(preference)
         else:
             raise TypeError("[-] Config key 'PREFERENCE' must be a list of strings")
@@ -774,23 +790,25 @@ class Config:
     def load(cls) -> dict[str, object]:
         """Load the effective configuration into :attr:`data` without creating any file.
 
-        Warnings about unusable system files are kept in :attr:`load_warnings`
-        and an obsolete ``DEFAULT_INVENTORY_PATH`` value in
-        :attr:`obsolete_inventory_path`, for the caller to report once logging
-        is configured.
+        Warnings about unusable system files are kept in :attr:`load_warnings`,
+        an obsolete ``DEFAULT_INVENTORY_PATH`` value in
+        :attr:`obsolete_inventory_path`, and the presence of the obsolete
+        ``DEFAULT_REPO_DIR`` key in :attr:`obsolete_repo_dir`, for the caller
+        to report once logging is configured.
 
         Raises:
             ConfigError: The user config file is unreadable, malformed, or
                 holds settings Aplet cannot use.
         """
         conf = cls._bind()
-        effective = cls._read(conf, [*cls.defaults(), cls.OBSOLETE_INVENTORY_KEY])
+        effective = cls._read(conf, [*cls.defaults(), cls.OBSOLETE_INVENTORY_KEY, cls.OBSOLETE_REPO_DIR_KEY])
         try:
             normalized = cls._normalize(effective)
         except (ValueError, TypeError) as exc:
             raise ConfigError(cls.FILE, exc) from exc
         obsolete = effective.get(cls.OBSOLETE_INVENTORY_KEY)
         cls.obsolete_inventory_path = None if obsolete is None else str(obsolete)
+        cls.obsolete_repo_dir = effective.get(cls.OBSOLETE_REPO_DIR_KEY) is not None
         cls.data.clear()
         cls.data.update(normalized)
         return cls.data

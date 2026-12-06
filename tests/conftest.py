@@ -44,7 +44,7 @@ def modules(monkeypatch, tmp_path):
     for name in tuple(sys.modules):
         if name == 'aplet' or name.startswith('aplet.'):
             sys.modules.pop(name, None)
-    for name in ('main', 'managers', 'utils', 'runners', 'inventory', 'repositories'):
+    for name in ('main', 'managers', 'utils', 'runners', 'inventory'):
         sys.modules.pop(name, None)
 
     utils = importlib.import_module('aplet.utils')
@@ -63,8 +63,9 @@ def modules(monkeypatch, tmp_path):
     runners = importlib.import_module('aplet.runners')
     inventory = importlib.import_module('aplet.inventory')
     inventory_file = importlib.import_module('aplet.inventory_file')
-    repositories = importlib.import_module('aplet.repositories')
     managers = importlib.import_module('aplet.managers')
+    # Never reach a real gtr: tests that need it reset or replace the cached status.
+    managers.Gtr._status = managers.GtrStatus(path=None, reason='gtr is not installed')
     main = importlib.import_module('aplet.cli')
     main.INVENTORY = inventory.AppInventory().load(temp_inventory)
 
@@ -77,7 +78,6 @@ def modules(monkeypatch, tmp_path):
         runners=runners,
         inventory=inventory,
         inventory_file=inventory_file,
-        repositories=repositories,
         managers=managers,
         main=main,
         inventory_path=temp_inventory,

@@ -62,7 +62,8 @@ class TestDefaults:
 
         assert not config.FILE.exists()
         assert data['PREFERENCE'] == config.DEFAULT_PREFERENCE
-        assert data['DEFAULT_REPO_DIR'] == modules.home.joinpath('Apps')
+        assert 'DEFAULT_REPO_DIR' not in data
+        assert data['DEFAULT_PACKAGE_MANAGER'] is None
         assert [source.name for source in data['INVENTORY_SOURCES']] == ['builtin']
 
     def test_inventory_listing_creates_no_config_file(self, modules, monkeypatch):
@@ -87,19 +88,19 @@ class TestDefaults:
 
 class TestLayering:
     def test_system_value_applies_when_user_file_omits_it(self, modules):
-        system_config(modules).write_text('DEFAULT_REPO_DIR: /opt/apps\n')
+        system_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: flatpak\n')
 
         data = modules.utils.Config.load()
 
-        assert data['DEFAULT_REPO_DIR'] == Path('/opt/apps')
+        assert data['DEFAULT_PACKAGE_MANAGER'] == 'flatpak'
 
     def test_user_value_overrides_system_value(self, modules):
-        system_config(modules).write_text('DEFAULT_REPO_DIR: /opt/apps\n')
-        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/Apps\n')
+        system_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: flatpak\n')
+        user_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: pacman\n')
 
         data = modules.utils.Config.load()
 
-        assert data['DEFAULT_REPO_DIR'] == modules.home.joinpath('Apps')
+        assert data['DEFAULT_PACKAGE_MANAGER'] == 'pacman'
 
     def test_lists_come_whole_from_the_highest_file(self, modules):
         system_config(modules).write_text('PREFERENCE: [apt, pip]\n')
@@ -120,14 +121,14 @@ class TestLayering:
     def test_malformed_system_file_is_warned_and_skipped(self, modules, monkeypatch, caplog):
         system = system_config(modules)
         system.write_text('PREFERENCE: [unclosed\n')
-        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/src\n')
+        user_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: pacman\n')
         monkeypatch.setattr(modules.utils.Config, 'data', {})
         monkeypatch.setattr(modules.main, 'INVENTORY', None)
 
         assert modules.main.main(['inv']) == 0
 
         assert str(system) in caplog.text
-        assert modules.utils.Config.data['DEFAULT_REPO_DIR'] == modules.home.joinpath('src')
+        assert modules.utils.Config.data['DEFAULT_PACKAGE_MANAGER'] == 'pacman'
         assert modules.utils.Config.data['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
 
 
@@ -153,7 +154,7 @@ class TestCommandWrites:
             '  - name: builtin\n    path: builtin\n'
             '  - name: alice\n    path: ~/shared/alice.yml\n'
             '\n'
-            'DEFAULT_REPO_DIR: ~/src  # clones go here\n'
+            'DEFAULT_PACKAGE_MANAGER: pacman  # my favourite\n'
         )
         modules.utils.Config.load()
 
@@ -161,7 +162,7 @@ class TestCommandWrites:
 
         text = modules.utils.Config.FILE.read_text()
         assert '# Personal settings' in text
-        assert 'DEFAULT_REPO_DIR: ~/src  # clones go here' in text
+        assert 'DEFAULT_PACKAGE_MANAGER: pacman  # my favourite' in text
         assert [entry['name'] for entry in yaml.safe_load(text)['INVENTORY_SOURCES']] == ['builtin']
 
     def test_add_over_system_sources_copies_the_effective_list(self, modules):
@@ -183,14 +184,14 @@ class TestCommandWrites:
     def test_rejected_write_leaves_the_file_unchanged(self, modules):
         from confease import ConfigRejected
 
-        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/src\n')
+        user_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: pacman\n')
         modules.utils.Config.load()
         duplicate = modules.utils.InventorySource('alice', modules.home.joinpath('alice.yml'))
 
         with pytest.raises(ConfigRejected, match='Duplicate inventory source names: alice'):
             modules.utils.Config._write_sources([duplicate, duplicate])
 
-        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_REPO_DIR: ~/src\n'
+        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_PACKAGE_MANAGER: pacman\n'
 
 
 class TestConfEditor:
@@ -205,7 +206,8 @@ class TestConfEditor:
         assert title == str(modules.utils.Config.FILE)
         assert initial.startswith('# Built-in defaults.')
         assert '# PREFERENCE:' in initial
-        assert '# DEFAULT_REPO_DIR: $HOME/Apps' in initial or sys.platform == 'win32'
+        assert 'DEFAULT_REPO_DIR' not in initial
+        assert '# DEFAULT_PACKAGE_MANAGER:' in initial
         assert modules.utils.Config.FILE.read_text() == initial
         assert modules.utils.Config.load()['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
 
@@ -213,7 +215,7 @@ class TestConfEditor:
         import edital
 
         def override(text, validator):
-            candidate = 'DEFAULT_REPO_DIR: ~/src\n'
+            candidate = 'DEFAULT_PACKAGE_MANAGER: flatpak\n'
             assert validator(candidate) is None
             return edital.EditResult('accepted', candidate)
 
@@ -221,9 +223,9 @@ class TestConfEditor:
 
         assert modules.main.main(['conf']) == 0
 
-        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_REPO_DIR: ~/src\n'
+        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_PACKAGE_MANAGER: flatpak\n'
         data = modules.utils.Config.load()
-        assert data['DEFAULT_REPO_DIR'] == modules.home.joinpath('src')
+        assert data['DEFAULT_PACKAGE_MANAGER'] == 'flatpak'
         assert data['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
 
     def test_unknown_preference_is_reported_in_the_editor(self, modules, editor):
@@ -243,11 +245,11 @@ class TestConfEditor:
         assert not modules.utils.Config.FILE.exists()
 
     def test_cancel_keeps_the_file_and_exits_130(self, modules, editor, caplog):
-        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/src\n')
+        user_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: pacman\n')
 
         assert modules.main.main(['conf']) == 130
 
-        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_REPO_DIR: ~/src\n'
+        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_PACKAGE_MANAGER: pacman\n'
         assert 'no changes were saved' in caplog.text
 
     def test_broken_file_opens_with_its_exact_text(self, modules, editor, monkeypatch):
@@ -288,20 +290,69 @@ class TestInvalidConfig:
 
         assert 'Invalid PREFERENCE entries: aptt' in caplog.text
 
+    def test_removed_git_preference_suggests_gtr(self, modules, monkeypatch, caplog):
+        user_config(modules).write_text('PREFERENCE: [pacman, git]\n')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+
+        assert modules.main.main(['inv']) == 1
+
+        assert 'Invalid PREFERENCE entries: git' in caplog.text
+        assert "use 'gtr'" in caplog.text
+        assert 'aplet conf' in caplog.text
+
+
+class TestObsoleteRepoDir:
+    def test_old_key_is_warned_and_everything_else_works(self, modules, monkeypatch, caplog):
+        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/Apps\nDEFAULT_PACKAGE_MANAGER: pacman\n')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+
+        assert modules.main.main(['inv']) == 0
+
+        assert "Config key 'DEFAULT_REPO_DIR' is no longer used" in caplog.text
+        assert 'aplet conf' in caplog.text
+        assert 'DEFAULT_REPO_DIR' not in modules.utils.Config.data
+        assert modules.utils.Config.data['DEFAULT_PACKAGE_MANAGER'] == 'pacman'
+
+    def test_editor_accepts_the_old_key(self, modules, editor):
+        import edital
+
+        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/Apps\n')
+
+        def accept(text, validator):
+            assert validator(text) is None
+            return edital.EditResult('accepted', text)
+
+        editor.script = accept
+
+        assert modules.main.main(['conf']) == 0
+
+        assert modules.utils.Config.FILE.read_text() == 'DEFAULT_REPO_DIR: ~/Apps\n'
+        modules.utils.Config.load()
+        assert modules.utils.Config.obsolete_repo_dir is True
+
+    def test_effective_view_omits_the_old_key(self, modules, capsys):
+        user_config(modules).write_text('DEFAULT_REPO_DIR: ~/Apps\n')
+
+        assert modules.main.main(['conf', '-r']) == 0
+
+        assert 'DEFAULT_REPO_DIR' not in capsys.readouterr().out
+
 
 class TestEffectiveView:
     def test_origins_are_labeled(self, modules, capsys):
-        system_config(modules).write_text('DEFAULT_REPO_DIR: /opt/apps\n')
+        system_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: flatpak\n')
         user_config(modules).write_text('PREFERENCE: [snap]\n')
 
         assert modules.main.main(['conf', '-r']) == 0
 
         out = capsys.readouterr().out
-        assert setting_line(out, 'DEFAULT_REPO_DIR').endswith('(system)')
-        assert '/opt/apps' in setting_line(out, 'DEFAULT_REPO_DIR')
+        assert setting_line(out, 'DEFAULT_PACKAGE_MANAGER').endswith('(system)')
+        assert 'flatpak' in setting_line(out, 'DEFAULT_PACKAGE_MANAGER')
         assert setting_line(out, 'PREFERENCE').endswith('(user)')
         assert '[snap]' in setting_line(out, 'PREFERENCE')
-        assert setting_line(out, 'DEFAULT_PACKAGE_MANAGER').endswith('(default)')
+        assert setting_line(out, 'INVENTORY_SOURCES').endswith('(default)')
 
     def test_nested_settings_use_dotted_keys(self, modules, capsys):
         user_config(modules).write_text('ICON_OVERRIDES:\n  apps:\n    firefox: "F"\n')

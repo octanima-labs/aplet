@@ -35,9 +35,6 @@ class TestUtils:
     def test_conf_loads_default_preference_list(self, modules):
         assert modules.utils.Config.data['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
 
-    def test_conf_expands_default_repo_dir(self, modules):
-        assert modules.utils.Config.data['DEFAULT_REPO_DIR'] == modules.home / 'Apps'
-
     def test_utils_does_not_import_file_helper_at_module_load(self, modules):
         assert 'aplet.file_helper' not in sys.modules
 
@@ -139,14 +136,14 @@ class TestUtils:
         assert modules.utils.Platform.host_install_tokens() == {'linux'}
 
     def test_locate_package_managers_maps_every_manager_to_its_path(self, modules, monkeypatch):
-        found = {'pacman': '/usr/bin/pacman', 'git': '/usr/bin/git'}
+        found = {'pacman': '/usr/bin/pacman', 'gtr': '/usr/bin/gtr'}
         monkeypatch.setattr(modules.utils.shutil, 'which', lambda name: found.get(name))
 
         located = modules.utils.Platform.locate_package_managers()
 
-        assert set(located) == {*modules.utils.Platform.PACKAGE_MANAGERS, 'git'}
+        assert set(located) == {*modules.utils.Platform.PACKAGE_MANAGERS, 'gtr'}
         assert located['pacman'] == '/usr/bin/pacman'
-        assert located['git'] == '/usr/bin/git'
+        assert located['gtr'] == '/usr/bin/gtr'
         assert located['apt'] is None
 
     def test_patch_file_expands_path_and_creates_parent_dirs(self, modules):

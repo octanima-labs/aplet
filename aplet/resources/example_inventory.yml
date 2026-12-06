@@ -401,9 +401,8 @@ apps:
     category: [productivity, notes]
     tags: [gui, markdown, sync]
     managers:
-      git:
-        url: https://github.com/laurent22/joplin.git
-        # candidate not specified as it is available for all platforms
+      gtr:
+        candidate: github/laurent22/joplin
       choco:
       flatpak:
         candidate: org.joplinapp.joplin

@@ -107,7 +107,7 @@ class TestConfigSources:
         assert modules.main.INVENTORY.get_app('mytool') is not None
 
     def test_add_source_appends_and_keeps_config_comments(self, modules):
-        modules.utils.Config.FILE.write_text('# My settings\nDEFAULT_REPO_DIR: ~/src  # clones\n')
+        modules.utils.Config.FILE.write_text('# My settings\nDEFAULT_PACKAGE_MANAGER: pacman  # mine\n')
         modules.utils.Config.load()
         alice = write_inventory(modules.home.joinpath('shared', 'alice.yml'), {})
 
@@ -115,7 +115,7 @@ class TestConfigSources:
 
         text = modules.utils.Config.FILE.read_text()
         assert '# My settings' in text
-        assert 'DEFAULT_REPO_DIR: ~/src  # clones' in text
+        assert 'DEFAULT_PACKAGE_MANAGER: pacman  # mine' in text
         assert yaml.safe_load(text)['INVENTORY_SOURCES'] == [
             {'name': 'builtin', 'path': 'builtin'},
             {'name': 'alice', 'path': '~/shared/alice.yml'},

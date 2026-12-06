@@ -1,4 +1,7 @@
+from dataclasses import dataclass
+from pathlib import Path
 import platform
+import re
 import shlex
 
 from . import utils as ut
@@ -10,6 +13,26 @@ SCRIPT_ERROR = 1
 SCRIPT_INTERRUPTED = 2
 
 ActionPayload = str | list[str] | dict[str, str]
+INSTALL_PLACEHOLDER = re.compile(r'\{\{install:([^{}]*)\}\}')
+INSTALL_PLACEHOLDER_KEYS = ('destination',)
+
+
+class PlaceholderError(ValueError):
+    """An ``{{install:...}}`` placeholder cannot be expanded for this script."""
+
+
+@dataclass(frozen=True)
+class InstallContext:
+    """What a post-install script knows about the install that just finished.
+
+    Attributes:
+        method: Manager or custom installer that installed the app.
+        destination: Directory the method installed the app into, or ``None``
+            when the method reports none. Expands ``{{install:destination}}``.
+    """
+
+    method: str
+    destination: Path | None = None
 
 
 class Action:
@@ -29,6 +52,11 @@ class Action:
       of ``content`` is written verbatim inside the Aplet-managed block.
     - Package-manager actions as a space-separated string or a list of package
       names; both are normalized to a list.
+
+    In post-install scripts, ``{{install:destination}}`` in ``cmd`` steps and
+    ``patch_file`` content expands to the directory the installing method
+    reported (shell-quoted in ``cmd``, verbatim in ``patch_file``). See
+    :meth:`with_install_context`.
 
     Args:
         type: Action type, such as ``cmd``, ``patch_file``, or a package-manager
@@ -86,6 +114,57 @@ class Action:
         """Return ``script`` prefixed with the platform's stop-on-failure preamble."""
         preamble = cls.WINDOWS_SCRIPT_PREAMBLE if platform.system() == 'Windows' else cls.POSIX_SCRIPT_PREAMBLE
         return f"{preamble}\n{script}"
+
+    def _placeholder_texts(self) -> list[str]:
+        if self._type == 'cmd':
+            return [self._payload] if isinstance(self._payload, str) else list(self._payload)
+        if self._type == 'patch_file':
+            return [self._payload['content']]
+        return []
+
+    def has_install_placeholder(self) -> bool:
+        """Return whether a ``cmd`` step or ``patch_file`` content uses ``{{install:...}}``."""
+        return any(INSTALL_PLACEHOLDER.search(text) for text in self._placeholder_texts())
+
+    def with_install_context(self, context: 'InstallContext | None', *, app_name: str) -> 'Action':
+        """Return this action with ``{{install:...}}`` placeholders expanded from ``context``.
+
+        Actions without placeholders are returned unchanged.
+
+        Raises:
+            PlaceholderError: ``context`` is ``None`` (the script is not a
+                post-install), the key is unknown, or the installing method
+                reported no destination.
+        """
+        if not self.has_install_placeholder():
+            return self
+        if context is None:
+            raise PlaceholderError(
+                "[-] '{{install:destination}}' is available only in post-install scripts"
+            )
+
+        def value_for(match: re.Match, quote: bool) -> str:
+            key = match.group(1).strip()
+            if key not in INSTALL_PLACEHOLDER_KEYS:
+                raise PlaceholderError(f"[-] Unknown placeholder '{match.group(0)}' in '{app_name}'")
+            if context.destination is None:
+                raise PlaceholderError(
+                    f"[-] '{match.group(0)}' cannot be expanded for '{app_name}': "
+                    f"method '{context.method}' reports no install destination"
+                )
+            path = str(context.destination)
+            return ut.Shell.quote(path) if quote else path
+
+        def expand(text: str, quote: bool) -> str:
+            return INSTALL_PLACEHOLDER.sub(lambda match: value_for(match, quote), text)
+
+        if self._type == 'cmd':
+            if isinstance(self._payload, str):
+                return Action('cmd', expand(self._payload, True))
+            return Action('cmd', [expand(step, True) for step in self._payload])
+        patch = dict(self._payload)
+        patch['content'] = expand(patch['content'], False)
+        return Action('patch_file', patch)
 
     def execute(self, **kwargs) -> None:
         manager_map = kwargs['manager_map']
@@ -191,13 +270,26 @@ class Script:
         manager_map: dict[str, object],
         operation: str = 'install',
         label: str | None = None,
+        context: InstallContext | None = None,
     ) -> int:
+        """Run the actions in order and return a ``SCRIPT_*`` status.
+
+        ``context`` is given only for post-install scripts; it expands
+        ``{{install:...}}`` placeholders before any step runs, so a
+        placeholder that cannot be expanded fails the script without side
+        effects.
+        """
         if label is None:
             label = 'uninstaller' if operation == 'uninstall' else 'installer'
         try:
+            actions = [action.with_install_context(context, app_name=app_name) for action in self.actions]
+        except PlaceholderError as exc:
+            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {str(exc).removeprefix('[-] ')}")
+            return SCRIPT_ERROR
+        try:
             logger.info(f"Running {label} '{self.name}' for '{app_name}'")
-            total = len(self._actions)
-            for index, action in enumerate(self.actions, 1):
+            total = len(actions)
+            for index, action in enumerate(actions, 1):
                 logger.debug(f"({index}/{total}) {action.type}")
                 action.execute(app_name=app_name, manager_map=manager_map, operation=operation)
             logger.success(f"{label.capitalize()} completed")
@@ -251,6 +343,9 @@ class Probe:
         return [action.to_dict() for action in self.actions]
 
     def check(self) -> bool:
+        if any(action.has_install_placeholder() for action in self.actions):
+            logger.error(f"Probe '{self.name}': '{{{{install:destination}}}}' is available only in post-install scripts")
+            return False
         try:
             for action in self.actions:
                 action.execute(app_name=self.name, manager_map={})

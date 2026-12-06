@@ -137,6 +137,14 @@ def _manager_version(name: str) -> str | None:
     return manager.version() if manager is not None else None
 
 
+def _manager_unavailable_reason(name: str) -> str | None:
+    """Return why a manager found on ``PATH`` is still unusable, for managers that check (gtr)."""
+    from .managers import MANAGERS
+
+    reason_for = getattr(MANAGERS.get(name), 'unavailable_reason', None)
+    return reason_for() if reason_for is not None else None
+
+
 def _package_managers_section(include_versions: bool) -> dict:
     located = ut.Platform.locate_package_managers()
     preference = list(ut.Config.get('PREFERENCE') or ut.Config.DEFAULT_PREFERENCE)
@@ -148,9 +156,11 @@ def _package_managers_section(include_versions: bool) -> dict:
     managers = []
     for name in ordered:
         path = located[name]
+        reason = _manager_unavailable_reason(name) if path is not None else None
         entry = {
             'name': name,
-            'available': path is not None,
+            'available': path is not None and reason is None,
+            'unavailable_reason': reason,
             'path': _mask_path(path),
             'virtualenv': bool(path) and in_venv and Path(path).is_relative_to(Path(sys.prefix)),
             'wsl_interop': bool(path) and wsl and WSL_DRIVE_PATTERN.match(path) is not None,
@@ -215,7 +225,8 @@ def collect_info(include_versions: bool = False) -> dict:
 
     Args:
         include_versions: Also query each available package manager for its
-            version. When false, no package manager command runs.
+            version. When false, the only package manager command that runs
+            is ``gtr --yaml --version``, once, to decide whether gtr is usable.
 
     Returns:
         A JSON-compatible mapping with ``schema_version`` and the sections
@@ -318,6 +329,9 @@ def _manager_line(entry: dict, default: str | None, symbols: bool) -> str:
             parts.append('(virtualenv)')
         if entry['wsl_interop']:
             parts.append('[yellow]⚠ Windows binary (WSL interop)[/yellow]' if symbols else 'Windows binary (WSL interop)')
+    elif entry.get('unavailable_reason'):
+        parts.append(escape(entry['path'] or UNKNOWN))
+        parts.append(escape(f"({entry['unavailable_reason']})"))
     return '  '.join(parts).rstrip()
 
 

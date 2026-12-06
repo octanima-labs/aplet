@@ -47,8 +47,7 @@ The checks judge the combined result of all three levels, so a system file holdi
 
 ```text
 INVENTORY_SOURCES          [{name: builtin, path: builtin}]  (default)
-DEFAULT_REPO_DIR           /opt/apps  (system)
-DEFAULT_PACKAGE_MANAGER    null  (default)
+DEFAULT_PACKAGE_MANAGER    flatpak  (system)
 PREFERENCE                 [pacman, flatpak]  (user)
 ICON_OVERRIDES.apps        {}  (default)
 ...
@@ -61,7 +60,6 @@ Nested settings use dotted keys. Nothing is created or opened.
 | Setting | Default | Meaning |
 |---|---|---|
 | `INVENTORY_SOURCES` | only `builtin` | Inventories combined with your user inventory; see below. |
-| `DEFAULT_REPO_DIR` | `$HOME/Apps` | Where repositories are cloned. `~` and environment variables are expanded. |
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
@@ -108,6 +106,14 @@ Earlier versions used one active inventory selected with `DEFAULT_INVENTORY_PATH
 - `aplet inv new --inherit` is removed, and `aplet inv new` no longer activates the new file.
 - `aplet install` exits with an error status when an app depends on an app that no inventory defines.
 
+## Migrating From The Git Manager
+
+The `git` manager was replaced by the [`gtr` manager](package-managers.md#gtr), and Aplet no longer clones repositories:
+
+- `DEFAULT_REPO_DIR` is no longer used. When it is present, Aplet warns on every run and ignores it; remove it with `aplet conf`.
+- A `git` entry in `PREFERENCE` makes the config file invalid; replace it with `gtr`.
+- Inventory entries that declare `managers: git:` are skipped with an error; see [Migrating from `git`](package-managers.md#migrating-from-git).
+
 ## Preference Order
 
 Aplet resolves installation methods by runtime preference order. The default global order is:
@@ -123,7 +129,7 @@ PREFERENCE:
 - brew
 - choco
 - scoop
-- git
+- gtr
 - npm
 - pip
 - pipx

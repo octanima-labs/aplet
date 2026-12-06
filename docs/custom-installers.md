@@ -14,8 +14,7 @@ Custom installer actions currently support:
 
 - `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
 - `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
-- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`.
-- `git` as an inventory manager and valid preference token.
+- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gtr`. A `gtr` action takes gtr release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gtr record of that repository.
 
 Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
 
@@ -133,3 +132,25 @@ To stop at the first failing command, Aplet prepends a stop-on-failure preamble 
 - Windows: `$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true`. Under Windows PowerShell 5.1, a native executable (`.exe`) that exits with an error does not stop the script; only failing cmdlets do. PowerShell 7.3 or later also stops on failing native executables. On Windows PowerShell 5.1, use the list form when each native command must be checked.
 
 On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet runs them through PowerShell.
+
+## Install Destination
+
+Post-install scripts run after a successful install and can use `{{install:destination}}`: the directory the installing method put the app in. Today only the [`gtr` manager](package-managers.md#gtr) reports one (the release directory gtr installed or extracted into); `.deb`/`.rpm` packages installed through gtr have none.
+
+In `cmd` steps the path is quoted as one shell argument (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
+
+```yaml
+apps:
+  tool:
+    managers:
+      gtr:
+        candidate: github/OWNER/tool
+        asset: .tar.gz          # the source archive when the release has no matching asset
+    post_install:
+      linux:
+        - cmd: |
+            cd {{install:destination}}/*/
+            make && make PREFIX="$HOME/.local" install
+```
+
+Placeholders are checked before any step runs. The script fails without running anything when the installing method reports no destination (the error names the placeholder, the app, and the method), when the key is unknown, or when the placeholder appears in an installer, an uninstaller, or a probe.

@@ -61,6 +61,11 @@ def initialize_runtime(
             f"'{ut.Config._display_path(ut.Config.user_inventory_path())}', then remove the key from "
             f"'{ut.Config._display_path(ut.Config.FILE)}'"
         )
+    if ut.Config.obsolete_repo_dir:
+        logger.warning(
+            f"Config key '{ut.Config.OBSOLETE_REPO_DIR_KEY}' is no longer used: Aplet no longer clones "
+            "repositories (release assets install through the 'gtr' manager). Remove it with 'aplet conf'"
+        )
     if load_inventory and INVENTORY is None:
         INVENTORY = AppInventory().load()
     return INVENTORY
@@ -524,7 +529,6 @@ def cli_parser() -> ArgumentParser:
             'Settings:\n'
             '  INVENTORY_SOURCES        inventories combined with your user inventory, lowest\n'
             '                           priority first; manage with `aplet inv source add|rm|list`\n'
-            '  DEFAULT_REPO_DIR         where repositories are cloned\n'
             '  DEFAULT_PACKAGE_MANAGER  package manager to prefer, or null to detect it\n'
             '  PREFERENCE               installation method order\n'
             '  ICON_OVERRIDES           icons for `aplet inv list --icons`; sections defaults,\n'

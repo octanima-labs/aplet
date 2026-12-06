@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from urllib.parse import quote, urlparse
 from pathlib import Path
 from typing import Never
@@ -8,7 +9,8 @@ import subprocess
 import tempfile
 import os
 
-from .repositories import GitRepo, GithubRepo, GitlabRepo
+import yaml
+
 from . import utils as ut
 import re
 
@@ -26,7 +28,7 @@ IMPLEMENTED = {
     'brew',
     'choco',
     'scoop',
-    'git',
+    'gtr',
     'flatpak',
     'snap',
     'npm',
@@ -340,7 +342,7 @@ class Apt(_PackageManager):
         """Runs the package manager install command to install target app"""
         Apt._run_cmd(f"apt-get install -y {' '.join(targets)}", trace=Apt._install_trace(targets))
 
-    def uninstall(*targets) -> Never:
+    def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
         Apt._run_cmd(f"apt-get remove -y {' '.join(targets)}", trace=Apt._uninstall_trace(targets))
 
@@ -920,7 +922,7 @@ class Dnf(_RpmRepoManager):
         """Runs the package manager install command to install target app"""
         Dnf._run_cmd(f"dnf install -y {' '.join(targets)}", trace=Dnf._install_trace(targets))
     
-    def uninstall(*targets) -> Never:
+    def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
         Dnf._run_cmd(f"dnf remove -y {' '.join(targets)}", trace=Dnf._uninstall_trace(targets))
 
@@ -939,7 +941,7 @@ class Zypper(_RpmRepoManager):
         """Runs the package manager install command to install target app"""
         Zypper._run_cmd(f"zypper --non-interactive install {' '.join(targets)}", trace=Zypper._install_trace(targets))
     
-    def uninstall(*targets) -> Never:
+    def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
         Zypper._run_cmd(f"zypper --non-interactive remove {' '.join(targets)}", trace=Zypper._uninstall_trace(targets))
 
@@ -2105,64 +2107,330 @@ class Pipx(_PackageManager):
         return str(config['candidate']) in cls._list_installed_names(global_install=bool(config['global']))
 
 
-class GitManager(_PackageManager):
-    NAME = 'git'
+@dataclass(frozen=True)
+class InstallResult:
+    """What a manager reports about a finished install.
+
+    Attributes:
+        destination: Directory the app was installed or extracted into, or
+            ``None`` when the method has no such directory. Post-install
+            scripts read it through the ``{{install:destination}}`` placeholder.
+    """
+
+    destination: Path | None = None
+
+
+@dataclass(frozen=True)
+class GtrStatus:
+    """Whether the gtr CLI on this host is usable by Aplet.
+
+    Attributes:
+        path: Resolved ``gtr`` executable, or ``None`` when it is not on ``PATH``.
+        version: Version reported by ``gtr --yaml --version``, when known.
+        schema: YAML schema number reported by gtr, when known.
+        reason: Why the manager is unavailable, or ``None`` when it is usable.
+    """
+
+    path: str | None
+    version: str | None = None
+    schema: int | None = None
+    reason: str | None = None
+
+
+class Gtr(_PackageManager):
+    """Install release assets from GitHub, GitLab, and other forges through the gtr CLI.
+
+    An inventory entry names the repository as ``candidate``
+    (``PROVIDER/OWNER/REPO``; owners may be nested groups) with optional
+    ``tag``, ``asset`` (an extension such as ``.tar.gz`` or a pattern such as
+    ``*musl*.tar.gz``), and ``links`` (``NAME:PATH`` launchers; none when
+    absent). Aplet calls ``gtr`` without a shell, with stdin closed so gtr
+    never asks a question, and reads the documented ``--yaml`` output (schema
+    :attr:`SUPPORTED_SCHEMAS`). The manager is available only when gtr is on
+    ``PATH`` with at least :attr:`MIN_VERSION`.
+
+    ``.deb``/``.rpm`` assets come back as a handoff: Aplet installs or removes
+    the package with its own apt, dnf, or zypper manager and then confirms the
+    step with gtr. gtr keeps several installed versions per app; an app counts
+    as installed with any of them, active or inactive, and uninstalling removes
+    all of them in one ``gtr uninstall -y`` call. Versions installed by Windows
+    installers leave the program on the system, which is reported as a warning.
+    """
+
+    NAME = 'gtr'
+    MIN_VERSION = (0, 4, 0)
+    SUPPORTED_SCHEMAS = frozenset({2})
+    ENTRY_KEYS = frozenset({'candidate', 'tag', 'asset', 'links'})
+    SYSTEM_PACKAGE_MANAGERS = ('apt', 'dnf', 'zypper')
+    WINDOWS_INSTALLER_KIND = 'windows_installer'
+    _status: GtrStatus | None = None
+    _records: dict[tuple[str, str, str], list[dict]] | None = None
+
+    # Entry validation and targets
+
+    @classmethod
+    def validate_entry(cls, entry: dict) -> None:
+        """Check a ``gtr`` inventory entry.
+
+        Raises:
+            TypeError: A field has the wrong type.
+            ValueError: ``candidate`` is missing or not ``PROVIDER/OWNER/REPO``,
+                a link is not ``NAME:PATH``, or the entry has unknown keys.
+        """
+        unknown = sorted(set(entry) - cls.ENTRY_KEYS)
+        if unknown:
+            raise ValueError(f"[-] Unknown key(s): {', '.join(unknown)}; allowed: {', '.join(sorted(cls.ENTRY_KEYS))}")
+        candidate = entry.get('candidate')
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise ValueError("[-] 'candidate' is required and names the repository as PROVIDER/OWNER/REPO")
+        cls.split_candidate(candidate)
+        for key in ('tag', 'asset'):
+            value = entry.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise TypeError(f"[-] '{key}' must be a non-empty string")
+        asset = entry.get('asset')
+        if asset is not None and '/' in asset:
+            raise ValueError("[-] 'asset' is an extension such as '.tar.gz' or a file name pattern, without '/'")
+        links = entry.get('links')
+        if links is not None:
+            if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
+                raise TypeError("[-] 'links' must be a list of 'NAME:PATH' strings")
+            invalid = [link for link in links if ':' not in link or not all(part.strip() for part in link.split(':', 1))]
+            if invalid:
+                raise ValueError(f"[-] Invalid link(s): {', '.join(invalid)}; expected 'NAME:PATH'")
+
+    @staticmethod
+    def split_candidate(candidate: str) -> tuple[str, str, str]:
+        """Return ``(provider, owner, repo)`` from ``PROVIDER/OWNER/REPO``; nested owners keep their ``/``.
+
+        Raises:
+            ValueError: The candidate has fewer than three non-empty parts.
+        """
+        parts = candidate.strip().strip('/').split('/')
+        if len(parts) < 3 or not all(part.strip() for part in parts) or '-' in parts:
+            raise ValueError(f"[-] 'candidate' must be PROVIDER/OWNER/REPO, got '{candidate}'")
+        return parts[0], '/'.join(parts[1:-1]), parts[-1]
+
+    @classmethod
+    def release_target(cls, target_mgr: dict) -> str:
+        """Return the gtr release target for an entry, always in the nested ``REPO/-`` form.
+
+        The ``-`` separator keeps nested groups and tags containing ``/``
+        unambiguous; gtr reads ``github/o/r/-`` like ``github/o/r``.
+        """
+        target = f"{str(target_mgr['candidate']).strip().strip('/')}/-"
+        for key in ('tag', 'asset'):
+            if target_mgr.get(key):
+                target += f"/{target_mgr[key]}"
+        return target
+
+    @staticmethod
+    def _link_args(links: list[str] | None) -> list[str]:
+        if not links:
+            return ['--no-links']
+        args: list[str] = []
+        for link in links:
+            args += ['-l', link]
+        return args
+
+    # Running gtr
+
+    @classmethod
+    def _run(cls, *args: str, trace: str | None = None) -> dict:
+        """Run ``gtr ARGS --yaml -q`` and return the parsed YAML document.
+
+        stdin is closed so gtr never waits for an answer; stderr is left to
+        the terminal so gtr's errors and hints reach the user unchanged.
+
+        Raises:
+            subprocess.CalledProcessError: gtr exited with a non-zero status.
+            ValueError: gtr printed no YAML mapping.
+        """
+        status = cls.status()
+        cmd = [status.path or 'gtr', *args, '--yaml', '-q']
+        display = shlex.join(['gtr', *args])
+        if trace:
+            logger.info(f"{trace} ({display})")
+        else:
+            logger.trace(f"cmd: {display}")
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
+        if result.returncode != 0:
+            raise subprocess.CalledProcessError(result.returncode, display, output=result.stdout)
+        document = yaml.safe_load(result.stdout or '')
+        if not isinstance(document, dict):
+            raise ValueError(f"[-] gtr returned no YAML document for '{display}'")
+        return document
+
+    @classmethod
+    def status(cls) -> GtrStatus:
+        """Return, once per process, whether gtr is on ``PATH`` with a supported version and schema."""
+        if cls._status is not None:
+            return cls._status
+        path = shutil.which('gtr')
+        if path is None:
+            cls._status = GtrStatus(path=None, reason='gtr is not installed')
+            return cls._status
+        try:
+            result = subprocess.run(
+                [path, '--yaml', '--version'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, check=False, timeout=cls.VERSION_TIMEOUT,
+            )
+            document = yaml.safe_load(result.stdout or '') if result.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, yaml.YAMLError) as exc:
+            logger.debug(f"Unable to query gtr version: {exc}")
+            document = None
+        required = '.'.join(map(str, cls.MIN_VERSION))
+        if not isinstance(document, dict) or 'version' not in document:
+            cls._status = GtrStatus(path=path, reason=f"gtr does not report its version; gtr {required} or later is required")
+            return cls._status
+        version = str(document['version'])
+        schema = document.get('yaml_schema')
+        if cls._version_tuple(version) < cls.MIN_VERSION:
+            reason = f"gtr {version} is too old; gtr {required} or later is required"
+        elif schema not in cls.SUPPORTED_SCHEMAS:
+            supported = ', '.join(map(str, sorted(cls.SUPPORTED_SCHEMAS)))
+            reason = f"gtr {version} uses YAML schema {schema}; Aplet reads schema {supported}"
+        else:
+            reason = None
+        cls._status = GtrStatus(path=path, version=version, schema=schema, reason=reason)
+        return cls._status
+
+    @staticmethod
+    def _version_tuple(version: str) -> tuple[int, ...]:
+        numbers = re.findall(r'\d+', version.split('+', 1)[0])
+        return tuple(int(number) for number in numbers[:3]) if numbers else (0,)
 
     @classmethod
     def available_on_host(cls) -> bool:
-        return shutil.which('git') is not None
+        return cls.status().reason is None
 
     @classmethod
-    def _normalize_target_mgr(cls, target_mgr: dict[str, str]) -> dict[str, str | None]:
-        url = target_mgr.get('url')
-        if not url:
-            raise ValueError("[-] Git manager entries require 'url'")
-        return {
-            'url': url,
-            'release': target_mgr.get('release'),
-            'candidate': target_mgr.get('candidate'),
-        }
+    def unavailable_reason(cls) -> str | None:
+        """Return why the manager cannot be used, or ``None`` when it can."""
+        return cls.status().reason
 
     @classmethod
-    def _repo_for_target(cls, target_mgr: dict[str, str]) -> GitRepo:
-        config = cls._normalize_target_mgr(target_mgr)
-        repo_cls = GithubRepo if 'github' in str(config['url']).lower() else GitlabRepo
-        return repo_cls(url=str(config['url']))
+    def version(cls) -> str | None:
+        return cls.status().version
+
+    # Install records
 
     @classmethod
-    def prepare(cls, target_mgr: dict[str, str]) -> None:
+    def _load_records(cls) -> dict[tuple[str, str, str], list[dict]]:
+        """Return gtr's install records indexed by ``(provider, owner, repo)``, loaded once per process."""
+        if cls._records is not None:
+            return cls._records
+        document = cls._run('list', '--installed')
+        records: dict[tuple[str, str, str], list[dict]] = {}
+        for provider in document.get('providers') or []:
+            for owner in provider.get('owners') or []:
+                for repo in owner.get('repos') or []:
+                    key = (str(provider.get('name')), str(repo.get('owner', owner.get('name'))), str(repo.get('name')))
+                    for tag in repo.get('tags') or []:
+                        for item in tag.get('items') or []:
+                            if item.get('installed'):
+                                records.setdefault(key, []).append(item)
+        cls._records = records
+        return records
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Forget the cached install records so the next lookup asks gtr again."""
+        cls._records = None
+
+    @classmethod
+    def is_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
+        key = cls.split_candidate(str(target_mgr.get('candidate') or candidate))
+        return bool(cls._load_records().get(key))
+
+    # Install and uninstall
+
+    @classmethod
+    def prepare(cls, target_mgr: dict) -> None:
         return
 
     @classmethod
-    def update(cls):
+    def cleanup(cls, target_mgr: dict, remove_repo: bool = False) -> None:
         return
 
     @classmethod
-    def install(cls, *targets):
+    def update(cls) -> None:
         return
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
-        config = cls._normalize_target_mgr(target_mgr)
-        repo = cls._repo_for_target(target_mgr)
-        if config['release'] is None and config['candidate'] is None:
-            repo.install_from_source()
+    def _system_manager(cls, name: str) -> type[_PackageManager]:
+        manager = MANAGERS.get(name) if name in cls.SYSTEM_PACKAGE_MANAGERS else None
+        if manager is None or not manager.available_on_host():
+            raise RuntimeError(f"[-] gtr handed off a system package for '{name}', which is not available on this host")
+        return manager
+
+    @classmethod
+    def _install(cls, target: str, links: list[str] | None = None) -> InstallResult:
+        try:
+            document = cls._run('install', '-D', target, *cls._link_args(links), trace=f"Installing {target}")
+            handoff = document.get('handoff')
+            if handoff:
+                download = document['download']
+                package = str(download['path'])
+                manager = cls._system_manager(str(handoff['package_manager']))
+                manager.install(shlex.quote(package))
+                confirm = ['install', '--confirm', package]
+                if download.get('source_url'):
+                    confirm += ['--origin', str(download['source_url'])]
+                cls._run(*confirm, trace=f"Recording {Path(package).name} with gtr")
+                return InstallResult()
+            result = document.get('install') or (document.get('update') or {}).get('install') or {}
+            destination = result.get('destination')
+            return InstallResult(Path(destination) if destination else None)
+        finally:
+            cls.clear_cache()
+
+    @classmethod
+    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False) -> InstallResult:
+        return cls._install(cls.release_target(target_mgr), target_mgr.get('links'))
+
+    @classmethod
+    def install(cls, *targets: str) -> None:
+        """Install each gtr release target without launchers (used by script actions)."""
+        for target in targets:
+            cls._install(target)
+
+    @classmethod
+    def _uninstall_repo(cls, provider: str, owner: str, repo: str) -> None:
+        repo_key = f"{provider}/{owner}/{repo}"
+        records = cls._load_records().get((provider, owner, repo), [])
+        if not records:
+            logger.warning(f"gtr has no install record for '{repo_key}'")
             return
-        repo.install_from_release(str(config['release']) if config['release'] is not None else None, str(config['candidate']) if config['candidate'] is not None else None)
+        try:
+            # One call removes every version, so gtr never promotes a version that is removed next.
+            document = cls._run('uninstall', repo_key, '-y', trace=f"Removing {repo_key}")
+            for removed in document.get('removed') or []:
+                handoff = removed.get('handoff')
+                if not handoff:
+                    continue
+                install_id = str(removed['install_id'])
+                manager = cls._system_manager(str(handoff['package_manager']))
+                manager.uninstall(shlex.quote(str(handoff['package_name'])))
+                cls._run('uninstall', '--confirm', repo_key, '--id', install_id, trace=f"Confirming removal of {repo_key}")
+            if any(record.get('kind') == cls.WINDOWS_INSTALLER_KIND for record in records):
+                logger.warning(
+                    f"'{repo_key}' was installed by a Windows installer: the program is still on the system; "
+                    "remove it from Windows Settings > Apps"
+                )
+        finally:
+            cls.clear_cache()
 
     @classmethod
-    def uninstall(cls, *targets) -> Never:
-        return
+    def uninstall_target(cls, target_mgr: dict, candidate: str) -> None:
+        cls._uninstall_repo(*cls.split_candidate(str(target_mgr.get('candidate') or candidate)))
 
     @classmethod
-    def uninstall_target(cls, target_mgr: dict[str, str], candidate: str) -> None:
-        repo = cls._repo_for_target(target_mgr)
-        ut.Files.remove_path(repo.path, missing_ok=True)
-
-    @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
-        return cls._repo_for_target(target_mgr).path.exists()
-
+    def uninstall(cls, *targets: str) -> None:
+        """Remove every installed version of each ``PROVIDER/OWNER/REPO`` target (used by script actions)."""
+        for target in targets:
+            cls._uninstall_repo(*cls.split_candidate(target))
 
 
 MANAGERS = {
@@ -2175,12 +2443,12 @@ MANAGERS = {
     'brew': Brew,
     'choco': Choco,
     'scoop': Scoop,
-    'git': GitManager,
     'flatpak': Flatpak,
     'snap': Snap,
     'npm': Npm,
     'pip': Pip,
     'pipx': Pipx,
+    'gtr': Gtr,
 }
 
 class PackageManger:

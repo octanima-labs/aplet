@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import yaml
 
-from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, Script, Probe
+from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe
 from .state import InstallRecord, StateStore
 from . import utils as ut
 
@@ -20,6 +20,8 @@ logger = ut.get_logger(__name__)
 
 METADATA_TOKEN_PATTERN = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 INVENTORY_HEADERS = {'### APLET INVENTORY ###', '### APPLET INVENTORY ###'}
+# Managers removed from Aplet, mapped to the manager that replaces them.
+REMOVED_MANAGERS = {'git': 'gtr'}
 
 
 def _dedupe_preserve_order(values: list[str]) -> list[str]:
@@ -319,7 +321,7 @@ class App:
     
     def add_manager(self, name: str, force: bool = False, **manager_data):
         """
-        :param name: name of the manger. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, flatpak, snap, npm, pip
+        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, flatpak, snap, npm, pip, pipx, gtr
         :param manager_data: manager-specific configuration
         :param force: overwrite existing manager configuration
         """
@@ -698,9 +700,18 @@ class AppInventory:
         )
         implemented = _get_implemented()
         for manager_name, manager_data in managers_data.items():
+            replacement = REMOVED_MANAGERS.get(manager_name)
+            if replacement is not None:
+                raise ValueError(
+                    f"[-] Inventory entry '{name}' uses the removed manager '{manager_name}'; "
+                    f"use the '{replacement}' manager instead (see the package manager documentation)"
+                )
             manager_data = manager_data or {}
             if not isinstance(manager_data, dict):
                 raise TypeError(f"[-] Inventory entry '{name}' manager '{manager_name}' must be a mapping")
+            validator = getattr(_get_managers().get(manager_name), 'validate_entry', None)
+            if validator is not None:
+                self._with_entry_context(name, 'manager', manager_name, lambda: validator(manager_data))
             app.add_manager(manager_name, **manager_data)
         for installer_name, installer_data in installers_data.items():
             if installer_data is None or not isinstance(installer_data, list):
@@ -1441,16 +1452,21 @@ class AppInventory:
         force: bool = False,
         version_specifier: str | None = None,
         venv: str | None = None,
-    ) -> None:
+    ) -> object:
+        """Install ``app`` with ``manager_name`` and return what the manager reports.
+
+        Managers that know where they installed the app return an object with a
+        ``destination`` attribute (see ``managers.InstallResult``); the others
+        return ``None``.
+        """
         managers = _get_managers()
         target_mgr = app.managers[manager_name]
         candidate = self._get_manager_candidate(app, target_mgr)
         manager = managers[manager_name]
         manager.prepare(target_mgr)
         if manager_name == 'pip':
-            manager.install_target(target_mgr, candidate, force=force, version_specifier=version_specifier, venv=venv)
-            return
-        manager.install_target(target_mgr, candidate, force=force)
+            return manager.install_target(target_mgr, candidate, force=force, version_specifier=version_specifier, venv=venv)
+        return manager.install_target(target_mgr, candidate, force=force)
 
     def _uninstall_via_named_manager(
         self,
@@ -1503,12 +1519,14 @@ class AppInventory:
             raise ValueError(f"[-] Uninstaller '{uninstaller_name}' not available for '{app.name}'") from exc
         return uninstaller.run(app_name=app.name, manager_map=_get_managers(), operation='uninstall')
 
-    def _run_post_install(self, app: App, post_install_name: str) -> int:
+    def _run_post_install(self, app: App, post_install_name: str, context: InstallContext | None = None) -> int:
         try:
             installer = app.post_install[post_install_name]
         except KeyError as exc:
             raise ValueError(f"[-] Post-install '{post_install_name}' not available for '{app.name}'") from exc
-        return installer.run(app_name=app.name, manager_map=_get_managers(), label='post-install')
+        if context is None:
+            context = InstallContext(method='unknown')
+        return installer.run(app_name=app.name, manager_map=_get_managers(), label='post-install', context=context)
 
     def _warn_ignored_post_install_venv(self, post_install_name: str, warned_methods: set[str]) -> None:
         warning_key = f'post_install:{post_install_name}'
@@ -1523,6 +1541,7 @@ class AppInventory:
         *,
         venv: str | None = None,
         warned_methods: set[str] | None = None,
+        context: InstallContext | None = None,
     ) -> int:
         post_install_name = self._select_post_install(app)
         if post_install_name is None:
@@ -1532,10 +1551,29 @@ class AppInventory:
         if venv is not None:
             self._warn_ignored_post_install_venv(post_install_name, warned_methods)
         try:
-            return self._normalize_script_status(self._run_post_install(app, post_install_name))
+            return self._normalize_script_status(self._run_post_install(app, post_install_name, context))
         except Exception as exc:
             logger.exception(f"Post-install '{post_install_name}' failed for '{app.name}': {exc}")
             return SCRIPT_ERROR
+
+    def _unavailable_manager_notes(self, app: App) -> list[str]:
+        """Explain why the app's declared managers that report a reason are unavailable.
+
+        A manager that is itself an inventory app (such as ``gtr``) also gets
+        an ``aplet install NAME`` hint.
+        """
+        managers = _get_managers()
+        notes: list[str] = []
+        for name in app.managers:
+            reason_for = getattr(managers.get(name), 'unavailable_reason', None)
+            reason = reason_for() if reason_for is not None else None
+            if not reason:
+                continue
+            note = f"Manager '{name}' is unavailable: {reason}"
+            if self.get_app(name) is not None:
+                note += f"; run 'aplet install {name}'"
+            notes.append(note)
+        return notes
 
     def _missing_dependencies(self, app: App) -> tuple[list[App], list[str]]:
         missing: list[App] = []
@@ -1579,6 +1617,8 @@ class AppInventory:
                 selected_method = self._select_method(app, include_installers=True)
                 if selected_method is None:
                     logger.warning(f"No installation method available for '{app.name}' on this host")
+                    for note in self._unavailable_manager_notes(app):
+                        logger.warning(note)
                     return SCRIPT_OK
 
             if selected_method in app.managers:
@@ -1622,7 +1662,7 @@ class AppInventory:
             if selected_method in app.managers:
                 if venv is not None and selected_method != 'pip':
                     self._warn_ignored_venv(selected_method, warned_methods)
-                status, _ = self._run_manager_operation(
+                status, result = self._run_manager_operation(
                     'install',
                     app,
                     selected_method,
@@ -1638,7 +1678,8 @@ class AppInventory:
                     return status
                 self._record_install(app, selected_method, venv=venv)
                 logger.success(f"Installed '{app.name}'")
-                return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods)
+                context = InstallContext(method=selected_method, destination=getattr(result, 'destination', None))
+                return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods, context=context)
 
             if venv is not None:
                 self._warn_ignored_venv(selected_method, warned_methods)
@@ -1649,7 +1690,8 @@ class AppInventory:
                 return status
             self._record_install(app, selected_method)
             logger.success(f"Installed '{app.name}'")
-            return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods)
+            context = InstallContext(method=selected_method)
+            return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods, context=context)
         finally:
             installing.remove(app.name)
 

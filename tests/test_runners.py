@@ -134,3 +134,106 @@ class TestRunners:
             assert str(exc) == "[-] Unknown action 'patch_file'. Allowed: cmd"
         else:
             raise AssertionError('Expected invalid probe action to fail')
+
+
+class TestInstallPlaceholder:
+    DESTINATION = '/home/u/My Apps/github/o/tool/v1.0'
+
+    def script(self, modules, actions):
+        return modules.runners.Script.from_data('linux', actions, allowed_manager_actions=modules.managers.IMPLEMENTED)
+
+    def context(self, modules, destination=DESTINATION, method='gtr'):
+        from pathlib import Path
+
+        return modules.runners.InstallContext(method=method, destination=Path(destination) if destination else None)
+
+    def capture(self, modules, monkeypatch):
+        calls = []
+        monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command: calls.append(('cmd', command)))
+        monkeypatch.setattr(
+            modules.runners.ut.Files,
+            'patch_file',
+            lambda path, block_id, patch, app_name='PATCH': calls.append(('patch_file', tuple(patch))),
+        )
+        return calls
+
+    def test_cmd_steps_get_the_quoted_destination(self, modules, monkeypatch):
+        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Linux')
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [
+            {'cmd': ['make -C {{install:destination}}', 'ls {{install:destination}}/bin']},
+            {'patch_file': {'path': '~/.bashrc', 'id': 'tool', 'content': 'export PATH="{{install:destination}}/bin:$PATH"\n'}},
+        ])
+
+        status = script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules))
+
+        assert status == modules.runners.SCRIPT_OK
+        assert calls == [
+            ('cmd', f"make -C '{self.DESTINATION}'"),
+            ('cmd', f"ls '{self.DESTINATION}'/bin"),
+            ('patch_file', (f'export PATH="{self.DESTINATION}/bin:$PATH"',)),
+        ]
+
+    def test_string_script_is_quoted_too(self, modules, monkeypatch):
+        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Linux')
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': 'cd {{install:destination}}\nmake'}])
+
+        script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules))
+
+        assert calls[0][1].endswith(f"cd '{self.DESTINATION}'\nmake")
+
+    def test_powershell_quoting_on_windows(self, modules, monkeypatch):
+        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Windows')
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': ['dir {{install:destination}}']}])
+
+        script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules, "C:\\Apps\\it's"))
+
+        assert calls == [('cmd', "dir 'C:\\Apps\\it''s'")]
+
+    def test_method_without_destination_fails_before_any_step(self, modules, monkeypatch, caplog):
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': ['echo first']}, {'cmd': ['make -C {{install:destination}}']}])
+
+        status = script.run(
+            app_name='tool', manager_map={}, label='post-install', context=self.context(modules, None, method='pacman')
+        )
+
+        assert status == modules.runners.SCRIPT_ERROR
+        assert calls == []
+        assert '{{install:destination}}' in caplog.text
+        assert "'tool'" in caplog.text
+        assert "'pacman'" in caplog.text
+
+    def test_installers_reject_the_placeholder(self, modules, monkeypatch, caplog):
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': ['make -C {{install:destination}}']}])
+
+        assert script.run(app_name='tool', manager_map={}) == modules.runners.SCRIPT_ERROR
+
+        assert calls == []
+        assert 'available only in post-install scripts' in caplog.text
+
+    def test_unknown_key_is_an_error(self, modules, monkeypatch, caplog):
+        self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': ['echo {{install:version}}']}])
+
+        status = script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules))
+
+        assert status == modules.runners.SCRIPT_ERROR
+        assert "Unknown placeholder '{{install:version}}'" in caplog.text
+
+    def test_probes_reject_the_placeholder(self, modules, monkeypatch, caplog):
+        calls = self.capture(modules, monkeypatch)
+        probe = modules.runners.Probe.from_data('linux', [{'cmd': ['test -d {{install:destination}}']}])
+
+        assert probe.check() is False
+
+        assert calls == []
+        assert 'available only in post-install scripts' in caplog.text
+
+    def test_actions_without_placeholders_are_untouched(self, modules):
+        action = modules.runners.Action('cmd', ['echo {{cmd:date}}'])
+
+        assert action.with_install_context(None, app_name='tool') is action
