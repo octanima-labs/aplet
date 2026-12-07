@@ -108,10 +108,10 @@ Earlier versions used one active inventory selected with `DEFAULT_INVENTORY_PATH
 
 ## Migrating From The Git Manager
 
-The `git` manager was replaced by the [`gtr` manager](package-managers.md#gtr), and Aplet no longer clones repositories:
+The `git` manager was replaced by the [`gitnest` manager](package-managers.md#gitnest), and Aplet no longer clones repositories:
 
 - `DEFAULT_REPO_DIR` is no longer used. When it is present, Aplet warns on every run and ignores it; remove it with `aplet conf`.
-- A `git` entry in `PREFERENCE` makes the config file invalid; replace it with `gtr`.
+- A `git` entry in `PREFERENCE` makes the config file invalid; replace it with `gitnest`.
 - Inventory entries that declare `managers: git:` are skipped with an error; see [Migrating from `git`](package-managers.md#migrating-from-git).
 
 ## Preference Order
@@ -129,7 +129,7 @@ PREFERENCE:
 - brew
 - choco
 - scoop
-- gtr
+- gitnest
 - npm
 - pip
 - pipx

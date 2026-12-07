@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 import importlib
 import sys
@@ -136,14 +137,14 @@ class TestUtils:
         assert modules.utils.Platform.host_install_tokens() == {'linux'}
 
     def test_locate_package_managers_maps_every_manager_to_its_path(self, modules, monkeypatch):
-        found = {'pacman': '/usr/bin/pacman', 'gtr': '/usr/bin/gtr'}
+        found = {'pacman': '/usr/bin/pacman', 'gitnest': '/usr/bin/gitnest'}
         monkeypatch.setattr(modules.utils.shutil, 'which', lambda name: found.get(name))
 
         located = modules.utils.Platform.locate_package_managers()
 
-        assert set(located) == {*modules.utils.Platform.PACKAGE_MANAGERS, 'gtr'}
+        assert set(located) == {*modules.utils.Platform.PACKAGE_MANAGERS, 'gitnest'}
         assert located['pacman'] == '/usr/bin/pacman'
-        assert located['gtr'] == '/usr/bin/gtr'
+        assert located['gitnest'] == '/usr/bin/gitnest'
         assert located['apt'] is None
 
     def test_patch_file_expands_path_and_creates_parent_dirs(self, modules):
@@ -155,6 +156,28 @@ class TestUtils:
             'export DEMO=1\n'
             '### END - demo:demo-block ###\n'
         )
+
+    @pytest.mark.parametrize('system, encoding', [('Windows', 'oem'), ('Linux', None)])
+    def test_shell_run_decodes_console_output_without_failing(self, modules, monkeypatch, system, encoding):
+        seen = {}
+
+        class FakePopen:
+            args = 'echo ok'
+            returncode = 0
+
+            def __init__(self, *args, **kwargs):
+                seen.update(kwargs)
+
+            def communicate(self, input=None, timeout=None):
+                return 'ok', ''
+
+        monkeypatch.setattr(modules.utils.platform, 'system', lambda: system)
+        monkeypatch.setattr(modules.utils.subprocess, 'Popen', FakePopen)
+
+        modules.utils.Shell.run('echo ok')
+
+        assert seen.get('encoding') == encoding
+        assert seen['errors'] == 'replace'
 
     def test_shell_run_terminates_child_on_keyboard_interrupt_by_default(self, modules, monkeypatch):
         events = []

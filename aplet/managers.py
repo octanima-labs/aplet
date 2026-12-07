@@ -28,7 +28,7 @@ IMPLEMENTED = {
     'brew',
     'choco',
     'scoop',
-    'gtr',
+    'gitnest',
     'flatpak',
     'snap',
     'npm',
@@ -133,6 +133,15 @@ class _PackageManager:
         except TypeError:
             installed = ut.Platform.detect_package_managers()
         return cls.NAME in (installed or [])
+
+    @classmethod
+    def refresh(cls) -> None:
+        """Forget anything cached about this manager on the host.
+
+        Called after Aplet installs the manager during a bootstrap, so the
+        next availability check looks at the host again. Managers without a
+        cache need nothing here.
+        """
 
     @classmethod
     def version(cls) -> str | None:
@@ -1661,7 +1670,9 @@ class Pip(_PackageManager):
         if venv_path is None:
             return cls._run_cmd(pip_cmd, trace=trace, **kwargs)
         if os.name == 'nt':
-            activate_path = f"{str(venv_path).rstrip('/\\')}\\Scripts\\Activate.ps1"
+            # No backslash inside the f-string expression: Python 3.11 rejects it.
+            separators = '/\\'
+            activate_path = f"{str(venv_path).rstrip(separators)}\\Scripts\\Activate.ps1"
             cmd = f"& {shlex.quote(activate_path)}; {pip_cmd}"
             cls._trace_cmd(cmd, trace=trace)
             return ut.Shell.run(cmd, **kwargs)
@@ -2121,13 +2132,13 @@ class InstallResult:
 
 
 @dataclass(frozen=True)
-class GtrStatus:
-    """Whether the gtr CLI on this host is usable by Aplet.
+class GitnestStatus:
+    """Whether the gitnest CLI on this host is usable by Aplet.
 
     Attributes:
-        path: Resolved ``gtr`` executable, or ``None`` when it is not on ``PATH``.
-        version: Version reported by ``gtr --yaml --version``, when known.
-        schema: YAML schema number reported by gtr, when known.
+        path: Resolved ``gitnest`` executable, or ``None`` when it is not on ``PATH``.
+        version: Version reported by ``gitnest --yaml --version``, when known.
+        schema: YAML schema number reported by gitnest, when known.
         reason: Why the manager is unavailable, or ``None`` when it is usable.
     """
 
@@ -2137,40 +2148,48 @@ class GtrStatus:
     reason: str | None = None
 
 
-class Gtr(_PackageManager):
-    """Install release assets from GitHub, GitLab, and other forges through the gtr CLI.
+class Gitnest(_PackageManager):
+    """Install release assets from GitHub, GitLab, and other forges through the gitnest CLI.
 
     An inventory entry names the repository as ``candidate``
     (``PROVIDER/OWNER/REPO``; owners may be nested groups) with optional
     ``tag``, ``asset`` (an extension such as ``.tar.gz`` or a pattern such as
     ``*musl*.tar.gz``), and ``links`` (``NAME:PATH`` launchers; none when
-    absent). Aplet calls ``gtr`` without a shell, with stdin closed so gtr
+    absent). Aplet calls ``gitnest`` without a shell, with stdin closed so gitnest
     never asks a question, and reads the documented ``--yaml`` output (schema
-    :attr:`SUPPORTED_SCHEMAS`). The manager is available only when gtr is on
+    :attr:`SUPPORTED_SCHEMAS`). The manager is available only when gitnest is on
     ``PATH`` with at least :attr:`MIN_VERSION`.
 
     ``.deb``/``.rpm`` assets come back as a handoff: Aplet installs or removes
     the package with its own apt, dnf, or zypper manager and then confirms the
-    step with gtr. gtr keeps several installed versions per app; an app counts
+    step with gitnest. gitnest keeps several installed versions per app; an app counts
     as installed with any of them, active or inactive, and uninstalling removes
-    all of them in one ``gtr uninstall -y`` call. Versions installed by Windows
+    all of them in one ``gitnest uninstall -y`` call. Versions installed by Windows
     installers leave the program on the system, which is reported as a warning.
+
+    gitnest is published on PyPI; when it is missing, an inventory app named
+    ``gitnest`` (the bundled one installs it through pipx) lets Aplet install
+    it first with ``aplet install --needed``. :meth:`refresh` forgets the
+    cached status after such an install.
     """
 
-    NAME = 'gtr'
-    MIN_VERSION = (0, 4, 0)
+    NAME = 'gitnest'
+    MIN_VERSION = (0, 5, 0)
     SUPPORTED_SCHEMAS = frozenset({2})
+    # The first launch of a freshly installed gitnest can be slow (on Windows the
+    # new executable is scanned before it runs); later queries take under a second.
+    VERSION_TIMEOUT = 30
     ENTRY_KEYS = frozenset({'candidate', 'tag', 'asset', 'links'})
     SYSTEM_PACKAGE_MANAGERS = ('apt', 'dnf', 'zypper')
     WINDOWS_INSTALLER_KIND = 'windows_installer'
-    _status: GtrStatus | None = None
+    _status: GitnestStatus | None = None
     _records: dict[tuple[str, str, str], list[dict]] | None = None
 
     # Entry validation and targets
 
     @classmethod
     def validate_entry(cls, entry: dict) -> None:
-        """Check a ``gtr`` inventory entry.
+        """Check a ``gitnest`` inventory entry.
 
         Raises:
             TypeError: A field has the wrong type.
@@ -2213,10 +2232,10 @@ class Gtr(_PackageManager):
 
     @classmethod
     def release_target(cls, target_mgr: dict) -> str:
-        """Return the gtr release target for an entry, always in the nested ``REPO/-`` form.
+        """Return the gitnest release target for an entry, always in the nested ``REPO/-`` form.
 
         The ``-`` separator keeps nested groups and tags containing ``/``
-        unambiguous; gtr reads ``github/o/r/-`` like ``github/o/r``.
+        unambiguous; gitnest reads ``github/o/r/-`` like ``github/o/r``.
         """
         target = f"{str(target_mgr['candidate']).strip().strip('/')}/-"
         for key in ('tag', 'asset'):
@@ -2233,22 +2252,22 @@ class Gtr(_PackageManager):
             args += ['-l', link]
         return args
 
-    # Running gtr
+    # Running gitnest
 
     @classmethod
     def _run(cls, *args: str, trace: str | None = None) -> dict:
-        """Run ``gtr ARGS --yaml -q`` and return the parsed YAML document.
+        """Run ``gitnest ARGS --yaml -q`` and return the parsed YAML document.
 
-        stdin is closed so gtr never waits for an answer; stderr is left to
-        the terminal so gtr's errors and hints reach the user unchanged.
+        stdin is closed so gitnest never waits for an answer; stderr is left to
+        the terminal so gitnest's errors and hints reach the user unchanged.
 
         Raises:
-            subprocess.CalledProcessError: gtr exited with a non-zero status.
-            ValueError: gtr printed no YAML mapping.
+            subprocess.CalledProcessError: gitnest exited with a non-zero status.
+            ValueError: gitnest printed no YAML mapping.
         """
         status = cls.status()
-        cmd = [status.path or 'gtr', *args, '--yaml', '-q']
-        display = shlex.join(['gtr', *args])
+        cmd = [status.path or 'gitnest', *args, '--yaml', '-q']
+        display = shlex.join(['gitnest', *args])
         if trace:
             logger.info(f"{trace} ({display})")
         else:
@@ -2258,17 +2277,17 @@ class Gtr(_PackageManager):
             raise subprocess.CalledProcessError(result.returncode, display, output=result.stdout)
         document = yaml.safe_load(result.stdout or '')
         if not isinstance(document, dict):
-            raise ValueError(f"[-] gtr returned no YAML document for '{display}'")
+            raise ValueError(f"[-] gitnest returned no YAML document for '{display}'")
         return document
 
     @classmethod
-    def status(cls) -> GtrStatus:
-        """Return, once per process, whether gtr is on ``PATH`` with a supported version and schema."""
+    def status(cls) -> GitnestStatus:
+        """Return, once per process, whether gitnest is on ``PATH`` with a supported version and schema."""
         if cls._status is not None:
             return cls._status
-        path = shutil.which('gtr')
+        path = shutil.which('gitnest')
         if path is None:
-            cls._status = GtrStatus(path=None, reason='gtr is not installed')
+            cls._status = GitnestStatus(path=None, reason='gitnest is not installed')
             return cls._status
         try:
             result = subprocess.run(
@@ -2277,23 +2296,28 @@ class Gtr(_PackageManager):
                 text=True, check=False, timeout=cls.VERSION_TIMEOUT,
             )
             document = yaml.safe_load(result.stdout or '') if result.returncode == 0 else None
+        except subprocess.TimeoutExpired:
+            cls._status = GitnestStatus(
+                path=path, reason=f"'gitnest --yaml --version' did not answer within {cls.VERSION_TIMEOUT} seconds"
+            )
+            return cls._status
         except (OSError, subprocess.SubprocessError, yaml.YAMLError) as exc:
-            logger.debug(f"Unable to query gtr version: {exc}")
+            logger.debug(f"Unable to query gitnest version: {exc}")
             document = None
         required = '.'.join(map(str, cls.MIN_VERSION))
         if not isinstance(document, dict) or 'version' not in document:
-            cls._status = GtrStatus(path=path, reason=f"gtr does not report its version; gtr {required} or later is required")
+            cls._status = GitnestStatus(path=path, reason=f"gitnest does not report its version; gitnest {required} or later is required")
             return cls._status
         version = str(document['version'])
         schema = document.get('yaml_schema')
         if cls._version_tuple(version) < cls.MIN_VERSION:
-            reason = f"gtr {version} is too old; gtr {required} or later is required"
+            reason = f"gitnest {version} is too old; gitnest {required} or later is required"
         elif schema not in cls.SUPPORTED_SCHEMAS:
             supported = ', '.join(map(str, sorted(cls.SUPPORTED_SCHEMAS)))
-            reason = f"gtr {version} uses YAML schema {schema}; Aplet reads schema {supported}"
+            reason = f"gitnest {version} uses YAML schema {schema}; Aplet reads schema {supported}"
         else:
             reason = None
-        cls._status = GtrStatus(path=path, version=version, schema=schema, reason=reason)
+        cls._status = GitnestStatus(path=path, version=version, schema=schema, reason=reason)
         return cls._status
 
     @staticmethod
@@ -2318,7 +2342,7 @@ class Gtr(_PackageManager):
 
     @classmethod
     def _load_records(cls) -> dict[tuple[str, str, str], list[dict]]:
-        """Return gtr's install records indexed by ``(provider, owner, repo)``, loaded once per process."""
+        """Return gitnest's install records indexed by ``(provider, owner, repo)``, loaded once per process."""
         if cls._records is not None:
             return cls._records
         document = cls._run('list', '--installed')
@@ -2336,7 +2360,13 @@ class Gtr(_PackageManager):
 
     @classmethod
     def clear_cache(cls) -> None:
-        """Forget the cached install records so the next lookup asks gtr again."""
+        """Forget the cached install records so the next lookup asks gitnest again."""
+        cls._records = None
+
+    @classmethod
+    def refresh(cls) -> None:
+        """Forget the cached status and install records, so gitnest is looked up and queried again."""
+        cls._status = None
         cls._records = None
 
     @classmethod
@@ -2362,7 +2392,7 @@ class Gtr(_PackageManager):
     def _system_manager(cls, name: str) -> type[_PackageManager]:
         manager = MANAGERS.get(name) if name in cls.SYSTEM_PACKAGE_MANAGERS else None
         if manager is None or not manager.available_on_host():
-            raise RuntimeError(f"[-] gtr handed off a system package for '{name}', which is not available on this host")
+            raise RuntimeError(f"[-] gitnest handed off a system package for '{name}', which is not available on this host")
         return manager
 
     @classmethod
@@ -2378,7 +2408,7 @@ class Gtr(_PackageManager):
                 confirm = ['install', '--confirm', package]
                 if download.get('source_url'):
                     confirm += ['--origin', str(download['source_url'])]
-                cls._run(*confirm, trace=f"Recording {Path(package).name} with gtr")
+                cls._run(*confirm, trace=f"Recording {Path(package).name} with gitnest")
                 return InstallResult()
             result = document.get('install') or (document.get('update') or {}).get('install') or {}
             destination = result.get('destination')
@@ -2392,7 +2422,7 @@ class Gtr(_PackageManager):
 
     @classmethod
     def install(cls, *targets: str) -> None:
-        """Install each gtr release target without launchers (used by script actions)."""
+        """Install each gitnest release target without launchers (used by script actions)."""
         for target in targets:
             cls._install(target)
 
@@ -2401,10 +2431,10 @@ class Gtr(_PackageManager):
         repo_key = f"{provider}/{owner}/{repo}"
         records = cls._load_records().get((provider, owner, repo), [])
         if not records:
-            logger.warning(f"gtr has no install record for '{repo_key}'")
+            logger.warning(f"gitnest has no install record for '{repo_key}'")
             return
         try:
-            # One call removes every version, so gtr never promotes a version that is removed next.
+            # One call removes every version, so gitnest never promotes a version that is removed next.
             document = cls._run('uninstall', repo_key, '-y', trace=f"Removing {repo_key}")
             for removed in document.get('removed') or []:
                 handoff = removed.get('handoff')
@@ -2448,7 +2478,7 @@ MANAGERS = {
     'npm': Npm,
     'pip': Pip,
     'pipx': Pipx,
-    'gtr': Gtr,
+    'gitnest': Gitnest,
 }
 
 class PackageManger:

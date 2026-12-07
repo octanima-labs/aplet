@@ -138,7 +138,7 @@ def _manager_version(name: str) -> str | None:
 
 
 def _manager_unavailable_reason(name: str) -> str | None:
-    """Return why a manager found on ``PATH`` is still unusable, for managers that check (gtr)."""
+    """Return why a manager found on ``PATH`` is still unusable, for managers that check (gitnest)."""
     from .managers import MANAGERS
 
     reason_for = getattr(MANAGERS.get(name), 'unavailable_reason', None)
@@ -226,7 +226,7 @@ def collect_info(include_versions: bool = False) -> dict:
     Args:
         include_versions: Also query each available package manager for its
             version. When false, the only package manager command that runs
-            is ``gtr --yaml --version``, once, to decide whether gtr is usable.
+            is ``gitnest --yaml --version``, once, to decide whether gitnest is usable.
 
     Returns:
         A JSON-compatible mapping with ``schema_version`` and the sections

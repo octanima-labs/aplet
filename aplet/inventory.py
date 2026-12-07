@@ -21,7 +21,31 @@ logger = ut.get_logger(__name__)
 METADATA_TOKEN_PATTERN = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 INVENTORY_HEADERS = {'### APLET INVENTORY ###', '### APPLET INVENTORY ###'}
 # Managers removed from Aplet, mapped to the manager that replaces them.
-REMOVED_MANAGERS = {'git': 'gtr'}
+REMOVED_MANAGERS = {'git': 'gitnest'}
+
+
+@dataclass(frozen=True)
+class BootstrapPlan:
+    """Whether a package manager missing on the host can be installed first.
+
+    Attributes:
+        manager: Package manager name.
+        provider: Catalog app that installs the manager, or ``None``.
+        ok: ``True`` when the manager is bootstrappable: it is unavailable,
+            its provider is not installed, and the provider can be installed
+            on this host, directly or by bootstrapping another manager.
+        reason: Why the manager is not bootstrappable (``available``,
+            ``no provider``, ``provider installed``, ``not installable``,
+            or ``cycle``), or ``None`` when it is.
+        cycle: Manager chain that leads back to itself, when ``reason`` is
+            ``cycle``.
+    """
+
+    manager: str
+    provider: 'App | None' = None
+    ok: bool = False
+    reason: str | None = None
+    cycle: tuple[str, ...] | None = None
 
 
 def _dedupe_preserve_order(values: list[str]) -> list[str]:
@@ -120,6 +144,10 @@ class App:
             (see :mod:`aplet.state`) rather than from the inventory. ``None``
             means no state is recorded.
         dependencies: Other inventory app names that should be installed first.
+        provides: Package managers this app installs, besides the manager
+            named like the app. A missing manager whose provider is
+            installable can be bootstrapped (see
+            :meth:`AppInventory.manager_provider`).
 
     Attributes:
         source: Name of the inventory layer that defines this entry, set when
@@ -137,6 +165,7 @@ class App:
         tags: list[str] | None = None,
         installed: bool | None = None,
         dependencies: list[str] | None = None,
+        provides: list[str] | None = None,
     ):
         if installed is not None and not isinstance(installed, bool):
             raise TypeError("[-] App 'installed' must be true, false, or null")
@@ -152,6 +181,7 @@ class App:
         self.tags: list[str] = list(tags or [])
         self.installed: bool | None = installed
         self.dependencies: list[str] = normalized_dependencies
+        self.provides: list[str] = _dedupe_preserve_order(list(provides or []))
         self.source: str | None = None
         self.hidden_sources: list[str] = []
         self._inventory = None
@@ -173,7 +203,13 @@ class App:
         *,
         installed: bool = False,
         custom_methods: set[str] | None = None,
+        bootstrap_methods: set[str] | None = None,
     ) -> str:
+        """Return the one-line list label: the app name and the methods that can handle it.
+
+        ``bootstrap_methods`` are managers to install first; they are shown
+        as ``+name`` (see :meth:`rendered_methods_label`).
+        """
         if methods is None:
             methods = [*self.managers.keys(), *self.installers.keys()]
         if custom_methods is None:
@@ -182,7 +218,8 @@ class App:
         if not methods:
             unavailable_label = 'uninstall unavailable' if installed else 'installation unavailable'
             return f"{app_name} ({ut.Display.color_dim(unavailable_label)})"
-        return f"{app_name} ({self.rendered_methods_label(methods, custom_methods=custom_methods)})"
+        rendered = self.rendered_methods_label(methods, custom_methods=custom_methods, bootstrap_methods=bootstrap_methods)
+        return f"{app_name} ({rendered})"
 
     def inventory_all_methods_label(
         self,
@@ -191,22 +228,37 @@ class App:
         *,
         installed: bool = False,
         custom_methods: set[str] | None = None,
+        bootstrap_methods: set[str] | None = None,
     ) -> str:
+        """Return the list label with every defined method, marking unavailable and bootstrap ones."""
         if custom_methods is None:
             custom_methods = set(self.installers)
         app_name = self.inventory_name_label(installed=installed)
         if not methods:
             unavailable_label = 'uninstall unavailable' if installed else 'installation unavailable'
             return f"{app_name} ({ut.Display.color_dim(unavailable_label)})"
-        return f"{app_name} ({self.rendered_methods_availability_label(methods, available_methods, custom_methods=custom_methods)})"
+        rendered = self.rendered_methods_availability_label(
+            methods, available_methods, custom_methods=custom_methods, bootstrap_methods=bootstrap_methods
+        )
+        return f"{app_name} ({rendered})"
 
-    def rendered_methods_label(self, methods: list[str], *, custom_methods: set[str] | None = None) -> str:
+    def rendered_methods_label(
+        self,
+        methods: list[str],
+        *,
+        custom_methods: set[str] | None = None,
+        bootstrap_methods: set[str] | None = None,
+    ) -> str:
+        """Render method names: custom installers as ``x:name``, managers to install first as ``+name``."""
         if custom_methods is None:
             custom_methods = set(self.installers)
+        bootstrap_methods = bootstrap_methods or set()
         rendered_methods: list[str] = []
         for name in methods:
             if name in custom_methods:
                 rendered_methods.append(ut.Display.color_special(f"x:{name}"))
+            elif name in bootstrap_methods:
+                rendered_methods.append(ut.Display.color_warning(f"+{name}"))
             else:
                 rendered_methods.append(ut.Display.color_value(name))
         return ', '.join(rendered_methods)
@@ -217,13 +269,18 @@ class App:
         available_methods: set[str],
         *,
         custom_methods: set[str] | None = None,
+        bootstrap_methods: set[str] | None = None,
     ) -> str:
+        """Render every method, unavailable ones in red and managers to install first as ``+name``."""
         if custom_methods is None:
             custom_methods = set(self.installers)
+        bootstrap_methods = bootstrap_methods or set()
         rendered_methods: list[str] = []
         for name in methods:
             method_label = f"x:{name}" if name in custom_methods else name
-            if name not in available_methods:
+            if name in bootstrap_methods and name not in available_methods:
+                rendered_methods.append(ut.Display.color_warning(f"+{name}"))
+            elif name not in available_methods:
                 rendered_methods.append(ut.Display.color_red(method_label))
             elif name in custom_methods:
                 rendered_methods.append(ut.Display.color_special(method_label))
@@ -237,9 +294,22 @@ class App:
     def _inventory_detail_line(self, key: str, value: str, *, dim: bool = False) -> str:
         return f"  - {ut.Display.color_key(key)}: {self._inventory_detail_value(value, dim=dim)}"
 
-    def inventory_details(self, *, installed: bool = False) -> str:
+    def inventory_details(self, *, installed: bool = False, bootstrap: dict[str, str] | None = None) -> str:
+        """Return the multi-line detail view of the entry.
+
+        Args:
+            installed: Whether the app is installed, which colors its name.
+            bootstrap: Managers of this app that must be installed first,
+                mapped to the app that provides each one; they are shown as
+                ``MANAGER (installs 'PROVIDER' first)``.
+        """
         app_name = self.inventory_name_label(installed=installed)
-        managers = ', '.join(self.managers.keys()) if self.managers else 'None'
+        bootstrap = bootstrap or {}
+        managers = ', '.join(
+            f"{name} (installs '{bootstrap[name]}' first)" if name in bootstrap else name
+            for name in self.managers
+        ) if self.managers else 'None'
+        provides = ', '.join(self.provides) if self.provides else 'None'
         installers = ', '.join(self.installers.keys()) if self.installers else 'None'
         uninstallers = ', '.join(self.uninstallers.keys()) if self.uninstallers else 'None'
         post_install = ', '.join(self.post_install.keys()) if self.post_install else 'None'
@@ -261,6 +331,7 @@ class App:
             f"{self._inventory_detail_line('post_install', post_install, dim=not self.post_install)}\n"
             f"{self._inventory_detail_line('probes', probes, dim=not self.probes)}\n"
             f"{self._inventory_detail_line('dependencies', dependencies, dim=not self.dependencies)}\n"
+            f"{self._inventory_detail_line('provides', provides, dim=not self.provides)}\n"
             f"{self._inventory_detail_line('preference', preference, dim=not self.preference)}\n"
             f"{self._inventory_detail_line('category', category, dim=not self.category)}\n"
             f"{self._inventory_detail_line('tags', tags, dim=not self.tags)}"
@@ -321,7 +392,7 @@ class App:
     
     def add_manager(self, name: str, force: bool = False, **manager_data):
         """
-        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, flatpak, snap, npm, pip, pipx, gtr
+        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, flatpak, snap, npm, pip, pipx, gitnest
         :param manager_data: manager-specific configuration
         :param force: overwrite existing manager configuration
         """
@@ -441,6 +512,9 @@ class AppInventory:
         self._orphans: list[InstallRecord] = list()
         self._state = state if state is not None else StateStore()
         self._load_args: tuple[str | Path | None, bool] = (None, False)
+        self._providers: dict[str, App | None] | None = None
+        self._bootstrap_cache: dict[str, BootstrapPlan] = {}
+        self._provider_clashes_warned: set[str] = set()
 
     @property
     def state(self) -> StateStore:
@@ -527,6 +601,8 @@ class AppInventory:
             self._load_layer(layer, strict=strict, warn=warn)
         self._layers = layers
         self._apps = self._resolve_layers(layers, warn=warn)
+        self._providers = None
+        self._bootstrap_cache = {}
         for app in self._apps:
             app._set_inventory(self)
         logger.success(f"{len(self._apps)} app(s) loaded")
@@ -628,6 +704,19 @@ class AppInventory:
             raise TypeError(f"[-] {subject} 'dependencies' must be a list of strings")
         return _dedupe_preserve_order(list(value))
 
+    def _normalize_provides(self, name: str, value) -> list[str]:
+        """Validate the ``provides`` key of entry ``name``: a list of managers Aplet supports."""
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise TypeError(f"[-] Inventory entry '{name}' field 'provides' must be a list of manager names")
+        unknown = [item for item in value if item not in _get_managers()]
+        if unknown:
+            raise ValueError(
+                f"[-] Inventory entry '{name}' field 'provides' names unsupported manager(s): {', '.join(unknown)}"
+            )
+        return _dedupe_preserve_order(list(value))
+
     def _validate_app_dependencies(self, app: App) -> None:
         for dependency in app.dependencies:
             if dependency == app.name:
@@ -669,6 +758,7 @@ class AppInventory:
         category_data = self._normalize_category(data.get('category'))
         tags_data = self._normalize_tags(data.get('tags'))
         dependencies_data = self._normalize_dependencies(data.get('dependencies'))
+        provides_data = self._normalize_provides(name, data.get('provides'))
         if name in dependencies_data:
             raise ValueError(f"[-] Inventory entry '{name}' cannot depend on itself")
         if not isinstance(managers_data, dict):
@@ -697,6 +787,7 @@ class AppInventory:
             category=category_data,
             tags=tags_data,
             dependencies=dependencies_data,
+            provides=provides_data,
         )
         implemented = _get_implemented()
         for manager_name, manager_data in managers_data.items():
@@ -930,7 +1021,7 @@ class AppInventory:
             methods = self._ordered_available_methods_for_status(app, installed_state)
             if methods:
                 label.append(
-                    f" ({app.rendered_methods_label(methods, custom_methods=self._custom_method_names_for_status(app, installed_state))})",
+                    f" ({app.rendered_methods_label(methods, custom_methods=self._custom_method_names_for_status(app, installed_state), bootstrap_methods=self._bootstrap_method_names_for_status(app, installed_state))})",
                     style='dim',
                 )
             else:
@@ -1075,6 +1166,43 @@ class AppInventory:
 
         return matches
 
+    def manager_provider(self, name: str) -> App | None:
+        """Return the catalog app that installs package manager ``name``, if any.
+
+        An app named like the manager is its provider. Otherwise the single
+        app listing the manager in ``provides`` is. When several apps list it
+        and none is named like it, the manager has no provider and a warning
+        naming them is logged once per run.
+        """
+        if self._providers is None:
+            self._providers = self._build_providers()
+        return self._providers.get(name)
+
+    def _build_providers(self) -> dict[str, App | None]:
+        by_name = {app.name: app for app in self._apps}
+        declared: dict[str, list[App]] = {}
+        for app in self._apps:
+            for manager_name in app.provides:
+                declared.setdefault(manager_name, []).append(app)
+        providers: dict[str, App | None] = {}
+        for manager_name in _get_managers():
+            if manager_name in by_name:
+                providers[manager_name] = by_name[manager_name]
+                continue
+            candidates = declared.get(manager_name, [])
+            if len(candidates) == 1:
+                providers[manager_name] = candidates[0]
+            elif candidates:
+                providers[manager_name] = None
+                if manager_name not in self._provider_clashes_warned:
+                    self._provider_clashes_warned.add(manager_name)
+                    names = ', '.join(f"'{app.name}'" for app in candidates)
+                    logger.warning(
+                        f"Manager '{manager_name}' is provided by several apps ({names}); none is used to install it. "
+                        f"Keep 'provides: [{manager_name}]' in only one app, or name one app '{manager_name}'"
+                    )
+        return providers
+
     def get_app(self, name: str) -> App | None:
         for app in self._apps:
             if app.name == name:
@@ -1096,6 +1224,7 @@ class AppInventory:
                     raise
                 existing._set_inventory(None)
                 self._apps[index] = app
+                self._providers = None
                 return True
         previous_inventory = app._inventory
         app._set_inventory(self)
@@ -1105,6 +1234,7 @@ class AppInventory:
             app._set_inventory(previous_inventory)
             raise
         self._apps.append(app)
+        self._providers = None
         return True
 
     def remove_app(self, app: App) -> App | None:
@@ -1112,6 +1242,7 @@ class AppInventory:
             if existing.name == app.name:
                 removed = self._apps.pop(index)
                 removed._set_inventory(None)
+                self._providers = None
                 return removed
         logger.error(f"No app match for '{app.name}'")
         return None
@@ -1293,9 +1424,25 @@ class AppInventory:
         return set(available['managers']) | set(available['uninstallers'])
 
     def _ordered_available_methods_for_status(self, app: App, installed: bool) -> list[str]:
+        """Return the methods a listing shows: uninstall methods, else install methods.
+
+        An app that is not installed and has no directly available method
+        lists its bootstrappable managers instead, as :meth:`_select_install_plan`
+        would use them.
+        """
         if installed:
             return self._ordered_available_uninstall_methods(app)
-        return self._ordered_available_methods(app)
+        return self._ordered_available_methods(app) or self._bootstrap_methods(app)
+
+    def _bootstrap_method_names_for_status(self, app: App, installed: bool) -> set[str]:
+        """Return the app's bootstrappable managers, or nothing when it is installed."""
+        return set() if installed else set(self._bootstrap_methods(app))
+
+    def _bootstrap_providers_for_status(self, app: App, installed: bool) -> dict[str, str]:
+        """Map each bootstrappable manager of an app that is not installed to its provider's name."""
+        if installed:
+            return {}
+        return {name: self._bootstrap_plan(name).provider.name for name in self._bootstrap_methods(app)}
 
     def _ordered_defined_methods_for_status(self, app: App, installed: bool) -> list[str]:
         if installed:
@@ -1339,6 +1486,67 @@ class AppInventory:
     def _select_uninstall_method(self, app: App) -> str | None:
         methods = self._ordered_available_uninstall_methods(app)
         return methods[0] if methods else None
+
+    def _bootstrap_plan(self, manager_name: str, visiting: tuple[str, ...] = ()) -> BootstrapPlan:
+        """Tell whether ``manager_name`` can be installed before it is used (see :class:`BootstrapPlan`).
+
+        ``visiting`` is the chain of managers being bootstrapped that led
+        here; meeting one of them again is a cycle. Top-level plans are
+        memoized until the next install or load.
+        """
+        if not visiting and manager_name in self._bootstrap_cache:
+            return self._bootstrap_cache[manager_name]
+        plan = self._compute_bootstrap_plan(manager_name, visiting)
+        if not visiting:
+            self._bootstrap_cache[manager_name] = plan
+        return plan
+
+    def _compute_bootstrap_plan(self, manager_name: str, visiting: tuple[str, ...]) -> BootstrapPlan:
+        manager = _get_managers().get(manager_name)
+        provider = self.manager_provider(manager_name)
+        if manager_name in visiting:
+            return BootstrapPlan(manager_name, provider, reason='cycle', cycle=(*visiting, manager_name))
+        if manager is None or manager.available_on_host():
+            return BootstrapPlan(manager_name, provider, reason='available')
+        if provider is None:
+            return BootstrapPlan(manager_name, reason='no provider')
+        if self.is_app_installed(provider):
+            return BootstrapPlan(manager_name, provider, reason='provider installed')
+        if self._select_method(provider, include_installers=True) is not None:
+            return BootstrapPlan(manager_name, provider, ok=True)
+        cycle = None
+        for method in self._ordered_defined_methods(provider):
+            if method not in provider.managers:
+                continue
+            sub_plan = self._bootstrap_plan(method, (*visiting, manager_name))
+            if sub_plan.ok:
+                return BootstrapPlan(manager_name, provider, ok=True)
+            cycle = cycle or sub_plan.cycle
+        if cycle is not None:
+            return BootstrapPlan(manager_name, provider, reason='cycle', cycle=cycle)
+        return BootstrapPlan(manager_name, provider, reason='not installable')
+
+    def _bootstrap_methods(self, app: App) -> list[str]:
+        """Return the app's bootstrappable managers, in preference order."""
+        return [
+            method for method in self._ordered_defined_methods(app)
+            if method in app.managers and self._bootstrap_plan(method).ok
+        ]
+
+    def _select_install_plan(self, app: App) -> tuple[str | None, BootstrapPlan | None]:
+        """Choose how to install ``app``: a directly available method first, else a bootstrappable manager.
+
+        Returns:
+            ``(method, None)`` for a directly available method,
+            ``(manager, plan)`` when the manager must be installed first, or
+            ``(None, None)`` when nothing can install the app on this host.
+        """
+        method = self._select_method(app, include_installers=True)
+        if method is not None:
+            return method, None
+        for manager_name in self._bootstrap_methods(app):
+            return manager_name, self._bootstrap_plan(manager_name)
+        return None, None
 
     def _is_installed_via_named_manager(self, app: App, manager_name: str) -> bool | None:
         managers = _get_managers()
@@ -1401,6 +1609,8 @@ class AppInventory:
     def _record_install(self, app: App, method_name: str, *, venv: str | None = None) -> None:
         """Record a successful install of ``app`` through ``method_name`` with its provenance."""
         app.installed = True
+        # Installs change which managers are available and which providers are installed.
+        self._bootstrap_cache = {}
         if method_name in app.managers:
             target_mgr = app.managers[method_name]
             self._state.record_install(
@@ -1557,23 +1767,90 @@ class AppInventory:
             return SCRIPT_ERROR
 
     def _unavailable_manager_notes(self, app: App) -> list[str]:
-        """Explain why the app's declared managers that report a reason are unavailable.
+        """Explain why each manager the app declares is unavailable and cannot be bootstrapped.
 
-        A manager that is itself an inventory app (such as ``gtr``) also gets
-        an ``aplet install NAME`` hint.
+        Each note gives the manager's own reason when it reports one (for
+        example a gitnest that is too old), otherwise "not installed", and the
+        state of the app that provides it: installed but unusable, not
+        installable on this host, or part of a provider cycle.
         """
         managers = _get_managers()
         notes: list[str] = []
         for name in app.managers:
-            reason_for = getattr(managers.get(name), 'unavailable_reason', None)
-            reason = reason_for() if reason_for is not None else None
-            if not reason:
+            manager = managers.get(name)
+            if manager is None or manager.available_on_host():
                 continue
+            reason_for = getattr(manager, 'unavailable_reason', None)
+            reason = (reason_for() if reason_for is not None else None) or 'not installed'
             note = f"Manager '{name}' is unavailable: {reason}"
-            if self.get_app(name) is not None:
-                note += f"; run 'aplet install {name}'"
+            plan = self._bootstrap_plan(name)
+            provider = plan.provider.name if plan.provider is not None else None
+            if plan.reason == 'provider installed':
+                note += f"; its provider '{provider}' is installed, so update or repair '{name}' yourself"
+            elif plan.reason == 'not installable':
+                note += f"; its provider '{provider}' cannot be installed on this host"
+            elif plan.reason == 'cycle':
+                note += f"; its provider '{provider}' cannot be installed: provider cycle {' -> '.join(plan.cycle)}"
             notes.append(note)
         return notes
+
+    def _bootstrap_manager(
+        self,
+        app: App,
+        plan: BootstrapPlan,
+        *,
+        needed: bool,
+        warned_methods: set[str],
+        installing: set[str],
+    ) -> int | None:
+        """Install the provider of the missing manager ``plan.manager`` so ``app`` can use it.
+
+        Without ``needed`` nothing is installed and the user is told how to
+        proceed. After the provider installs, the known user tool directories
+        are added to this process's ``PATH`` and the manager is checked again.
+
+        Returns:
+            ``None`` when the manager is now available and the install of
+            ``app`` can go on, otherwise the status to return for ``app``.
+        """
+        manager_name = plan.manager
+        provider = plan.provider
+        if not needed:
+            logger.warning(
+                f"'{app.name}' needs the '{manager_name}' manager, which the '{provider.name}' app provides; "
+                f"run 'aplet install --needed {app.name}' or 'aplet install {provider.name}'"
+            )
+            return SCRIPT_OK
+        logger.info(f"Installing '{provider.name}' first, to get the '{manager_name}' manager for '{app.name}'")
+        status = self._install_app(
+            provider, needed=True, warned_methods=warned_methods, installing=installing
+        )
+        if status != SCRIPT_OK:
+            logger.error(f"'{app.name}' was not installed because the '{manager_name}' manager could not be installed")
+            return status
+        for directory in ut.Platform.extend_process_path(ut.Platform.user_tool_dirs()):
+            key = f'path:{directory}'
+            if key not in warned_methods:
+                warned_methods.add(key)
+                logger.warning(
+                    f"Added '{directory}' to Aplet's PATH for this run: your shell does not include it. "
+                    f"Add it to your shell profile to use the tools installed there outside Aplet"
+                )
+        manager = _get_managers()[manager_name]
+        manager.refresh()
+        self._bootstrap_cache = {}
+        if manager.available_on_host():
+            return None
+        reason_for = getattr(manager, 'unavailable_reason', None)
+        reason = (reason_for() if reason_for is not None else None) or 'it is not on the PATH'
+        message = (
+            f"'{app.name}' was not installed: the '{manager_name}' manager is still unavailable "
+            f"after installing '{provider.name}' ({reason})"
+        )
+        if shutil.which(manager_name) is None:
+            message += "; open a new shell and rerun the command"
+        logger.error(message)
+        return SCRIPT_ERROR
 
     def _missing_dependencies(self, app: App) -> tuple[list[App], list[str]]:
         missing: list[App] = []
@@ -1614,12 +1891,18 @@ class AppInventory:
                     raise ValueError(f"[-] Installer '{installer}' not available for '{app.name}'")
                 selected_method = installer
             else:
-                selected_method = self._select_method(app, include_installers=True)
+                selected_method, plan = self._select_install_plan(app)
                 if selected_method is None:
                     logger.warning(f"No installation method available for '{app.name}' on this host")
                     for note in self._unavailable_manager_notes(app):
                         logger.warning(note)
                     return SCRIPT_OK
+                if plan is not None:
+                    status = self._bootstrap_manager(
+                        app, plan, needed=needed, warned_methods=warned_methods, installing=installing
+                    )
+                    if status is not None:
+                        return status
 
             if selected_method in app.managers:
                 status, installed = self._run_manager_operation(
@@ -1703,6 +1986,29 @@ class AppInventory:
         venv: str | None = None,
         needed: bool = False,
     ) -> int:
+        """Install each target with the best method available on this host.
+
+        A method available right now (a manager on the host or a custom
+        installer for this platform) is chosen in preference order. When an
+        app has none, a missing manager that an inventory app provides is
+        used instead (see :meth:`manager_provider`).
+
+        Args:
+            targets: App names (optionally with a pip version specifier) or
+                :class:`App` objects, possibly nested in lists.
+            installer: Custom installer to use instead of choosing a method.
+            force: Reinstall apps that are already installed.
+            venv: Virtual environment for pip-managed targets.
+            needed: Install missing dependencies first, and install the
+                provider of a missing manager before the app that needs it.
+                Without it, Aplet installs nothing for such an app and tells
+                the user what is missing.
+
+        Returns:
+            ``SCRIPT_OK`` when every target succeeded or was skipped,
+            ``SCRIPT_ERROR`` when any failed, ``SCRIPT_INTERRUPTED`` when
+            the user interrupted.
+        """
         flattened = self._flatten_targets(targets)
         if len(flattened) == 0:
             logger.warning("Specify a package to install")
@@ -1847,7 +2153,21 @@ class AppInventory:
         venv: str | None,
         warned_methods: set[str],
     ) -> int:
-        """Remove the package recorded in ``record`` without using any inventory definition."""
+        """Remove the package recorded in ``record`` without using any inventory definition.
+
+        When the recorded manager is unavailable (for example a manager
+        installed by a bootstrap, in a shell whose ``PATH`` does not include
+        it yet), nothing runs and the reason is reported.
+        """
+        manager = _get_managers().get(record.method)
+        if manager is not None and not manager.available_on_host():
+            reason_for = getattr(manager, 'unavailable_reason', None)
+            reason = (reason_for() if reason_for is not None else None) or 'it is not on the PATH'
+            logger.error(
+                f"'{app_name}' was installed through '{record.method}', which is unavailable ({reason}). "
+                f"If it is installed, open a new shell or add its directory to PATH, then rerun the command"
+            )
+            return SCRIPT_ERROR
         if venv is not None and record.method != 'pip':
             self._warn_ignored_venv(record.method, warned_methods)
         status, _ = self._run_manager_operation(

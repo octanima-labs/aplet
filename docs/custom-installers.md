@@ -14,7 +14,7 @@ Custom installer actions currently support:
 
 - `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
 - `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
-- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gtr`. A `gtr` action takes gtr release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gtr record of that repository.
+- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
 
 Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
 
@@ -135,7 +135,7 @@ On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet r
 
 ## Install Destination
 
-Post-install scripts run after a successful install and can use `{{install:destination}}`: the directory the installing method put the app in. Today only the [`gtr` manager](package-managers.md#gtr) reports one (the release directory gtr installed or extracted into); `.deb`/`.rpm` packages installed through gtr have none.
+Post-install scripts run after a successful install and can use `{{install:destination}}`: the directory the installing method put the app in. Today only the [`gitnest` manager](package-managers.md#gitnest) reports one (the release directory gitnest installed or extracted into); `.deb`/`.rpm` packages installed through gitnest have none.
 
 In `cmd` steps the path is quoted as one shell argument (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
 
@@ -143,7 +143,7 @@ In `cmd` steps the path is quoted as one shell argument (bash, or PowerShell on 
 apps:
   tool:
     managers:
-      gtr:
+      gitnest:
         candidate: github/OWNER/tool
         asset: .tar.gz          # the source archive when the release has no matching asset
     post_install:

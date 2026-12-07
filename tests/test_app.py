@@ -260,6 +260,7 @@ class TestApp:
             '  - post_install: None\n'
             '  - probes: None\n'
             '  - dependencies: None\n'
+            '  - provides: None\n'
             '  - preference: auto\n'
             '  - category: None\n'
             '  - tags: None'

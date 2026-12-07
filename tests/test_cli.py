@@ -181,7 +181,7 @@ class TestCLI:
         printed = []
 
         class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None):
+            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 state = 'installed' if installed else 'missing'
                 return f"{state} demo ({', '.join(methods)})"
 
@@ -193,6 +193,9 @@ class TestCLI:
 
             def _custom_method_names_for_status(self, app, installed):
                 return {'linux'} if installed else set()
+
+            def _bootstrap_method_names_for_status(self, app, installed):
+                return set()
 
             def is_app_installed(self, app):
                 return True
@@ -213,7 +216,7 @@ class TestCLI:
             def __init__(self, name):
                 self.name = name
 
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None):
+            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 return f"{self.name} ({', '.join(methods)}) installed={installed}"
 
         installed_app = FakeApp('installed-demo')
@@ -226,6 +229,9 @@ class TestCLI:
                 return ['brew']
 
             def _custom_method_names_for_status(self, app, installed):
+                return set()
+
+            def _bootstrap_method_names_for_status(self, app, installed):
                 return set()
 
             def is_app_installed(self, app):
@@ -245,7 +251,7 @@ class TestCLI:
         printed = []
 
         class FakeApp:
-            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None):
+            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 return f"demo methods={','.join(methods)} available={','.join(sorted(available_methods))} installed={installed}"
 
         class FakeInventory:
@@ -259,6 +265,9 @@ class TestCLI:
 
             def _custom_method_names_for_status(self, app, installed):
                 return {'linux'}
+
+            def _bootstrap_method_names_for_status(self, app, installed):
+                return set()
 
             def is_app_installed(self, app):
                 return True
@@ -279,7 +288,7 @@ class TestCLI:
             def __init__(self, name):
                 self.name = name
 
-            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None):
+            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 return f'{self.name} installed={installed}'
 
         installed_app = FakeApp('installed-demo')
@@ -295,6 +304,9 @@ class TestCLI:
                 return {'brew'}
 
             def _custom_method_names_for_status(self, app, installed):
+                return set()
+
+            def _bootstrap_method_names_for_status(self, app, installed):
                 return set()
 
             def is_app_installed(self, app):
@@ -373,7 +385,7 @@ class TestCLI:
         printed = []
 
         class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None):
+            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 return f"demo ({', '.join(methods)})"
 
         class FakeInventory:
@@ -393,6 +405,9 @@ class TestCLI:
             def _custom_method_names_for_status(self, app, installed):
                 return {'linux'}
 
+            def _bootstrap_method_names_for_status(self, app, installed):
+                return set()
+
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'http', '-c', 'dev > cli', '-t', 'favorite', '-e'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
         monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
@@ -405,7 +420,7 @@ class TestCLI:
         printed = []
 
         class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None):
+            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
                 return f"installed={installed} methods={', '.join(methods)} custom={', '.join(sorted(custom_methods))}"
 
         class FakeInventory:
@@ -421,6 +436,9 @@ class TestCLI:
             def _custom_method_names_for_status(self, app, installed):
                 return {'linux'}
 
+            def _bootstrap_method_names_for_status(self, app, installed):
+                return set()
+
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'demo'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
         monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
@@ -433,7 +451,7 @@ class TestCLI:
         printed = []
 
         class FakeApp:
-            def inventory_details(self, *, installed=False):
+            def inventory_details(self, *, installed=False, bootstrap=None):
                 return 'demo\n  - managers: brew\n  - installers: None\n  - preference: auto\n  - category: dev\n  - tags: favorite'
 
         class FakeInventory:
@@ -442,6 +460,9 @@ class TestCLI:
 
             def is_app_installed(self, app):
                 return False
+
+            def _bootstrap_providers_for_status(self, app, installed):
+                return {}
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-d', '-n', 'demo'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())

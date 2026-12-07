@@ -30,6 +30,8 @@ aplet install black --venv .venv
 aplet install --needed pyenv
 ```
 
+`--needed` installs, before each target, the missing dependencies it declares and the missing package manager it needs when an inventory app provides that manager. For example, on a host without gitnest or pipx, `aplet install --needed APP` for an app that installs only through gitnest installs `pyenv`, `pipx`, and `gitnest` first. Without `--needed`, Aplet installs nothing for such a target and names what is missing. See [Manager bootstrap](package-managers.md#manager-bootstrap).
+
 ## Uninstall
 
 ```bash

@@ -448,6 +448,7 @@ class TestAppInventory:
             '  - post_install: None\n'
             '  - probes: None\n'
             '  - dependencies: None\n'
+            '  - provides: None\n'
             '  - preference: brew\n'
             '  - category: dev > editors\n'
             '  - tags: favorite, cli'

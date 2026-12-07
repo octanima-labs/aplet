@@ -64,8 +64,8 @@ def modules(monkeypatch, tmp_path):
     inventory = importlib.import_module('aplet.inventory')
     inventory_file = importlib.import_module('aplet.inventory_file')
     managers = importlib.import_module('aplet.managers')
-    # Never reach a real gtr: tests that need it reset or replace the cached status.
-    managers.Gtr._status = managers.GtrStatus(path=None, reason='gtr is not installed')
+    # Never reach a real gitnest: tests that need it reset or replace the cached status.
+    managers.Gitnest._status = managers.GitnestStatus(path=None, reason='gitnest is not installed')
     main = importlib.import_module('aplet.cli')
     main.INVENTORY = inventory.AppInventory().load(temp_inventory)
 

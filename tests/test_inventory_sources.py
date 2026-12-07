@@ -389,6 +389,7 @@ class TestProvenanceAndOrphans:
     def test_orphan_installed_with_a_manager_can_be_uninstalled(self, modules, monkeypatch):
         modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim-pkg', manager={'repo': 'x'})
         api = load(modules)
+        monkeypatch.setattr(modules.managers.Apt, 'available_on_host', classmethod(lambda cls: True))
         calls = []
         monkeypatch.setattr(api, '_uninstall_via_manager_settings', lambda *args, **kwargs: calls.append((args, kwargs)))
 
@@ -414,6 +415,7 @@ class TestProvenanceAndOrphans:
         modules.state.StateStore().record_install('docker', source='builtin', method='apt', package='docker.io', manager={})
         write_inventory(modules.inventory_path, {'docker': {'managers': {'snap': None}}})
         api = load(modules)
+        monkeypatch.setattr(modules.managers.Apt, 'available_on_host', classmethod(lambda cls: True))
         calls = []
         monkeypatch.setattr(api, '_uninstall_via_manager_settings', lambda *args, **kwargs: calls.append(args))
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('must use the record')))

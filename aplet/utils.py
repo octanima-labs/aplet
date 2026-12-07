@@ -54,6 +54,7 @@ class Display:
     ANSI_KEY = '\033[92m'
     ANSI_VALUE = '\033[96m'
     ANSI_SPECIAL = '\033[93m'
+    ANSI_WARNING = '\033[95m'
 
     @staticmethod
     def supports_color() -> bool:
@@ -76,6 +77,11 @@ class Display:
     @staticmethod
     def color_special(text: str, *, force: bool = False) -> str:
         return Display.apply(text, Display.ANSI_SPECIAL, force=force)
+
+    @staticmethod
+    def color_warning(text: str, *, force: bool = False) -> str:
+        """Color text that needs attention but is not an error, such as a manager to install first."""
+        return Display.apply(text, Display.ANSI_WARNING, force=force)
 
     @staticmethod
     def color_dim(text: str, *, force: bool = False) -> str:
@@ -128,6 +134,12 @@ class Shell:
         timeout = kwargs.pop('timeout', None)
         input_data = kwargs.pop('input', None)
         kwargs.setdefault('text', True)
+        if kwargs['text']:
+            # Windows PowerShell writes in the console's OEM code page (cp850 on a
+            # Spanish system), not UTF-8; never let an odd byte crash the reader.
+            if platform.system() == 'Windows':
+                kwargs.setdefault('encoding', 'oem')
+            kwargs.setdefault('errors', 'replace')
         if capture_output:
             kwargs.setdefault('stdout', subprocess.PIPE)
             kwargs.setdefault('stderr', subprocess.PIPE)
@@ -277,11 +289,61 @@ class Platform:
     def locate_package_managers(cls) -> dict[str, str | None]:
         """Return every supported package manager mapped to its resolved executable path.
 
-        Covers the names in :attr:`PACKAGE_MANAGERS` plus ``gtr``. Managers that
+        Covers the names in :attr:`PACKAGE_MANAGERS` plus ``gitnest``. Managers that
         are not found on ``PATH`` map to ``None``.
         """
-        names = [*cls.PACKAGE_MANAGERS, 'gtr']
+        names = [*cls.PACKAGE_MANAGERS, 'gitnest']
         return {name: shutil.which(name) for name in names}
+
+    @classmethod
+    def user_tool_dirs(cls) -> list[Path]:
+        """Return the per-user directories where bootstrapped package managers usually land.
+
+        On every platform this is ``~/.local/bin`` (pip's user scheme on POSIX
+        and pipx's app directory). On POSIX hosts it adds pyenv's ``bin`` and
+        ``shims`` directories under ``PYENV_ROOT`` (default ``~/.pyenv``). On
+        Windows it adds pyenv-win's ``bin`` and ``shims`` directories and every
+        per-user Python ``Scripts`` directory under ``%APPDATA%\\Python``.
+        The directories may not exist; see :meth:`extend_process_path`.
+        """
+        home = Path.home()
+        dirs = [home.joinpath('.local', 'bin')]
+        if platform.system() == 'Windows':
+            pyenv_win = home.joinpath('.pyenv', 'pyenv-win')
+            dirs += [pyenv_win.joinpath('bin'), pyenv_win.joinpath('shims')]
+            appdata = os.environ.get('APPDATA')
+            if appdata:
+                dirs += sorted(Path(appdata).joinpath('Python').glob('*/Scripts'))
+            return dirs
+        pyenv_root = Path(os.environ.get('PYENV_ROOT') or home.joinpath('.pyenv')).expanduser()
+        return dirs + [pyenv_root.joinpath('bin'), pyenv_root.joinpath('shims')]
+
+    @staticmethod
+    def extend_process_path(dirs: list[Path]) -> list[Path]:
+        """Append each existing directory that is not on ``PATH`` yet to this process's ``PATH``.
+
+        Only Aplet's own environment changes (and so ``shutil.which`` and the
+        commands it starts); shell profiles are left untouched. Entries already
+        on ``PATH`` keep their priority.
+
+        Returns:
+            The directories that were added, in order.
+        """
+        def key(path) -> str:
+            return os.path.normcase(os.path.realpath(os.path.expanduser(str(path))))
+
+        entries = [entry for entry in os.environ.get('PATH', '').split(os.pathsep) if entry]
+        present = {key(entry) for entry in entries}
+        added: list[Path] = []
+        for directory in dirs:
+            if not directory.is_dir() or key(directory) in present:
+                continue
+            entries.append(str(directory))
+            present.add(key(directory))
+            added.append(directory)
+        if added:
+            os.environ['PATH'] = os.pathsep.join(entries)
+        return added
 
     @classmethod
     def host_install_tokens(cls) -> set[str]:
@@ -599,7 +661,7 @@ class Config:
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
     OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
     OBSOLETE_REPO_DIR_KEY = 'DEFAULT_REPO_DIR'
-    REMOVED_PREFERENCE_TOKENS = {'git': 'gtr'}
+    REMOVED_PREFERENCE_TOKENS = {'git': 'gitnest'}
     DEFAULT_PREFERENCE = [
         'apt',
         'pacman',
@@ -610,7 +672,7 @@ class Config:
         'brew',
         'choco',
         'scoop',
-        'gtr',
+        'gitnest',
         'npm',
         'pip',
         'pipx',

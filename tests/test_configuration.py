@@ -290,7 +290,7 @@ class TestInvalidConfig:
 
         assert 'Invalid PREFERENCE entries: aptt' in caplog.text
 
-    def test_removed_git_preference_suggests_gtr(self, modules, monkeypatch, caplog):
+    def test_removed_git_preference_suggests_gitnest(self, modules, monkeypatch, caplog):
         user_config(modules).write_text('PREFERENCE: [pacman, git]\n')
         monkeypatch.setattr(modules.utils.Config, 'data', {})
         monkeypatch.setattr(modules.main, 'INVENTORY', None)
@@ -298,7 +298,7 @@ class TestInvalidConfig:
         assert modules.main.main(['inv']) == 1
 
         assert 'Invalid PREFERENCE entries: git' in caplog.text
-        assert "use 'gtr'" in caplog.text
+        assert "use 'gitnest'" in caplog.text
         assert 'aplet conf' in caplog.text
 
 

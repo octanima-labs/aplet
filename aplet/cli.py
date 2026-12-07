@@ -64,7 +64,7 @@ def initialize_runtime(
     if ut.Config.obsolete_repo_dir:
         logger.warning(
             f"Config key '{ut.Config.OBSOLETE_REPO_DIR_KEY}' is no longer used: Aplet no longer clones "
-            "repositories (release assets install through the 'gtr' manager). Remove it with 'aplet conf'"
+            "repositories (release assets install through the 'gitnest' manager). Remove it with 'aplet conf'"
         )
     if load_inventory and INVENTORY is None:
         INVENTORY = AppInventory().load()
@@ -194,7 +194,7 @@ def cli_parser() -> ArgumentParser:
         '-f', '--force', action='store_true', help='skip prompts or overwrite safeguards'
     )
     install_parser.add_argument(
-        '-n', '--needed', action='store_true', help='install missing dependencies before installing targets'
+        '-n', '--needed', action='store_true', help='install missing dependencies and missing package managers before installing targets'
     )
     install_parser.add_argument(
         '--venv', help='use this virtual environment for Python installs'
@@ -583,7 +583,7 @@ def _print_inventory_apps(apps, detailed: bool = False, tag_labels: bool = False
     installed_states = [INVENTORY.is_app_installed(app) for app in apps]
     if detailed:
         ut.Display.print_list([
-            app.inventory_details(installed=installed)
+            _inventory_details(app, installed=installed)
             for app, installed in zip(apps, installed_states)
         ])
         return
@@ -598,18 +598,24 @@ def _print_inventory_apps(apps, detailed: bool = False, tag_labels: bool = False
             INVENTORY._ordered_available_methods_for_status(app, installed),
             installed=installed,
             custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
+            bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
         )
         for app, installed in zip(apps, installed_states)
     ])
 
 
 def _inventory_detail_with_icon(app, icon_resolver: ut.IconResolver, *, installed: bool = False) -> str:
-    details = app.inventory_details(installed=installed)
+    details = _inventory_details(app, installed=installed)
     lines = details.splitlines()
     if not lines:
         return details
     lines[0] = icon_resolver.iconify_app_label(app, lines[0])
     return '\n'.join(lines)
+
+
+def _inventory_details(app, *, installed: bool) -> str:
+    """Return the detail view of ``app``, naming the provider of each manager it must install first."""
+    return app.inventory_details(installed=installed, bootstrap=INVENTORY._bootstrap_providers_for_status(app, installed))
 
 
 def _installed_state_map(apps):
@@ -653,7 +659,7 @@ def _print_inventory_list(
     if detailed:
         values = [
             _inventory_detail_with_icon(app, icon_resolver, installed=installed)
-            if icon_resolver else app.inventory_details(installed=installed)
+            if icon_resolver else _inventory_details(app, installed=installed)
             for app, installed in zip(apps, installed_states)
         ]
         ut.Display.print_list(values + orphan_values)
@@ -674,6 +680,7 @@ def _print_inventory_list(
                 INVENTORY._available_method_names_for_status(app, installed),
                 installed=installed,
                 custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
+                bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
             )
             for app, installed in zip(apps, installed_states)
         ]
@@ -686,6 +693,7 @@ def _print_inventory_list(
             INVENTORY._ordered_available_methods_for_status(app, installed),
             installed=installed,
             custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
+            bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
         )
         for app, installed in zip(apps, installed_states)
     ]

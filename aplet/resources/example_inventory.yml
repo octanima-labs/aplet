@@ -12,6 +12,10 @@ apps:
       zypper:
       brew:
       choco:
+    installers:
+      win:
+      - cmd:
+        - 'winget install --id Git.Git --exact --source winget --silent --accept-source-agreements --accept-package-agreements'
   pyenv:
     candidate: pyenv
     category: [development, python, runtimes]
@@ -20,30 +24,17 @@ apps:
     installers: 
       arch:
         # List of actions
-        - cmd:
-          - "curl -fsSL https://pyenv.run | bash"
-        - patch_file:
-            path: ~/.bashrc
-            id: pyenv-init
-            content: |
-              export PYENV_ROOT="$HOME/.pyenv"
-              [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
-              eval "$(pyenv init - bash)"
         - pacman:
+          - git
           - base-devel
           - openssl
           - zlib
           - xz
           - tk
           - zstd
-        - cmd:
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
-      ubuntu_debian:
-        # List of actions
-        - cmd:
-          - "curl -fsSL https://pyenv.run | bash"
+        - cmd: |
+            set -o pipefail
+            curl -fsSL https://pyenv.run | bash
         - patch_file:
             path: ~/.bashrc
             id: pyenv-init
@@ -51,6 +42,13 @@ apps:
               export PYENV_ROOT="$HOME/.pyenv"
               [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
               eval "$(pyenv init - bash)"
+        - cmd: |
+            PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+            "$PYENV" update
+            "$PYENV" install 3.14
+            "$PYENV" global 3.14
+      ubuntu_debian:
+        # List of actions
         - apt:
           - make
           - build-essential
@@ -68,14 +66,27 @@ apps:
           - libxmlsec1-dev
           - libffi-dev
           - liblzma-dev
-        - cmd:
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
+        - cmd: |
+            set -o pipefail
+            curl -fsSL https://pyenv.run | bash
+        - patch_file:
+            path: ~/.bashrc
+            id: pyenv-init
+            content: |
+              export PYENV_ROOT="$HOME/.pyenv"
+              [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
+              eval "$(pyenv init - bash)"
+        - cmd: |
+            PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+            "$PYENV" update
+            "$PYENV" install 3.14
+            "$PYENV" global 3.14
       centos: 
         # List of actions
-        - cmd:
-          - "curl -fsSL https://pyenv.run | bash"
+        - yum: curl git gcc make patch zlib-devel bzip2 bzip2-devel readline-devel sqlite sqlite-devel openssl-devel tk-devel libffi-devel xz-devel
+        - cmd: |
+            set -o pipefail
+            curl -fsSL https://pyenv.run | bash
         - patch_file:
             path: ~/.bashrc
             id: pyenv-init
@@ -83,23 +94,16 @@ apps:
               export PYENV_ROOT="$HOME/.pyenv"
               [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
               eval "$(pyenv init - bash)"
-        - yum: gcc make patch zlib-devel bzip2 bzip2-devel readline-devel sqlite sqlite-devel openssl-devel tk-devel libffi-devel xz-devel
-        - cmd:
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
+        - cmd: |
+            PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+            "$PYENV" update
+            "$PYENV" install 3.14
+            "$PYENV" global 3.14
       opensuse: 
         # List of actions
-        - cmd:
-          - "curl -fsSL https://pyenv.run | bash"
-        - patch_file:
-            path: ~/.bashrc
-            id: pyenv-init
-            content: |
-              export PYENV_ROOT="$HOME/.pyenv"
-              [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
-              eval "$(pyenv init - bash)"
         - zypper: 
+          - curl
+          - git
           - gcc
           - automake
           - bzip2
@@ -118,14 +122,9 @@ apps:
           - findutils
           - patch
           - libzstd-devel
-        - cmd:
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
-      macos:
-        # List of actions
-        - cmd:
-          - "curl -fsSL https://pyenv.run | bash"
+        - cmd: |
+            set -o pipefail
+            curl -fsSL https://pyenv.run | bash
         - patch_file:
             path: ~/.bashrc
             id: pyenv-init
@@ -133,45 +132,79 @@ apps:
               export PYENV_ROOT="$HOME/.pyenv"
               [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
               eval "$(pyenv init - bash)"
+        - cmd: |
+            PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+            "$PYENV" update
+            "$PYENV" install 3.14
+            "$PYENV" global 3.14
+      macos:
+        # List of actions
+        - cmd: |
+            set -o pipefail
+            curl -fsSL https://pyenv.run | bash
+        - patch_file:
+            path: ~/.zshrc
+            id: pyenv-init
+            content: |
+              export PYENV_ROOT="$HOME/.pyenv"
+              [[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"
+              eval "$(pyenv init - zsh)"
         - cmd:
           - 'xcode-select --install'
         - brew: openssl readline sqlite3 xz tcl-tk@8 libb2 zstd zlib pkgconfig
-        - cmd:
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
+        - cmd: |
+            PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+            "$PYENV" update
+            "$PYENV" install 3.14
+            "$PYENV" global 3.14
       win:
-        - cmd:
-          - 'Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/install-pyenv-win.ps1" -OutFile "./install-pyenv-win.ps1"; &"./install-pyenv-win.ps1"'
-          - pyenv update
-          - pyenv install 3.11 3.14
-          - pyenv global 3.14
+        - cmd: |
+            # Bypass the execution policy for this one downloaded script only; the user's setting stays unchanged.
+            $installer = Join-Path $env:TEMP 'install-pyenv-win.ps1'
+            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/install-pyenv-win.ps1" -OutFile $installer
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer
+            $pyenv = (Get-Command pyenv.bat -ErrorAction SilentlyContinue).Source
+            if (-not $pyenv) { $pyenv = Join-Path $env:USERPROFILE '.pyenv\pyenv-win\bin\pyenv.bat' }
+            & $pyenv update
+            & $pyenv install 3.14
+            & $pyenv global 3.14
   pipx:
     candidate: pipx
     category: [development, python, tooling]
     tags: [python, cli, essential]
+    # Installs on pyenv's global Python, which pip may write to (unlike an
+    # externally managed system Python, PEP 668).
+    dependencies:
+    - pyenv
     managers:
-      brew:
-      scoop:
     installers:
-      arch:
-      - pacman: python-pipx
-      - cmd:
-        - 'pipx ensurepath'
-      linux:
-      - cmd:
-        - 'python3 -m pip install --user pipx'
-        - 'python3 -m pipx ensurepath'
-      macos:
-      - brew: pipx
-      - cmd:
-        - 'pipx ensurepath'
+      macos_linux:
+      - cmd: |
+          PYENV="$(command -v pyenv || echo "${PYENV_ROOT:-$HOME/.pyenv}/bin/pyenv")"
+          "$PYENV" exec python -m pip install --user pipx
+          "$PYENV" exec python -m pipx ensurepath
       win:
-      - scoop: pipx
-      - cmd: 
-        - 'pipx ensurepath'
+      - cmd: |
+          # pyenv.bat, not pyenv.ps1, which the default execution policy blocks.
+          $pyenv = (Get-Command pyenv.bat -ErrorAction SilentlyContinue).Source
+          if (-not $pyenv) { $pyenv = Join-Path $env:USERPROFILE '.pyenv\pyenv-win\bin\pyenv.bat' }
+          & $pyenv exec python -m pip install --user pipx
+          & $pyenv exec python -m pipx ensurepath
+          # ensurepath checks this process's PATH, where pyenv already put pip's user scripts
+          # directory, so it never adds it for new shells: add it to the user PATH once.
+          $scripts = & $pyenv exec python -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))"
+          $entries = @([Environment]::GetEnvironmentVariable('PATH', 'User') -split ';' | Where-Object { $_ })
+          if ($entries -notcontains $scripts) { [Environment]::SetEnvironmentVariable('PATH', (@($entries) + $scripts) -join ';', 'User') }
+  gitnest:
+    candidate: gitnest
+    category: [development, tooling]
+    tags: [cli, release-assets]
+    managers:
+      pipx:
   nodejs:
     candidate: nodejs
+    provides:
+    - npm
     category: [development, javascript, runtimes]
     tags: [javascript, cli, runtime]
     managers:
@@ -401,7 +434,7 @@ apps:
     category: [productivity, notes]
     tags: [gui, markdown, sync]
     managers:
-      gtr:
+      gitnest:
         candidate: github/laurent22/joplin
       choco:
       flatpak:

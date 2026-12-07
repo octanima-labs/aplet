@@ -2,7 +2,7 @@
 
 Backend manager classes are implementation details. They are tested directly and can be useful for contributors, but they are not the stable public Python API.
 
-Stable library entry points are documented in [](api.rst). Backend classes such as `Apt`, `Pacman`, `Flatpak`, `Pip`, and `Gtr` may change as adapter behavior evolves.
+Stable library entry points are documented in [](api.rst). Backend classes such as `Apt`, `Pacman`, `Flatpak`, `Pip`, and `Gitnest` may change as adapter behavior evolves.
 
 ## Adapter Contract
 

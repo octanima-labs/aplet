@@ -142,7 +142,7 @@ class TestInstallPlaceholder:
     def script(self, modules, actions):
         return modules.runners.Script.from_data('linux', actions, allowed_manager_actions=modules.managers.IMPLEMENTED)
 
-    def context(self, modules, destination=DESTINATION, method='gtr'):
+    def context(self, modules, destination=DESTINATION, method='gitnest'):
         from pathlib import Path
 
         return modules.runners.InstallContext(method=method, destination=Path(destination) if destination else None)

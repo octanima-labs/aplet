@@ -2,6 +2,31 @@
 
 Package-manager entries define how an inventory app maps to one or more backend adapters. Backends are selected by availability and preference order.
 
+## Manager bootstrap
+
+A package manager that is missing on the host can be installed first, when an inventory app provides it. The app named like the manager provides it (the bundled `gitnest` app provides the `gitnest` manager), and so does an app that lists it in [`provides`](inventory.md#provided-managers) (the bundled `nodejs` app provides `npm`). Such a manager is **bootstrappable** while its provider is not installed and can be installed on this host, directly or by bootstrapping another manager first.
+
+- Methods available right now always win: a bootstrappable manager is used only when the app has no available manager or custom installer, following the preference order.
+- `aplet install --needed APP` installs the provider first, before `APP`'s dependencies, then installs `APP` with the new manager. Without `--needed`, Aplet installs nothing for `APP` and tells you which manager is missing and how to get it.
+- `aplet inv` lists bootstrappable managers as `+name`, and `aplet inv search -d` shows `MANAGER (installs 'PROVIDER' first)`.
+- Aplet never upgrades or repairs a manager. When the provider is installed but the manager is still unusable (for example a gitnest that is too old), the manager is reported as unavailable with the reason.
+
+After a provider installs, Aplet adds the user tool directories that exist to its own `PATH` for the rest of the run: `~/.local/bin`, pyenv's `bin` and `shims` directories (under `PYENV_ROOT`, default `~/.pyenv`), and on Windows also pyenv-win's `bin` and `shims` directories and the per-user Python `Scripts` directories. It warns once for each directory it adds, because your shell does not include it yet: add it to your shell profile to use the tools installed there outside Aplet. Aplet never edits shell profiles.
+
+Later Aplet commands in the same shell do not get these directories: until you open a new shell, an app installed through a bootstrapped manager cannot be uninstalled, and Aplet reports that the manager is unavailable instead of running anything.
+
+A provider that puts its manager anywhere else on the `PATH` only for new shells cannot be used in the same run. For example, the bundled `nodejs` app installs Node.js through nvm, whose directory depends on the Node.js version: the install of the app that needs `npm` fails with a hint to open a new shell and rerun the command. `nodejs` stays recorded as installed, so the rerun goes straight to the app.
+
+### Python tooling chain
+
+On a bare host, `aplet install --needed APP` for an app that needs gitnest runs the chain `pyenv` → `pipx` → `gitnest` → `APP` in one run:
+
+- The bundled `pipx` app depends on `pyenv` and installs pipx with `pip install --user` on pyenv's global Python, on every platform. pyenv's Python is not "externally managed" (PEP 668), so this works on Arch, Debian 12+, and other systems whose Python refuses user installs, and pipx apps can use any Python you add with pyenv (`pyenv install 3.12`, then `pipx install --python 3.12 APP`).
+- The bundled `pyenv` app installs what pyenv needs on each platform (on Linux, `curl`, `git`, and the build packages; on Windows, nothing extra), installs pyenv, builds Python 3.14 (on Windows, pyenv-win downloads it), and sets it as the global version. Building Python takes several minutes, and Aplet shows no output while it runs; a failed build is reported without pyenv's error, which pyenv keeps in a `/tmp/python-build.*.log` file.
+- On Windows, the bundled `pyenv` app installs pyenv-win (running its installer with the execution policy bypassed for that script only) and the bundled `pipx` app adds pip's user scripts directory (for example `%APPDATA%\Python\Python314\Scripts`) to your user `PATH`. Windows blocks PowerShell scripts by default, including pyenv-win's `pyenv.ps1`: run `pyenv.bat`, or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` as pyenv-win recommends. On Windows the bundled `git` app installs Git for Windows through winget when Chocolatey is missing.
+- pipx needs a global pyenv version. If you already use pyenv without one, run `pyenv global VERSION` first; otherwise the pipx install reaches the system Python and fails.
+- pipx runs on the pyenv version that was global when it was installed. Removing that version with `pyenv uninstall` breaks pipx and its apps; reinstall pipx (`aplet install -f pipx`) and run `pipx reinstall-all`.
+
 ## Flatpak
 
 ```yaml
@@ -24,54 +49,56 @@ Flatpak defaults:
 
 If a custom Flatpak repo is used, `remote_name` must be set explicitly.
 
-## gtr
+## gitnest
 
-`gtr` installs apps published as release assets on GitHub, GitHub Enterprise, GitLab (gitlab.com and self-managed), and the other forges [gtr](https://github.com/octanima-labs/gtr) supports. gtr picks the asset for the host's OS, architecture, and libc, extracts it, creates launchers if asked, and keeps its own install records. Aplet drives the gtr CLI and reads its documented YAML output.
+`gitnest` installs apps published as release assets on GitHub, GitHub Enterprise, GitLab (gitlab.com and self-managed), and the other forges [gitnest](https://github.com/octanima-labs/gitnest) supports. gitnest picks the asset for the host's OS, architecture, and libc, extracts it, creates launchers if asked, and keeps its own install records. Aplet drives the gitnest CLI and reads its documented YAML output.
 
 ```yaml
 apps:
   uv:
     managers:
-      gtr:
+      gitnest:
         candidate: github/astral-sh/uv       # PROVIDER/OWNER/REPO, required
         # tag: 0.9.0                         # default: latest stable release
         # asset: '*musl*.tar.gz'             # an extension (.tar.gz) or a file name pattern
         # links: ['uv:uv', 'uvx:uvx']        # NAME:PATH launchers; none when absent
   glab:
     managers:
-      gtr:
+      gitnest:
         candidate: gitlab/gitlab-org/cli
   tool:
     managers:
-      gtr:
+      gitnest:
         candidate: gitlab/group/subgroup/tool   # nested groups are part of the owner
 ```
 
-gtr fields:
+gitnest fields:
 
-- `candidate` is required and names the repository as `PROVIDER/OWNER/REPO`. The app-level `candidate` is not used for gtr.
-- `tag` selects a release; without it gtr uses the latest stable release. Tags may contain `/`.
-- `asset` narrows the asset: an extension such as `.tar.gz`, `.AppImage`, or `.zip`, or a quoted pattern such as `'*musl*.tar.gz'`. Without it, gtr's own `assets.<os>.preferred_extensions` setting (`gtr config`) chooses the kind.
+- `candidate` is required and names the repository as `PROVIDER/OWNER/REPO`. The app-level `candidate` is not used for gitnest.
+- `tag` selects a release; without it gitnest uses the latest stable release. Tags may contain `/`.
+- `asset` narrows the asset: an extension such as `.tar.gz`, `.AppImage`, or `.zip`, or a quoted pattern such as `'*musl*.tar.gz'`. Without it, gitnest's own `assets.<os>.preferred_extensions` setting (`gitnest config`) chooses the kind.
 - `links` lists launchers as `NAME:PATH` (path inside the extracted app). Without `links`, no launcher or menu shortcut is created.
 
-### Installing gtr
+### Installing gitnest
 
-The `gtr` manager is available only when `gtr` 0.4.0 or later (YAML schema 2) is on `PATH`. Aplet checks it once per run with `gtr --yaml --version`; `aplet info` shows `gtr` as unavailable with the reason when it is missing, too old, or speaks an unknown YAML schema. The bundled inventory does not define a `gtr` app, because the PyPI name `gtr` belongs to an unrelated project. gtr's repository is private for now, so installing it needs SSH access to it: `pipx install git+ssh://git@github.com/octanima-labs/gtr.git`. When one of your inventories defines an app named `gtr`, Aplet suggests `aplet install gtr` for apps that need it.
+The `gitnest` manager is available only when `gitnest` 0.5.0 or later (YAML schema 2) is on `PATH`. Aplet checks it once per run with `gitnest --yaml --version`; `aplet info` shows `gitnest` as unavailable with the reason when it is missing, too old, or speaks an unknown YAML schema.
+
+gitnest is published on PyPI. The bundled inventory defines a `gitnest` app that installs it through `pipx`, so `aplet install gitnest` installs it, and `aplet install --needed APP` installs it first when `APP` needs it (see [Manager bootstrap](#manager-bootstrap)). Outside Aplet, `pipx install gitnest` does the same. Aplet never upgrades gitnest: when the installed one is too old, upgrade it yourself (`pipx upgrade gitnest`).
 
 ### Behavior
 
-- Aplet runs gtr with stdin closed, so gtr never asks a question. When gtr cannot choose a single asset, the install fails and gtr's list of candidates and hint are shown; set `asset` to choose.
-- gtr keeps several installed versions of an app side by side; the **active** one owns the launchers. An app counts as installed when gtr has any version of its repository, active or inactive, also when it was installed with gtr directly. Apps installed without `links` have no active version.
-- gtr's `KEEP_VERSIONS` setting (`gtr config`, default `3`) decides how many versions stay installed; gtr removes the oldest inactive ones after an install or update.
-- `.deb`/`.rpm` assets: gtr only downloads them. Aplet installs the package with its own `apt`, `dnf`, or `zypper` manager (with `sudo`), then records it with `gtr install --confirm`. Uninstalling removes the package the same way and confirms with `gtr uninstall --confirm`.
-- Uninstalling removes every installed version of the repository in one step (`gtr uninstall REPO -y`), including versions installed with gtr directly, so no version is made active along the way.
-- Windows installers (`.exe`/`.msi` that gtr runs): uninstalling removes gtr's launchers and record and marks the app uninstalled, but the program stays on the system; Aplet warns to remove it from Windows Settings.
-- Post-install scripts can use `{{install:destination}}`, the directory gtr installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
-- Python apps published on PyPI belong to the `pipx` manager; use `gtr` for apps whose installable files exist only as release assets.
+- Aplet runs gitnest with stdin closed, so gitnest never asks a question. When gitnest cannot choose a single asset, the install fails and gitnest's list of candidates and hint are shown; set `asset` to choose.
+- gitnest keeps several installed versions of an app side by side; the **active** one owns the launchers. An app counts as installed when gitnest has any version of its repository, active or inactive, also when it was installed with gitnest directly. Apps installed without `links` have no active version.
+- gitnest's `KEEP_VERSIONS` setting (`gitnest config`, default `3`) decides how many versions stay installed; gitnest removes the oldest inactive ones after an install or update.
+- `.deb`/`.rpm` assets: gitnest only downloads them. Aplet installs the package with its own `apt`, `dnf`, or `zypper` manager (with `sudo`), then records it with `gitnest install --confirm`. Uninstalling removes the package the same way and confirms with `gitnest uninstall --confirm`.
+- Uninstalling removes every installed version of the repository in one step (`gitnest uninstall REPO -y`), including versions installed with gitnest directly, so no version is made active along the way.
+- Windows installers (`.exe`/`.msi` that gitnest runs): uninstalling removes gitnest's launchers and record and marks the app uninstalled, but the program stays on the system; Aplet warns to remove it from Windows Settings.
+- Post-install scripts can use `{{install:destination}}`, the directory gitnest installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
+- Python apps published on PyPI belong to the `pipx` manager; use `gitnest` for apps whose installable files exist only as release assets.
 
 ### Migrating from `git`
 
-The `git` manager was removed; Aplet no longer clones repositories, and the `DEFAULT_REPO_DIR` setting is obsolete. An inventory entry that still declares `git` is skipped with an error pointing to `gtr`, and a `git` entry in `PREFERENCE` is rejected. Rewrite entries like this:
+The `git` manager was removed; Aplet no longer clones repositories, and the `DEFAULT_REPO_DIR` setting is obsolete. An inventory entry that still declares `git` is skipped with an error pointing to `gitnest`, and a `git` entry in `PREFERENCE` is rejected. Rewrite entries like this:
 
 ```yaml
 # Before
@@ -85,7 +112,7 @@ neovim-nightly:
 # After
 neovim-nightly:
   managers:
-    gtr:
+    gitnest:
       candidate: github/neovim/neovim
       tag: nightly
       asset: .AppImage

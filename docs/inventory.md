@@ -44,6 +44,7 @@ Supported top-level app fields include:
 - `category`: Hierarchical category path as a YAML list.
 - `tags`: Flat labels for search and grouping.
 - `dependencies`: Other inventory app names to install first when using `aplet install --needed`.
+- `provides`: Package managers this app installs, besides the one named like the app. See [Provided Managers](#provided-managers).
 - `managers`: Package-manager target definitions.
 - `installers`: Custom installer scripts.
 - `uninstallers`: Custom uninstaller scripts.
@@ -141,6 +142,24 @@ apps:
 See [](custom-installers.md) for the action syntax (`cmd` list vs. script form, `patch_file`, package-manager actions).
 
 Dependencies are installed only when requested with `aplet install --needed`.
+
+## Provided Managers
+
+An app can install a package manager that other apps use. With `aplet install --needed`, Aplet installs that app first when an app needs a missing manager (see [Manager bootstrap](package-managers.md#manager-bootstrap)).
+
+The app named like a manager provides it, with no extra field: the bundled `gitnest` app provides the `gitnest` manager. An app whose name differs lists the managers in `provides`:
+
+```yaml
+apps:
+  nodejs:
+    provides:
+      - npm
+    installers:
+      macos_linux:
+        - cmd: ...
+```
+
+`provides` takes names of managers Aplet supports; any other value makes the entry invalid. When an app is named like the manager, it is the provider and `provides` declarations of other apps are ignored. Otherwise the single app that lists the manager is the provider. When several apps list it, none is used, and Aplet warns about the clash on each run: keep `provides` in one app, or name one app like the manager.
 
 ## Classification
 
