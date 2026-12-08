@@ -14,7 +14,6 @@ import tuning
 import warnings
 import yaml
 from confease import DEF, SYS, USR, Confease, ConfeaseWarning
-from confease.locations import app_locations
 
 
 PACKAGE_DIR: Path = Path(__file__).parent
@@ -644,7 +643,7 @@ class Config:
 
     APP_NAME = 'aplet'
     FILE_NAME = 'config.yaml'
-    FILE: Path = app_locations(APP_NAME, FILE_NAME).user_config
+    FILE: Path  # user config file; set by _bind() from Confease.path
     BUILTIN_INVENTORY_PATH = RESOURCE_DIR / 'inventory.yml'
     USER_INVENTORY_FILE_NAME = 'inventory.yml'
     BUILTIN_SOURCE = 'builtin'
@@ -700,12 +699,12 @@ class Config:
     @classmethod
     def system_files(cls) -> tuple[Path, ...]:
         """Return the system config files Aplet reads, most important first."""
-        return app_locations(cls.APP_NAME, cls.FILE_NAME).site_configs
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        return conf.system_paths
 
     @classmethod
     def _bind(cls) -> Confease:
         """Create an unloaded Confease instance and refresh :attr:`FILE` from the environment."""
-        cls.FILE = app_locations(cls.APP_NAME, cls.FILE_NAME).user_config
         cls._conf = Confease.for_app(
             cls.APP_NAME,
             cls.FILE_NAME,
@@ -713,6 +712,7 @@ class Config:
             autoload=False,
             validator=cls._normalize,
         )
+        cls.FILE = cls._conf.path
         return cls._conf
 
     @classmethod
@@ -1043,6 +1043,9 @@ class Config:
                 cls._write_sources(sources[:index] + sources[index + 1:])
                 return source
         raise KeyError(name)
+
+
+Config._bind()  # resolve Config.FILE at import; deferred loading keeps this free of I/O
 
 
 class IconResolver:
