@@ -301,14 +301,9 @@ apps:
     category: [development, containers]
     tags: [container, cli, devops]
     managers:
+      pacman:
+        candidate: docker docker-compose
     installers:
-      arch:
-        - pacman: docker docker-compose
-        - cmd:
-          - sudo systemctl enable docker.socket
-          - sudo systemctl start docker.socket
-          - sudo docker info
-          - sudo usermod -aG docker $(whoami)
       ubuntu:
         - cmd:
           - sudo apt remove $(dpkg --get-selections docker.io docker-compose docker-compose-v2 docker-doc podman-docker containerd runc | cut -f1)
@@ -327,15 +322,14 @@ apps:
               Components: stable
               Architectures: {{cmd:dpkg --print-architecture}}
               Signed-By: /etc/apt/keyrings/docker.asc
+        - cmd:
+          - sudo apt-get update
         - apt:
           - docker-ce
           - docker-ce-cli
           - containerd.io
           - docker-buildx-plugin
           - docker-compose-plugin
-        - cmd:
-          - sudo systemctl enable docker.socket
-          - sudo usermod -aG docker $(whoami)
       debian:
         - cmd:
           - sudo apt remove $(dpkg --get-selections docker.io docker-compose docker-doc podman-docker containerd runc | cut -f1)
@@ -354,9 +348,13 @@ apps:
               Components: stable
               Architectures: {{cmd:dpkg --print-architecture}}
               Signed-By: /etc/apt/keyrings/docker.asc
-        - apt: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
         - cmd:
-          - sudo systemctl enable docker.socket
+          - sudo apt-get update
+        - apt: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    post_install: # Runs after pacman or any installer
+      linux:
+        - cmd:
+          - sudo systemctl enable --now docker.socket
           - sudo usermod -aG docker $(whoami)
   httpie:
     candidate: httpie
@@ -396,18 +394,18 @@ apps:
       - cmd:
         - 'sudo dnf copr enable avengemedia/dms'
       - dnf: niri dms
-      - cmd:
-        - 'systemctl --user add-wants niri.service dms'
       arch:
       - pacman: niri xwayland-satellite xdg-desktop-portal-gnome xdg-desktop-portal-gtk alacritty dms-shell-niri matugen cava qt6-multimedia-ffmpeg
-      - cmd:
-        - 'systemctl --user add-wants niri.service dms'
       ubuntu: # Requires 25.10 or above
         - cmd:
           - 'echo "Required Ubuntu 25.10 or above"'
           - 'sudo add-apt-repository ppa:avengemedia/danklinux'
           - 'sudo add-apt-repository ppa:avengemedia/dms'
         - apt: niri dms
+    post_install: # Runs after any installer
+      linux:
+      - cmd:
+        - 'systemctl --user add-wants niri.service dms'
   steam:
     candidate: steam
     category: [gaming, launchers]

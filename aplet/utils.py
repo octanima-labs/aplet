@@ -45,6 +45,15 @@ def get_logger(name: str):
     return tuning.getLogger(name)
 
 
+def error_text(exc: BaseException) -> str:
+    """Return the message of ``exc`` ready to log.
+
+    Aplet's errors start with ``[-] `` so they read well when raised; the
+    logger adds its own level marker, so log messages drop that prefix.
+    """
+    return str(exc).removeprefix('[-] ')
+
+
 class Display:
     ANSI_RESET = '\033[0m'
     ANSI_BOLD = '\033[1m'
@@ -612,7 +621,7 @@ class ConfigError(ValueError):
 
     def __init__(self, path: Path, reason: object):
         self.path = path
-        self.reason = str(reason).removeprefix('[-] ').strip()
+        self.reason = error_text(reason).strip()
         super().__init__(f"Invalid config file '{path}': {self.reason}")
 
 

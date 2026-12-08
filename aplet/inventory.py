@@ -149,6 +149,11 @@ class App:
             installable can be bootstrapped (see
             :meth:`AppInventory.manager_provider`).
 
+    Install hooks have distinct scopes: a custom installer is an install
+    method of its own, :attr:`manager_post_install` holds steps that run only
+    after a given manager installs the app, and :attr:`post_install` holds
+    configuration that runs after any successful install method.
+
     Attributes:
         source: Name of the inventory layer that defines this entry, set when
             the entry is loaded from an inventory file.
@@ -189,6 +194,7 @@ class App:
         self._installers: dict[str, Script] = dict()
         self._uninstallers: dict[str, Script] = dict()
         self._post_install: dict[str, Script] = dict()
+        self._manager_post_install: dict[str, dict[str, Script]] = dict()
         self._probes: dict[str, Probe | None] = dict()
 
     def __str__(self) -> str:
@@ -312,7 +318,11 @@ class App:
         provides = ', '.join(self.provides) if self.provides else 'None'
         installers = ', '.join(self.installers.keys()) if self.installers else 'None'
         uninstallers = ', '.join(self.uninstallers.keys()) if self.uninstallers else 'None'
-        post_install = ', '.join(self.post_install.keys()) if self.post_install else 'None'
+        post_install_names = [
+            *self.post_install.keys(),
+            *(f'{manager}/{key}' for manager, scripts in self.manager_post_install.items() for key in scripts),
+        ]
+        post_install = ', '.join(post_install_names) if post_install_names else 'None'
         probes = ', '.join(self.probes.keys()) if self.probes else 'None'
         dependencies = ', '.join(self.dependencies) if self.dependencies else 'None'
         preference = ', '.join(self.preference) if self.preference else 'auto'
@@ -328,7 +338,7 @@ class App:
             f"{self._inventory_detail_line('managers', managers, dim=not self.managers)}\n"
             f"{self._inventory_detail_line('installers', installers, dim=not self.installers)}\n"
             f"{self._inventory_detail_line('uninstallers', uninstallers, dim=not self.uninstallers)}\n"
-            f"{self._inventory_detail_line('post_install', post_install, dim=not self.post_install)}\n"
+            f"{self._inventory_detail_line('post_install', post_install, dim=not post_install_names)}\n"
             f"{self._inventory_detail_line('probes', probes, dim=not self.probes)}\n"
             f"{self._inventory_detail_line('dependencies', dependencies, dim=not self.dependencies)}\n"
             f"{self._inventory_detail_line('provides', provides, dim=not self.provides)}\n"
@@ -384,7 +394,17 @@ class App:
 
     @property
     def post_install(self) -> dict[str, Script]:
+        """App-level post-install scripts by platform key; they run after any install method."""
         return self._post_install
+
+    @property
+    def manager_post_install(self) -> dict[str, dict[str, Script]]:
+        """Manager post-install scripts: manager name to platform key to script.
+
+        They run only after that manager installs the app, before the
+        app-level :attr:`post_install`.
+        """
+        return self._manager_post_install
 
     @property
     def probes(self) -> dict[str, Probe | None]:
@@ -442,6 +462,29 @@ class App:
             del self._post_install[name]
         except KeyError:
             pass
+
+    def add_manager_post_install(self, manager: str, script: Script, force: bool = False) -> None:
+        """Store ``script`` as the post-install that runs after ``manager`` installs the app.
+
+        Args:
+            manager: Manager the script belongs to.
+            script: Post-install script; its name is the platform key.
+            force: Replace an existing script with the same manager and name.
+        """
+        scripts = self._manager_post_install.setdefault(manager, {})
+        if script.name in scripts and not force:
+            logger.error(f"Post-install '{manager}/{script.name}' already defined")
+            return
+        scripts[script.name] = script
+
+    def remove_manager_post_install(self, manager: str, name: str) -> None:
+        """Remove the ``name`` post-install of ``manager``, if defined."""
+        scripts = self._manager_post_install.get(manager)
+        if scripts is None:
+            return
+        scripts.pop(name, None)
+        if not scripts:
+            del self._manager_post_install[manager]
 
     def add_probe(self, name: str, probe: Probe | None = None, force: bool = False) -> None:
         if name in self.probes and not force:
@@ -637,7 +680,7 @@ class AppInventory:
             except (TypeError, ValueError) as exc:
                 if strict:
                     raise
-                detail = str(exc).removeprefix('[-] ')
+                detail = ut.error_text(exc)
                 warn(f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}")
                 continue
             app.source = layer.name
@@ -800,6 +843,17 @@ class AppInventory:
             manager_data = manager_data or {}
             if not isinstance(manager_data, dict):
                 raise TypeError(f"[-] Inventory entry '{name}' manager '{manager_name}' must be a mapping")
+            manager_data = dict(manager_data)
+            manager_hooks = manager_data.pop('post_install', None) or {}
+            if not isinstance(manager_hooks, dict):
+                raise TypeError(
+                    f"[-] Inventory entry '{name}' manager '{manager_name}' field 'post_install' must be a mapping"
+                )
+            for hook_name, hook_data in manager_hooks.items():
+                app.add_manager_post_install(
+                    manager_name,
+                    self._parse_post_install(name, f'{manager_name}/{hook_name}', hook_name, hook_data, implemented),
+                )
             validator = getattr(_get_managers().get(manager_name), 'validate_entry', None)
             if validator is not None:
                 self._with_entry_context(name, 'manager', manager_name, lambda: validator(manager_data))
@@ -827,16 +881,14 @@ class AppInventory:
                 ))
             )
         for post_install_name, installer_data in post_install_data.items():
-            if installer_data is None or not isinstance(installer_data, list):
-                raise TypeError(f"[-] Inventory entry '{name}' post-install '{post_install_name}' expects a list of actions")
-            ut.Platform.installer_tokens(post_install_name)
-            app.add_post_install(
-                self._with_entry_context(name, 'post-install', post_install_name, lambda: Script.from_data(
-                    post_install_name,
-                    installer_data,
-                    allowed_manager_actions=implemented,
-                ))
-            )
+            script = self._parse_post_install(name, post_install_name, post_install_name, installer_data, implemented)
+            if script.has_install_placeholder():
+                raise ValueError(
+                    f"[-] Inventory entry '{name}' post-install '{post_install_name}': "
+                    "'{{install:destination}}' is available only in manager post-install scripts; "
+                    "move this step to 'managers.<manager>.post_install'"
+                )
+            app.add_post_install(script)
         for probe_name, probe_data in probes_data.items():
             if probe_name in implemented:
                 if probe_name not in managers_data:
@@ -858,13 +910,35 @@ class AppInventory:
             )
         return app
 
+    def _parse_post_install(
+        self,
+        app_name: str,
+        label: str,
+        platform_key: str,
+        data,
+        implemented: set[str],
+    ) -> Script:
+        """Build one post-install script keyed by ``platform_key``.
+
+        ``label`` names the script in errors: the platform key for app-level
+        scripts, ``MANAGER/KEY`` for manager post-install scripts.
+        """
+        if data is None or not isinstance(data, list):
+            raise TypeError(f"[-] Inventory entry '{app_name}' post-install '{label}' expects a list of actions")
+        self._with_entry_context(app_name, 'post-install', label, lambda: ut.Platform.installer_tokens(platform_key))
+        return self._with_entry_context(app_name, 'post-install', label, lambda: Script.from_data(
+            platform_key,
+            data,
+            allowed_manager_actions=implemented,
+        ))
+
     @staticmethod
     def _with_entry_context(app_name: str, kind: str, script_name: str, build):
         """Run ``build`` and prefix action errors with the inventory entry and script name."""
         try:
             return build()
         except (TypeError, ValueError) as exc:
-            detail = str(exc).removeprefix('[-] ')
+            detail = ut.error_text(exc)
             raise type(exc)(f"[-] Inventory entry '{app_name}' {kind} '{script_name}': {detail}") from exc
 
     def list_apps(self, detailed: bool = False) -> list[str]:
@@ -1348,8 +1422,9 @@ class AppInventory:
         ]
         return {'managers': available_managers, 'uninstallers': available_uninstallers}
 
-    def _select_post_install(self, app: App) -> str | None:
-        for post_install_name in app.post_install:
+    def _select_post_install(self, scripts: dict[str, Script]) -> str | None:
+        """Return the first declared platform key in ``scripts`` that matches this host."""
+        for post_install_name in scripts:
             if self._installer_available(post_install_name):
                 return post_install_name
         return None
@@ -1729,14 +1804,19 @@ class AppInventory:
             raise ValueError(f"[-] Uninstaller '{uninstaller_name}' not available for '{app.name}'") from exc
         return uninstaller.run(app_name=app.name, manager_map=_get_managers(), operation='uninstall')
 
-    def _run_post_install(self, app: App, post_install_name: str, context: InstallContext | None = None) -> int:
-        try:
-            installer = app.post_install[post_install_name]
-        except KeyError as exc:
-            raise ValueError(f"[-] Post-install '{post_install_name}' not available for '{app.name}'") from exc
+    def _run_post_install(
+        self,
+        app: App,
+        post_install_name: str,
+        script: Script,
+        context: InstallContext | None = None,
+    ) -> int:
+        """Run one post-install ``script``; ``post_install_name`` is ``KEY`` or ``MANAGER/KEY``."""
         if context is None:
             context = InstallContext(method='unknown')
-        return installer.run(app_name=app.name, manager_map=_get_managers(), label='post-install', context=context)
+        manager_name, _, _ = post_install_name.rpartition('/')
+        label = f'{manager_name} post-install' if manager_name else 'post-install'
+        return script.run(app_name=app.name, manager_map=_get_managers(), label=label, context=context)
 
     def _warn_ignored_post_install_venv(self, post_install_name: str, warned_methods: set[str]) -> None:
         warning_key = f'post_install:{post_install_name}'
@@ -1745,26 +1825,80 @@ class AppInventory:
         logger.error(f"Ignoring '--venv' for post-install '{post_install_name}'")
         warned_methods.add(warning_key)
 
-    def _run_post_install_if_available(
+    def _run_post_install_hook(
+        self,
+        app: App,
+        scripts: dict[str, Script],
+        *,
+        prefix: str = '',
+        venv: str | None = None,
+        warned_methods: set[str],
+        context: InstallContext | None = None,
+    ) -> int:
+        """Run the first script in ``scripts`` that matches this host, if any.
+
+        Args:
+            app: App that was just installed.
+            scripts: One hook level, platform key to script.
+            prefix: ``MANAGER/`` for a manager post-install, empty for the app one.
+            venv: ``--venv`` value, which post-install scripts ignore with a warning.
+            warned_methods: Warnings already shown in this run.
+            context: What the install reported, for ``{{install:...}}``.
+
+        Returns:
+            ``SCRIPT_OK`` when no script matches or it succeeds, otherwise the
+            script status; a failure is logged with the post-install name.
+        """
+        platform_key = self._select_post_install(scripts)
+        if platform_key is None:
+            return SCRIPT_OK
+        post_install_name = f'{prefix}{platform_key}'
+        if venv is not None:
+            self._warn_ignored_post_install_venv(post_install_name, warned_methods)
+        try:
+            status = self._normalize_script_status(
+                self._run_post_install(app, post_install_name, scripts[platform_key], context)
+            )
+        except Exception as exc:
+            logger.error(f"Post-install '{post_install_name}' failed for '{app.name}': {ut.error_text(exc)}")
+            logger.debug('Traceback of the failed post-install', exc_info=True)
+            return SCRIPT_ERROR
+        if status == SCRIPT_ERROR:
+            logger.error(f"Post-install '{post_install_name}' failed for '{app.name}'")
+        return status
+
+    def _run_post_install_hooks(
         self,
         app: App,
         *,
+        manager: str | None = None,
         venv: str | None = None,
         warned_methods: set[str] | None = None,
         context: InstallContext | None = None,
     ) -> int:
-        post_install_name = self._select_post_install(app)
-        if post_install_name is None:
-            return SCRIPT_OK
+        """Run the post-install hooks after a successful install.
+
+        After a manager install (``manager`` given), that manager's
+        post-install runs first and the app post-install second; the app one
+        is skipped when the manager one fails. After a custom installer only
+        the app post-install runs.
+        """
         if warned_methods is None:
             warned_methods = set()
-        if venv is not None:
-            self._warn_ignored_post_install_venv(post_install_name, warned_methods)
-        try:
-            return self._normalize_script_status(self._run_post_install(app, post_install_name, context))
-        except Exception as exc:
-            logger.exception(f"Post-install '{post_install_name}' failed for '{app.name}': {exc}")
-            return SCRIPT_ERROR
+        if manager is not None:
+            status = self._run_post_install_hook(
+                app,
+                app.manager_post_install.get(manager, {}),
+                prefix=f'{manager}/',
+                venv=venv,
+                warned_methods=warned_methods,
+                context=context,
+            )
+            if status != SCRIPT_OK:
+                return status
+        return self._run_post_install_hook(
+            app, app.post_install, venv=venv, warned_methods=warned_methods, context=context
+        )
 
     def _unavailable_manager_notes(self, app: App) -> list[str]:
         """Explain why each manager the app declares is unavailable and cannot be bootstrapped.
@@ -1962,7 +2096,9 @@ class AppInventory:
                 self._record_install(app, selected_method, venv=venv)
                 logger.success(f"Installed '{app.name}'")
                 context = InstallContext(method=selected_method, destination=getattr(result, 'destination', None))
-                return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods, context=context)
+                return self._run_post_install_hooks(
+                    app, manager=selected_method, venv=venv, warned_methods=warned_methods, context=context
+                )
 
             if venv is not None:
                 self._warn_ignored_venv(selected_method, warned_methods)
@@ -1974,7 +2110,7 @@ class AppInventory:
             self._record_install(app, selected_method)
             logger.success(f"Installed '{app.name}'")
             context = InstallContext(method=selected_method)
-            return self._run_post_install_if_available(app, venv=venv, warned_methods=warned_methods, context=context)
+            return self._run_post_install_hooks(app, venv=venv, warned_methods=warned_methods, context=context)
         finally:
             installing.remove(app.name)
 
@@ -2278,5 +2414,5 @@ def check_inventory_text(text: str) -> str | None:
         try:
             checker.parse_app_item(name, entry)
         except (TypeError, ValueError) as exc:
-            return str(exc).removeprefix('[-] ')
+            return ut.error_text(exc)
     return None

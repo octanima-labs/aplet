@@ -108,6 +108,22 @@ class TestRunners:
         assert status == modules.runners.SCRIPT_ERROR
         assert 'RuntimeError: boom' in caplog.text
 
+    def test_failing_step_is_reported_in_one_line_with_traceback_only_at_debug(self, modules, caplog):
+        caplog.set_level('DEBUG')
+        installer = modules.runners.Script.from_data('linux', [{'cmd': ['true']}, {'cmd': ['false']}])
+
+        status = installer.run(app_name='demo', manager_map={})
+
+        assert status == modules.runners.SCRIPT_ERROR
+        errors = [record for record in caplog.records if record.levelname == 'ERROR']
+        assert [record.getMessage() for record in errors] == [
+            "Installer 'linux' for 'demo' failed at step 2/2 (cmd): "
+            "Command 'false' returned non-zero exit status 1."
+        ]
+        assert all(record.exc_info is None for record in errors)
+        tracebacks = [record for record in caplog.records if record.exc_info]
+        assert [record.levelname for record in tracebacks] == ['DEBUG']
+
     def test_custom_probe_check_runs_all_cmd_actions(self, modules, monkeypatch):
         calls = []
         monkeypatch.setattr(
@@ -213,7 +229,16 @@ class TestInstallPlaceholder:
         assert script.run(app_name='tool', manager_map={}) == modules.runners.SCRIPT_ERROR
 
         assert calls == []
-        assert 'available only in post-install scripts' in caplog.text
+        assert 'available only in manager post-install scripts' in caplog.text
+
+    def test_uninstallers_reject_the_placeholder(self, modules, monkeypatch, caplog):
+        calls = self.capture(modules, monkeypatch)
+        script = self.script(modules, [{'cmd': ['rm -rf {{install:destination}}']}])
+
+        assert script.run(app_name='tool', manager_map={}, operation='uninstall') == modules.runners.SCRIPT_ERROR
+
+        assert calls == []
+        assert 'available only in manager post-install scripts' in caplog.text
 
     def test_unknown_key_is_an_error(self, modules, monkeypatch, caplog):
         self.capture(modules, monkeypatch)
@@ -231,7 +256,7 @@ class TestInstallPlaceholder:
         assert probe.check() is False
 
         assert calls == []
-        assert 'available only in post-install scripts' in caplog.text
+        assert 'available only in manager post-install scripts' in caplog.text
 
     def test_actions_without_placeholders_are_untouched(self, modules):
         action = modules.runners.Action('cmd', ['echo {{cmd:date}}'])

@@ -1302,7 +1302,7 @@ class TestAppInventory:
 
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name, manager_name)))
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: calls.append(('post_install', app.name, post_install_name)))
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: calls.append(('post_install', app.name, post_install_name)))
 
         api.install('demo')
 
@@ -1327,7 +1327,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: (_ for _ in ()).throw(RuntimeError('boom')))
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
@@ -1498,7 +1498,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: modules.runners.SCRIPT_ERROR)
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: modules.runners.SCRIPT_ERROR)
 
         status = api.install('demo')
 
@@ -1521,7 +1521,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: True))
 
         calls = []
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: calls.append((app.name, post_install_name)))
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: calls.append((app.name, post_install_name)))
 
         api.install('demo')
 
@@ -1555,7 +1555,7 @@ class TestAppInventory:
 
         calls = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name)))
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: calls.append(('post_install', app.name, post_install_name)))
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: calls.append(('post_install', app.name, post_install_name)))
 
         api.install('demo', needed=True)
 
@@ -1582,7 +1582,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Pip, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
-        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, context=None: None)
+        monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: None)
 
         api.install('demo', venv='.venv')
 

@@ -8,6 +8,15 @@ Custom installer names should follow platform-token conventions such as `linux`,
 
 On Linux, distro-specific installer matching is based primarily on distribution family compatibility from `ID_LIKE`, and only secondarily on exact distro `ID`. Downstream distros like EndeavourOS can therefore match `arch` installers.
 
+## Choosing a Hook
+
+- Use a **custom installer** when no declared manager can install the app alone: external repositories, keys, builds, bootstrap scripts. Steps that only make sense after this installer go at the end of it.
+- Use a **manager entry** when a manager installs the app by itself, even if some configuration follows. Aplet records the manager, so uninstall works without a custom uninstaller.
+- Use **`managers.<manager>.post_install`** for steps tied to that manager, such as building from `{{install:destination}}` after gitnest.
+- Use the app-level **`post_install`** for configuration that applies however the app was installed: services, groups, shell setup. It runs after managers and custom installers alike.
+
+See [Install Hooks](inventory.md#install-hooks) for the run order and failure handling.
+
 ## Actions
 
 Custom installer actions currently support:
@@ -27,7 +36,7 @@ Package-manager actions accept either a space-separated string or a list of pack
 
 Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, and `zypper` are automatically executed with `sudo`. `brew`, `scoop`, and `choco` are not auto-elevated.
 
-Actions run in order, and an installer stops at the first action that fails.
+Actions run in order, and an installer stops at the first action that fails. The failure is reported in one line naming the script, the app, and the step, for example `Installer 'ubuntu' for 'docker' failed at step 6/7 (apt): ...`. Run with `-v` to also log the traceback.
 
 ## Example
 
@@ -135,7 +144,7 @@ On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet r
 
 ## Install Destination
 
-Post-install scripts run after a successful install and can use `{{install:destination}}`: the directory the installing method put the app in. Today only the [`gitnest` manager](package-managers.md#gitnest) reports one (the release directory gitnest installed or extracted into); `.deb`/`.rpm` packages installed through gitnest have none.
+Manager post-install scripts (`managers.<manager>.post_install`) run after that manager installs the app, and can use `{{install:destination}}`: the directory the manager put the app in. Today only the [`gitnest` manager](package-managers.md#gitnest) reports one (the release directory gitnest installed or extracted into); `.deb`/`.rpm` packages installed through gitnest have none.
 
 In `cmd` steps the path is quoted as one shell argument (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
 
@@ -146,11 +155,13 @@ apps:
       gitnest:
         candidate: github/OWNER/tool
         asset: .tar.gz          # the source archive when the release has no matching asset
-    post_install:
-      linux:
-        - cmd: |
-            cd {{install:destination}}/*/
-            make && make PREFIX="$HOME/.local" install
+        post_install:
+          linux:
+            - cmd: |
+                cd {{install:destination}}/*/
+                make && make PREFIX="$HOME/.local" install
 ```
 
-Placeholders are checked before any step runs. The script fails without running anything when the installing method reports no destination (the error names the placeholder, the app, and the method), when the key is unknown, or when the placeholder appears in an installer, an uninstaller, or a probe.
+Placeholders are checked before any step runs. The script fails without running anything when the manager reports no destination (the error names the placeholder, the app, and the manager), when the key is unknown, or when the placeholder appears in an installer, an uninstaller, or a probe.
+
+The placeholder is accepted only in manager post-install scripts. An app-level `post_install` that uses it makes the app invalid: Aplet skips that app with a warning when loading the inventory, and `aplet inv add` rejects the source.

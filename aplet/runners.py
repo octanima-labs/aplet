@@ -53,9 +53,10 @@ class Action:
     - Package-manager actions as a space-separated string or a list of package
       names; both are normalized to a list.
 
-    In post-install scripts, ``{{install:destination}}`` in ``cmd`` steps and
-    ``patch_file`` content expands to the directory the installing method
-    reported (shell-quoted in ``cmd``, verbatim in ``patch_file``). See
+    In manager post-install scripts, ``{{install:destination}}`` in ``cmd``
+    steps and ``patch_file`` content expands to the directory the installing
+    manager reported (shell-quoted in ``cmd``, verbatim in ``patch_file``).
+    App-level post-install scripts reject it at inventory load time. See
     :meth:`with_install_context`.
 
     Args:
@@ -140,7 +141,7 @@ class Action:
             return self
         if context is None:
             raise PlaceholderError(
-                "[-] '{{install:destination}}' is available only in post-install scripts"
+                "[-] '{{install:destination}}' is available only in manager post-install scripts"
             )
 
         def value_for(match: re.Match, quote: bool) -> str:
@@ -260,6 +261,10 @@ class Script:
     def add_action(self, action: Action) -> None:
         self._actions.append(action)
 
+    def has_install_placeholder(self) -> bool:
+        """Return whether any action uses an ``{{install:...}}`` placeholder."""
+        return any(action.has_install_placeholder() for action in self.actions)
+
     def to_data(self) -> list[dict[str, ActionPayload]]:
         return [action.to_dict() for action in self.actions]
 
@@ -274,6 +279,9 @@ class Script:
     ) -> int:
         """Run the actions in order and return a ``SCRIPT_*`` status.
 
+        A failing action is reported in one line naming the script, the app,
+        and the step; the traceback is logged only at debug level (``-v``).
+
         ``context`` is given only for post-install scripts; it expands
         ``{{install:...}}`` placeholders before any step runs, so a
         placeholder that cannot be expanded fails the script without side
@@ -284,11 +292,12 @@ class Script:
         try:
             actions = [action.with_install_context(context, app_name=app_name) for action in self.actions]
         except PlaceholderError as exc:
-            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {str(exc).removeprefix('[-] ')}")
+            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}")
             return SCRIPT_ERROR
+        total = len(actions)
+        index, action = 0, None
         try:
             logger.info(f"Running {label} '{self.name}' for '{app_name}'")
-            total = len(actions)
             for index, action in enumerate(actions, 1):
                 logger.debug(f"({index}/{total}) {action.type}")
                 action.execute(app_name=app_name, manager_map=manager_map, operation=operation)
@@ -298,7 +307,9 @@ class Script:
             logger.warning(f"{label.capitalize()} '{self.name}' interrupted by user")
             return SCRIPT_INTERRUPTED
         except Exception as exc:
-            logger.exception(exc)
+            step = f" at step {index}/{total} ({action.type})" if action is not None else ''
+            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}")
+            logger.debug('Traceback of the failed step', exc_info=True)
             return SCRIPT_ERROR
 
     @classmethod
@@ -344,7 +355,7 @@ class Probe:
 
     def check(self) -> bool:
         if any(action.has_install_placeholder() for action in self.actions):
-            logger.error(f"Probe '{self.name}': '{{{{install:destination}}}}' is available only in post-install scripts")
+            logger.error(f"Probe '{self.name}': '{{{{install:destination}}}}' is available only in manager post-install scripts")
             return False
         try:
             for action in self.actions:

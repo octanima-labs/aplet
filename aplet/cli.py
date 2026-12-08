@@ -758,14 +758,14 @@ def _handle_edit(args) -> int:
     try:
         result = edital.edit_text(initial, title=str(target), validator=check_inventory_text)
     except ValueError as exc:  # mixed or bare-CR line endings in the file
-        logger.error(f"Cannot edit '{target}': {exc}")
+        logger.error(f"Cannot edit '{target}': {ut.error_text(exc)}")
         return 1
     if result.outcome != 'accepted' or result.text is None:
         return _report_not_saved()
     try:
         InventoryFile.install_text(target, result.text, create_only=missing)
     except FileExistsError as exc:
-        logger.error(f"{exc}; your edit was not saved")
+        logger.error(f"{ut.error_text(exc)}; your edit was not saved")
         return 1
     logger.success(f"Saved {_target_label(target)}")
     _warn_undefined_dependencies(result.text)
@@ -848,7 +848,7 @@ def _handle_add(args) -> None:
     try:
         INVENTORY.parse_app_item(app_name, app_data)
     except (TypeError, ValueError) as exc:
-        logger.warning(str(exc))
+        logger.warning(ut.error_text(exc))
         return
     target = _edit_target(args, create=True)
     if target is None:
@@ -894,7 +894,7 @@ def _handle_source(args) -> None:
     try:
         added = ut.Config.add_source(name, path)
     except ValueError as exc:
-        logger.warning(str(exc).removeprefix('[-] '))
+        logger.warning(ut.error_text(exc))
         return
     logger.success(f"Registered inventory source '{added.name}' at '{added.path}'")
 
@@ -976,7 +976,7 @@ def _main(argv: list[str] | None = None) -> int:
                     exclusive=ARGS.exclusive,
                 )
             except (TypeError, ValueError) as exc:
-                logger.warning(str(exc))
+                logger.warning(ut.error_text(exc))
                 return 0
             _print_inventory_apps(matches, detailed=ARGS.details)
             return 0

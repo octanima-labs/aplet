@@ -93,7 +93,7 @@ gitnest is published on PyPI. The bundled inventory defines a `gitnest` app that
 - `.deb`/`.rpm` assets: gitnest only downloads them. Aplet installs the package with its own `apt`, `dnf`, or `zypper` manager (with `sudo`), then records it with `gitnest install --confirm`. Uninstalling removes the package the same way and confirms with `gitnest uninstall --confirm`.
 - Uninstalling removes every installed version of the repository in one step (`gitnest uninstall REPO -y`), including versions installed with gitnest directly, so no version is made active along the way.
 - Windows installers (`.exe`/`.msi` that gitnest runs): uninstalling removes gitnest's launchers and record and marks the app uninstalled, but the program stays on the system; Aplet warns to remove it from Windows Settings.
-- Post-install scripts can use `{{install:destination}}`, the directory gitnest installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
+- The entry's own post-install scripts (`managers.gitnest.post_install`) can use `{{install:destination}}`, the directory gitnest installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
 - Python apps published on PyPI belong to the `pipx` manager; use `gitnest` for apps whose installable files exist only as release assets.
 
 ### Migrating from `git`
@@ -118,7 +118,7 @@ neovim-nightly:
       asset: .AppImage
 ```
 
-To build from source, install the release source archive with `asset: .tar.gz` and run the build in a post-install script with `{{install:destination}}`.
+To build from source, install the release source archive with `asset: .tar.gz` and run the build in the entry's own `post_install` with `{{install:destination}}`. See [Install Destination](custom-installers.md#install-destination).
 
 ## npm
 

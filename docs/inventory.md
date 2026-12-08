@@ -45,13 +45,55 @@ Supported top-level app fields include:
 - `tags`: Flat labels for search and grouping.
 - `dependencies`: Other inventory app names to install first when using `aplet install --needed`.
 - `provides`: Package managers this app installs, besides the one named like the app. See [Provided Managers](#provided-managers).
-- `managers`: Package-manager target definitions.
+- `managers`: Package-manager target definitions. Each entry may carry its own `post_install`. See [Install Hooks](#install-hooks).
 - `installers`: Custom installer scripts.
 - `uninstallers`: Custom uninstaller scripts.
-- `post_install`: Custom scripts to run after installation.
+- `post_install`: Scripts that run after any successful install method. See [Install Hooks](#install-hooks).
 - `probes`: Read-only checks used to detect whether an app is already installed.
 
 Install state is not an inventory field. See [Install State](#install-state).
+
+## Install Hooks
+
+An app can define three kinds of install scripts, each with its own scope:
+
+| Hook | Where | Runs | Use it for |
+|---|---|---|---|
+| Custom installer | `installers.<platform>` | As the install method itself | Software that no declared manager installs alone: external repositories, keys, builds, bootstrap scripts |
+| Manager post-install | `managers.<manager>.post_install.<platform>` | Only after that manager installs the app | Steps tied to one method, such as building a gitnest source archive from `{{install:destination}}` |
+| App post-install | `post_install.<platform>` | After any manager or custom installer | Configuration that applies however the app was installed: services, groups, shell setup |
+
+After a manager install, Aplet runs that manager's post-install and then the app post-install. After a custom installer, only the app post-install runs. Steps that belong to one custom installer go at the end of that installer. Within each hook, Aplet runs the first declared platform key that matches the host, and skips the hook when no key matches. Hooks run only when Aplet actually installs the app, not when it is already installed.
+
+If a post-install fails, the remaining post-install is skipped, the app stays recorded as installed, and the command reports an error that names the failed post-install, for example `gitnest/linux`.
+
+```yaml
+apps:
+  docker:
+    managers:
+      pacman:
+        candidate: docker docker-compose
+    installers:
+      ubuntu:
+        - ...             # repository setup and apt packages
+    post_install:         # after pacman on Arch and after the ubuntu installer
+      linux:
+        - cmd:
+          - sudo systemctl enable --now docker.socket
+          - sudo usermod -aG docker $(whoami)
+  tool:
+    managers:
+      gitnest:
+        candidate: github/OWNER/tool
+        asset: .tar.gz
+        post_install:     # only after gitnest installs the app
+          linux:
+            - cmd: make -C {{install:destination}}
+```
+
+Prefer a manager entry plus an app post-install over a custom installer that only wraps a manager action and some commands: Aplet then records the manager, so `aplet uninstall` works without a custom uninstaller.
+
+`aplet inv search -d` lists both levels on the `post_install` line, with manager hooks shown as `MANAGER/PLATFORM`.
 
 ## Install State
 

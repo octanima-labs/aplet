@@ -358,8 +358,11 @@ class TestInstall:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         api = load_inventory(modules, {
             'tool': {
-                'managers': {'gitnest': {'candidate': 'github/o/tool', 'asset': '.tar.gz'}},
-                'post_install': {'linux': [{'cmd': ['make -C {{install:destination}}']}]},
+                'managers': {'gitnest': {
+                    'candidate': 'github/o/tool',
+                    'asset': '.tar.gz',
+                    'post_install': {'linux': [{'cmd': ['make -C {{install:destination}}']}]},
+                }},
             },
         })
 
