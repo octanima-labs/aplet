@@ -41,7 +41,6 @@ class TestScoop:
         assert commands == [
             'scoop bucket list',
             'scoop bucket add "extras"',
-            'scoop update',
             'scoop bucket list',
             'scoop bucket rm "extras"',
         ]

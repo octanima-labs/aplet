@@ -38,18 +38,21 @@ class TestApt:
         monkeypatch.setattr(modules.managers.logger, 'info', lambda message: infos.append(message))
 
         modules.managers.Apt.update()
+        modules.managers.Apt.upgrade()
         modules.managers.Apt.install('demo')
         modules.managers.Apt.uninstall('demo')
 
         assert commands == [
+            'sudo apt-get update',
             'sudo apt-get update',
             'sudo apt-get upgrade -y',
             'sudo apt-get install -y demo',
             'sudo apt-get remove -y demo',
         ]
         assert infos == [
-            'Updating apt database (sudo apt-get update)',
-            'Updating apt database (sudo apt-get upgrade -y)',
+            'Updating apt sources (sudo apt-get update)',
+            'Updating apt sources (sudo apt-get update)',
+            'Upgrading apt packages (sudo apt-get upgrade -y)',
             'Installing demo (sudo apt-get install -y demo)',
             'Removing demo (sudo apt-get remove -y demo)',
         ]

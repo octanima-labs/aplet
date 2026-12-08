@@ -2,6 +2,36 @@
 
 Package-manager entries define how an inventory app maps to one or more backend adapters. Backends are selected by availability and preference order.
 
+## Package sources and upgrades
+
+Installing an app never upgrades other installed software or the package manager itself. Before an install, Aplet adds the GPG key and repo the entry declares, then refreshes the manager's package sources only when the install needs them:
+
+- **apt** refreshes its sources (`apt-get update`) before every install.
+- **pacman** syncs its databases (`pacman -Sy`) only when the install has just added a repo or changed an existing one; otherwise it installs against the databases already on the host. Syncing without upgrading is a partial upgrade, which Arch does not support, so the sync is limited to the case where a repo has no usable local database yet; packages from that repo may still pull newer dependencies. When the local databases are stale and a mirror no longer serves a package, the install fails with pacman's error and the host is left as it was: run `pacman -Syu` yourself when you are ready to upgrade.
+- **Every other manager** runs no separate refresh: dnf, yum, and zypper refresh expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
+
+In the library API (`aplet.managers`), every adapter separates two operations:
+
+- `update()` refreshes the package sources (indexes, databases, metadata) and leaves installed software unchanged. Adapters without sources do nothing.
+- `upgrade()` installs newer versions of installed software: everything, or only the given targets where the manager supports them. brew, scoop, choco, and gitnest have no upgrade operation and raise `NotImplementedError`.
+
+| Manager | `update()` | `upgrade()` |
+|---|---|---|
+| apt | `apt-get update` | `apt-get update`, then `apt-get upgrade -y` |
+| pacman | `pacman -Sy` | `pacman -Syu` |
+| yay | `yay -Sy` | `yay -Syu` |
+| yum | `yum makecache` | `yum update -y` |
+| dnf | `dnf makecache` | `dnf upgrade --refresh -y` |
+| zypper | `zypper refresh` | `zypper update` |
+| brew | `brew update` | not supported |
+| scoop | `scoop update` | not supported |
+| flatpak | `flatpak update --appstream` | `flatpak update [TARGETS]` |
+| npm | nothing | `npm update [TARGETS]` |
+| pip | nothing | `pip install --upgrade TARGETS`, or pip itself |
+| pipx | nothing | `pipx upgrade TARGETS`, or `pipx upgrade-all` |
+| snap | nothing | `snap refresh [TARGETS]` |
+| choco, gitnest | nothing | not supported |
+
 ## Manager bootstrap
 
 A package manager that is missing on the host can be installed first, when an inventory app provides it. The app named like the manager provides it (the bundled `gitnest` app provides the `gitnest` manager), and so does an app that lists it in [`provides`](inventory.md#provided-managers) (the bundled `nodejs` app provides `npm`). Such a manager is **bootstrappable** while its provider is not installed and can be installed on this host, directly or by bootstrapping another manager first.
@@ -135,8 +165,8 @@ npm notes:
 
 - npm does not use Aplet-managed repo or GPG configuration.
 - Inventory-driven npm installs always use global npm installs.
-- `Npm.prepare()` is intentionally a no-op, so npm installs do not trigger `npm update`.
-- Local npm install, uninstall, update, and list-installed behavior remain available only through the direct `Npm` wrapper API using `global_install=False`.
+- `Npm.prepare()` is intentionally a no-op, so npm installs never upgrade other packages.
+- Local npm install, uninstall, upgrade, and list-installed behavior remain available only through the direct `Npm` wrapper API using `global_install=False`.
 
 ## yay
 
@@ -152,7 +182,7 @@ apps:
 yay notes:
 
 - yay does not use Aplet-managed repo or GPG configuration.
-- Inventory-driven yay installs do not trigger `yay update`.
+- Inventory-driven yay installs neither sync the databases nor upgrade (`yay -Sy` / `yay -Syu`).
 - Direct `Yay.install()` uses `--noconfirm --needed`.
 - Direct `Yay.uninstall()` uses `--noconfirm`.
 - `Yay.list_installed()` is available as a wrapper-only feature.
@@ -173,7 +203,7 @@ apps:
 snap notes:
 
 - snap does not use Aplet-managed repo or GPG configuration.
-- Inventory-driven snap installs do not trigger `snap refresh`.
+- Inventory-driven snap installs do not trigger `snap refresh`; `Snap.upgrade()` runs it.
 - `channel` is optional and only affects install.
 - `classic` is optional, defaults to `false`, and only affects install.
 - `Snap.list_installed()` is available as a wrapper-only feature.
@@ -224,12 +254,12 @@ apps:
 pip notes:
 
 - pip does not use Aplet-managed repo or GPG configuration.
-- Inventory-driven pip installs do not trigger `pip update`.
+- Inventory-driven pip installs never upgrade other packages.
 - `version` and `venv` are both optional inventory fields.
-- When `venv` is set and missing, Aplet creates the parent directories and runs `python -m venv <path>` before installing or updating.
+- When `venv` is set and missing, Aplet creates the parent directories and runs `python -m venv <path>` before installing or upgrading.
 - If `venv` is omitted, Aplet runs plain system `pip`, which may fail on hosts that block system-level installs.
-- `version` is only applied automatically when exactly one target is being installed or updated; inline target specifiers like `pkg==1.2.3` are preserved as-is.
-- `Pip.update()` is implemented but inventory-managed installs intentionally do not call it.
-- `Pip.update()` with no targets runs `pip install --upgrade pip`.
+- `version` is only applied automatically when exactly one target is being installed or upgraded; inline target specifiers like `pkg==1.2.3` are preserved as-is.
+- `Pip.upgrade()` is implemented but inventory-managed installs intentionally do not call it.
+- `Pip.upgrade()` with no targets runs `pip install --upgrade pip`.
 - The CLI supports `--venv PATH` on `aplet install` and `aplet uninstall`; it is honored only for pip-managed targets and ignored with a warning for other methods.
 - The CLI also supports inline pip-style target specifiers such as `aplet install pyyaml==6.0.3` or `aplet install requests>=2.31`; those specifiers only affect pip-managed targets and are ignored by other managers.

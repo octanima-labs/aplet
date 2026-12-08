@@ -26,7 +26,7 @@ class TestPip:
 
         assert commands == []
 
-    def test_install_uninstall_and_update_support_versions(self, modules, monkeypatch):
+    def test_install_uninstall_and_upgrade_support_versions(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
 
@@ -35,9 +35,10 @@ class TestPip:
         modules.managers.Pip.install('mod-1', 'mod-2==1.1.1', 'mod-3>=1.5.1', 'mod-4', version='9.9.9')
         modules.managers.Pip.uninstall('PyYAML', version='1.1.1')
         modules.managers.Pip.update()
-        modules.managers.Pip.update('PyYAML')
-        modules.managers.Pip.update('PyYAML', version='1.1.1')
-        modules.managers.Pip.update('PyYAML>=1.0', version='2.0.0')
+        modules.managers.Pip.upgrade()
+        modules.managers.Pip.upgrade('PyYAML')
+        modules.managers.Pip.upgrade('PyYAML', version='1.1.1')
+        modules.managers.Pip.upgrade('PyYAML>=1.0', version='2.0.0')
 
         assert commands == [
             'pip install PyYAML',

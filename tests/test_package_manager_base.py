@@ -1,4 +1,7 @@
+import re
 import subprocess
+
+import pytest
 
 from tests.conftest import completed
 
@@ -25,10 +28,10 @@ class TestPackageManagerBase:
 
         assert selected == 'pacman'
 
-    def test_prepare_calls_gpg_repo_and_update_when_present(self, modules):
-        calls = []
-
+    def _dummy(self, modules, calls, policy, repo_changed=None):
         class Dummy(modules.managers._PackageManager):
+            UPDATE_BEFORE_INSTALL = policy
+
             @staticmethod
             def add_gpg(url):
                 calls.append(('gpg', url))
@@ -36,18 +39,73 @@ class TestPackageManagerBase:
             @staticmethod
             def add_repo(repo):
                 calls.append(('repo', repo))
+                return repo_changed
 
             @staticmethod
             def update():
                 calls.append(('update', None))
 
-        Dummy.prepare({'gpg': 'https://example.com/key', 'repo': 'demo-repo'})
+        return Dummy
 
-        assert calls == [
-            ('gpg', 'https://example.com/key'),
-            ('repo', 'demo-repo'),
-            ('update', None),
-        ]
+    def test_prepare_adds_gpg_and_repo_without_update_by_default(self, modules):
+        calls = []
+
+        self._dummy(modules, calls, 'never', repo_changed=True).prepare(
+            {'gpg': 'https://example.com/key', 'repo': 'demo-repo'}
+        )
+
+        assert calls == [('gpg', 'https://example.com/key'), ('repo', 'demo-repo')]
+
+    def test_prepare_always_updates_under_always_policy(self, modules):
+        calls = []
+
+        self._dummy(modules, calls, 'always').prepare({'candidate': 'demo'})
+
+        assert calls == [('update', None)]
+
+    def test_prepare_updates_only_for_changed_repo_under_repo_changed_policy(self, modules):
+        calls = []
+
+        self._dummy(modules, calls, 'repo_changed', repo_changed=False).prepare({'repo': 'same'})
+        self._dummy(modules, calls, 'repo_changed').prepare({'candidate': 'demo'})
+        self._dummy(modules, calls, 'repo_changed', repo_changed=True).prepare({'repo': 'new'})
+
+        assert calls == [('repo', 'same'), ('repo', 'new'), ('update', None)]
+
+    def test_install_preparation_never_upgrades(self, modules, monkeypatch):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
+        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000, raising=False)
+        updated = []
+
+        for name, manager in modules.managers.MANAGERS.items():
+            monkeypatch.setattr(manager, 'update', classmethod(lambda cls, *a, _name=name, **k: updated.append(_name)))
+            monkeypatch.setattr(
+                manager, 'upgrade', classmethod(lambda cls, *a, _name=name, **k: (_ for _ in ()).throw(AssertionError(f'{_name} upgraded')))
+            )
+            manager.prepare({'candidate': 'demo'})
+
+        assert updated == ['apt']
+        assert not [cmd for cmd in commands if re.search(r'upgrade|update|refresh|-Sy', cmd)]
+        assert {
+            name: manager.UPDATE_BEFORE_INSTALL
+            for name, manager in modules.managers.MANAGERS.items()
+            if manager.UPDATE_BEFORE_INSTALL != 'never'
+        } == {'apt': 'always', 'pacman': 'repo_changed'}
+
+    def test_upgrade_is_unsupported_without_an_upgrade_command(self, modules):
+        for name in ('brew', 'scoop', 'choco', 'gitnest'):
+            with pytest.raises(NotImplementedError, match=f'{name} does not support upgrade'):
+                modules.managers.MANAGERS[name].upgrade()
+
+    def test_update_is_a_noop_for_managers_without_sources(self, modules, monkeypatch):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
+
+        for name in ('choco', 'gitnest', 'npm', 'pip', 'pipx', 'snap'):
+            modules.managers.MANAGERS[name].update()
+
+        assert commands == []
 
     def test_cleanup_uses_derived_repo_target(self, modules):
         calls = []

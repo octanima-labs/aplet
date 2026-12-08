@@ -129,6 +129,55 @@ fpr:::::::::2222222222222222222222222222222222222222:
 
         assert commands == ['sudo pacman -S --noconfirm --needed demo']
 
+    def test_update_syncs_databases_and_upgrade_upgrades_system(self, modules, monkeypatch):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd))
+
+        modules.managers.Pacman.update()
+        modules.managers.Pacman.upgrade()
+
+        assert commands == ['sudo pacman -Sy --noconfirm', 'sudo pacman -Syu --noconfirm']
+
+    def _repo_files(self, modules, monkeypatch, tmp_path):
+        conf_file = tmp_path / 'pacman.conf'
+        include_file = tmp_path / 'pacman.d' / 'aplet.conf'
+        conf_file.write_text('[options]\nColor\n')
+        monkeypatch.setattr(modules.managers.Pacman, 'CONF_FILE', conf_file)
+        monkeypatch.setattr(modules.managers.Pacman, 'REPO_INCLUDE_FILE', include_file)
+        monkeypatch.setattr(modules.managers.Pacman, 'LEGACY_REPO_INCLUDE_FILE', tmp_path / 'pacman.d' / 'applet.conf')
+        monkeypatch.setattr(modules.managers.Pacman, 'REPO_INCLUDE_LINE', f'Include = {include_file}')
+        return include_file
+
+    def test_add_repo_reports_whether_it_changed_anything(self, modules, monkeypatch, tmp_path):
+        include_file = self._repo_files(modules, monkeypatch, tmp_path)
+        repo = '[demo]\nServer = https://example.com/$arch'
+
+        assert modules.managers.Pacman.add_repo(repo) is True
+        written = include_file.read_text()
+        assert modules.managers.Pacman.add_repo(repo) is False
+        assert include_file.read_text() == written
+        assert modules.managers.Pacman.add_repo('[demo]\nServer = https://mirror.example.com/$arch') is True
+        assert 'mirror.example.com' in include_file.read_text()
+
+    def test_prepare_syncs_only_for_new_or_changed_repo(self, modules, monkeypatch, tmp_path):
+        self._repo_files(modules, monkeypatch, tmp_path)
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
+        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+        repo = '[demo]\nServer = https://example.com/$arch'
+
+        modules.managers.Pacman.prepare({'candidate': 'demo'})
+        assert commands == []
+
+        modules.managers.Pacman.prepare({'candidate': 'demo', 'repo': repo})
+        assert commands == ['sudo pacman -Sy --noconfirm']
+
+        modules.managers.Pacman.prepare({'candidate': 'demo', 'repo': repo})
+        assert commands == ['sudo pacman -Sy --noconfirm']
+
+        modules.managers.Pacman.prepare({'candidate': 'demo', 'repo': '[demo]\nServer = https://mirror.example.com/$arch'})
+        assert commands == ['sudo pacman -Sy --noconfirm', 'sudo pacman -Sy --noconfirm']
+
     def test_parse_version_reads_pacman_banner_not_libalpm(self, modules):
         output = (
             '\n'

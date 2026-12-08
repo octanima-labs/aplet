@@ -39,14 +39,15 @@ class TestSnap:
             'sudo snap install --channel=stable --classic code',
         ]
 
-    def test_uninstall_and_update_commands(self, modules, monkeypatch):
+    def test_uninstall_and_upgrade_commands(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
         monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Snap.uninstall('vlc')
         modules.managers.Snap.update()
-        modules.managers.Snap.update('vlc')
+        modules.managers.Snap.upgrade()
+        modules.managers.Snap.upgrade('vlc')
 
         assert commands == [
             'sudo snap remove vlc',

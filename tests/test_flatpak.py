@@ -29,7 +29,7 @@ class TestFlatpak:
 
         assert apps == ['org.mozilla.firefox']
 
-    def test_prepare_adds_default_flathub_and_updates_system_scope(self, modules, monkeypatch):
+    def test_prepare_adds_default_flathub_without_updating(self, modules, monkeypatch):
         commands = []
 
         def fake_run(cmd):
@@ -46,7 +46,6 @@ class TestFlatpak:
         assert commands == [
             'flatpak remotes --system --columns=name,url,options',
             'sudo flatpak remote-add --if-not-exists --system flathub "https://flathub.org/repo/flathub.flatpakrepo"',
-            'sudo flatpak update --assumeyes --noninteractive --system',
         ]
 
     def test_prepare_uses_user_scope_and_custom_remote_without_sudo(self, modules, monkeypatch):
@@ -73,7 +72,23 @@ class TestFlatpak:
         assert commands == [
             'flatpak remotes --user --columns=name,url,options',
             'flatpak remote-add --if-not-exists --user --no-gpg-verify testing "https://example.com/testing.flatpakrepo"',
-            'flatpak update --assumeyes --noninteractive --user',
+        ]
+
+    def test_update_refreshes_appstream_and_upgrade_updates_apps(self, modules, monkeypatch):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd) or completed())
+        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+
+        modules.managers.Flatpak.update()
+        modules.managers.Flatpak.update(user=True)
+        modules.managers.Flatpak.upgrade()
+        modules.managers.Flatpak.upgrade('org.mozilla.firefox', user=True)
+
+        assert commands == [
+            'sudo flatpak update --appstream --assumeyes --noninteractive --system',
+            'flatpak update --appstream --assumeyes --noninteractive --user',
+            'sudo flatpak update --assumeyes --noninteractive --system',
+            'flatpak update --assumeyes --noninteractive --user org.mozilla.firefox',
         ]
 
     def test_prepare_rejects_custom_repo_without_remote_name(self, modules):

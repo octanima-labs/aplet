@@ -22,17 +22,19 @@ class TestYay:
 
         assert commands == []
 
-    def test_install_uninstall_and_update_commands(self, modules, monkeypatch):
+    def test_install_uninstall_update_and_upgrade_commands(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
 
         modules.managers.Yay.install('visual-studio-code-bin')
         modules.managers.Yay.uninstall('visual-studio-code-bin')
         modules.managers.Yay.update()
+        modules.managers.Yay.upgrade()
 
         assert commands == [
             'yay -S --noconfirm --needed visual-studio-code-bin',
             'yay -Rns --noconfirm visual-studio-code-bin',
+            'yay -Sy --noconfirm',
             'yay -Syu --noconfirm',
         ]
 

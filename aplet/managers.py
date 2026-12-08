@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from urllib.parse import quote, urlparse
 from pathlib import Path
-from typing import Never
+from typing import Literal, Never
 import json
 import shlex
 import shutil
@@ -80,6 +80,10 @@ class _PackageManager:
     VERSION_CMD: str | None = None
     VERSION_PATTERN: re.Pattern = re.compile(r'(?<![\w.])v?(?P<version>\d+(?:\.\d+)+[\w.+~-]*)')
     VERSION_TIMEOUT: int = 5
+    # When prepare() refreshes the package sources before an install:
+    # 'always', 'repo_changed' (only when add_repo() reports a new or changed
+    # repo), or 'never' (the manager fetches what the install needs itself).
+    UPDATE_BEFORE_INSTALL: Literal['always', 'repo_changed', 'never'] = 'never'
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
@@ -101,7 +105,11 @@ class _PackageManager:
 
     @classmethod
     def _update_trace(cls, cmd: str) -> str:
-        return f"Updating {cls.NAME} database ({cmd})"
+        return f"Updating {cls.NAME} sources ({cmd})"
+
+    @classmethod
+    def _upgrade_trace(cls, cmd: str) -> str:
+        return f"Upgrading {cls.NAME} packages ({cmd})"
 
     @classmethod
     def _install_trace(cls, targets):
@@ -213,11 +221,17 @@ class _PackageManager:
 
     @classmethod
     def prepare(cls, target_mgr: dict[str, str]) -> None:
+        """Get the manager ready to install the app described by ``target_mgr``.
+
+        Adds the declared GPG key and repo, then refreshes the package sources
+        with :meth:`update` as :attr:`UPDATE_BEFORE_INSTALL` dictates. Never
+        upgrades installed software.
+        """
         if target_mgr.get('gpg'):
             cls.add_gpg(target_mgr['gpg'])
-        if target_mgr.get('repo'):
-            cls.add_repo(target_mgr['repo'])
-        cls.update()
+        repo_changed = bool(cls.add_repo(target_mgr['repo'])) if target_mgr.get('repo') else False
+        if cls.UPDATE_BEFORE_INSTALL == 'always' or (cls.UPDATE_BEFORE_INSTALL == 'repo_changed' and repo_changed):
+            cls.update()
 
     @classmethod
     def cleanup(cls, target_mgr: dict[str, str], remove_repo: bool = False) -> None:
@@ -229,10 +243,23 @@ class _PackageManager:
             return
         cls.remove_repo(repo_target)
 
-    def update() -> Never:
-        """Runs the package manager update command"""
-        raise NotImplementedError
-    
+    @classmethod
+    def update(cls) -> None:
+        """Refresh the manager's package sources (indexes, databases, metadata).
+
+        Leaves installed software unchanged. Managers without sources to
+        refresh inherit this no-op.
+        """
+
+    @classmethod
+    def upgrade(cls, *targets) -> Never:
+        """Install newer versions of installed software.
+
+        Upgrades everything, or only ``targets`` where the manager supports
+        them. Managers without an upgrade operation raise ``NotImplementedError``.
+        """
+        raise NotImplementedError(f"{cls.NAME} does not support upgrade")
+
     def install(*targets) -> Never:
         """Runs the package manager command to install target app(s)"""
         raise NotImplementedError
@@ -259,6 +286,7 @@ class Apt(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Ubuntu', 'Debian']
     NAME: str = 'apt'
     REQUIRES_ELEVATION: bool = True
+    UPDATE_BEFORE_INSTALL = 'always'
     KEYRING_DIR: Path = Path('/etc/apt/keyrings')
     SOURCES_DIR: Path = Path('/etc/apt/sources.list.d')
 
@@ -342,11 +370,14 @@ class Apt(_PackageManager):
         return f'{name}.sources'
 
     def update():
-        """Runs the package manager update command"""
+        """Refresh apt's package sources (``apt-get update``); installed packages keep their versions."""
         Apt._run_cmd("apt-get update", trace=Apt._update_trace)
-        Apt._run_cmd("apt-get upgrade -y", trace=Apt._update_trace)
-    
-    
+
+    def upgrade():
+        """Refresh the sources, then upgrade every installed package (``apt-get upgrade -y``)."""
+        Apt.update()
+        Apt._run_cmd("apt-get upgrade -y", trace=Apt._upgrade_trace)
+
     def install(*targets):
         """Runs the package manager install command to install target app"""
         Apt._run_cmd(f"apt-get install -y {' '.join(targets)}", trace=Apt._install_trace(targets))
@@ -366,6 +397,9 @@ class Pacman(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Arch']
     NAME: str = 'pacman'
     REQUIRES_ELEVATION: bool = True
+    # Syncing without upgrading is a partial upgrade on Arch: only a new or
+    # changed repo, which has no usable local database yet, warrants it.
+    UPDATE_BEFORE_INSTALL = 'repo_changed'
     # The banner also prints the libalpm version; anchor on pacman's own.
     VERSION_PATTERN: re.Pattern = re.compile(r'Pacman v(?P<version>\S+)')
     CONF_FILE: Path = Path('/etc/pacman.conf')
@@ -418,17 +452,19 @@ class Pacman(_PackageManager):
         logger.warning(f"No GPG key match for '{target}'")
         return None
 
-    def _ensure_repo_include() -> None:
+    def _ensure_repo_include() -> bool:
+        """Make ``pacman.conf`` include Aplet's repo file; return whether the include line was added."""
         if not Pacman.REPO_INCLUDE_FILE.exists():
             ut.Files.write_text(Pacman.REPO_INCLUDE_FILE, '', create_parents=True)
         conf_text = Pacman.CONF_FILE.read_text() if Pacman.CONF_FILE.exists() else ''
         include_lines = {line.strip() for line in conf_text.splitlines()}
         if Pacman.REPO_INCLUDE_LINE in include_lines:
-            return
+            return False
         if conf_text and not conf_text.endswith('\n'):
             conf_text += '\n'
         conf_text += f"{Pacman.REPO_INCLUDE_LINE}\n"
         ut.Files.write_text(Pacman.CONF_FILE, conf_text)
+        return True
 
     def _list_repo_entries() -> list[dict[str, str]]:
         entries: list[dict[str, str]] = []
@@ -554,17 +590,24 @@ class Pacman(_PackageManager):
             ut.Display.print_list()
         return [entry['name'] for entry in repo_entries]
 
-    def add_repo(repo: str):
-        """Adds a new repo to the package manager configuartion"""
+    def add_repo(repo: str) -> bool:
+        """Add or replace a repo in Aplet's pacman include file.
+
+        Returns ``True`` when the repo is new or its configuration changed, and
+        ``False`` when an identical entry is already active (nothing is written).
+        """
         repo_match = re.search(r'^\s*\[([^\]]+)\]\s*$', repo, re.MULTILINE)
         if repo_match is None:
             raise ValueError('[!] Pacman repo config must include a [repo-name] header')
         repo_entry = {'name': repo_match.group(1), 'repo': repo.strip() + '\n', 'path': Pacman.REPO_INCLUDE_FILE}
-        Pacman._ensure_repo_include()
+        include_added = Pacman._ensure_repo_include()
         repo_entries = Pacman._list_repo_entries()
+        if not include_added and repo_entry in repo_entries:
+            return False
         repo_entries = [entry for entry in repo_entries if entry['name'] != repo_entry['name']]
         repo_entries.append(repo_entry)
         Pacman._write_repo_entries_by_path(repo_entries)
+        return True
 
 
     def remove_repo(target: str | int):
@@ -591,9 +634,13 @@ class Pacman(_PackageManager):
         return repo_match.group(1)
 
     def update():
-        """Runs the package manager update command"""
-        Pacman._run_cmd("pacman -Syu --noconfirm", trace=Pacman._update_trace)
-    
+        """Refresh pacman's package databases (``pacman -Sy``); installed packages keep their versions."""
+        Pacman._run_cmd("pacman -Sy --noconfirm", trace=Pacman._update_trace)
+
+    def upgrade():
+        """Refresh the databases and upgrade every installed package (``pacman -Syu``)."""
+        Pacman._run_cmd("pacman -Syu --noconfirm", trace=Pacman._upgrade_trace)
+
     def install(*targets):
         """Runs the package manager install command to install target app"""
         Pacman._run_cmd(f"pacman -S --noconfirm --needed {' '.join(targets)}", trace=Pacman._install_trace(targets))
@@ -650,7 +697,13 @@ class Yay(_PackageManager):
 
     @classmethod
     def update(cls):
-        cls._run_cmd('yay -Syu --noconfirm', trace=cls._update_trace)
+        """Refresh the repo and AUR databases (``yay -Sy``); installed packages keep their versions."""
+        cls._run_cmd('yay -Sy --noconfirm', trace=cls._update_trace)
+
+    @classmethod
+    def upgrade(cls):
+        """Refresh the databases and upgrade every installed package, AUR included (``yay -Syu``)."""
+        cls._run_cmd('yay -Syu --noconfirm', trace=cls._upgrade_trace)
 
     @classmethod
     def install(cls, *targets):
@@ -906,8 +959,12 @@ class Yum(_RpmRepoManager):
     NAME: str = 'yum'
 
     def update():
-        """Runs the package manager update command"""
-        Yum._run_cmd("yum update -y", trace=Yum._update_trace)
+        """Refresh yum's repository metadata (``yum makecache``); installed packages keep their versions."""
+        Yum._run_cmd("yum makecache", trace=Yum._update_trace)
+
+    def upgrade():
+        """Upgrade every installed package (``yum update -y``)."""
+        Yum._run_cmd("yum update -y", trace=Yum._upgrade_trace)
     
     def install(*targets):
         """Runs the package manager install command to install target app"""
@@ -924,8 +981,12 @@ class Dnf(_RpmRepoManager):
     NAME: str = 'dnf'
 
     def update():
-        """Runs the package manager update command"""
-        Dnf._run_cmd("dnf upgrade --refresh -y", trace=Dnf._update_trace)
+        """Refresh dnf's repository metadata (``dnf makecache``); installed packages keep their versions."""
+        Dnf._run_cmd("dnf makecache", trace=Dnf._update_trace)
+
+    def upgrade():
+        """Refresh the metadata and upgrade every installed package (``dnf upgrade --refresh -y``)."""
+        Dnf._run_cmd("dnf upgrade --refresh -y", trace=Dnf._upgrade_trace)
     
     def install(*targets):
         """Runs the package manager install command to install target app"""
@@ -943,8 +1004,12 @@ class Zypper(_RpmRepoManager):
     REPO_DIR: Path = Path('/etc/zypp/repos.d')
 
     def update():
-        """Runs the package manager update command"""
-        Zypper._run_cmd('zypper --non-interactive update', trace=Zypper._update_trace)
+        """Refresh zypper's repositories (``zypper refresh``); installed packages keep their versions."""
+        Zypper._run_cmd('zypper --non-interactive refresh', trace=Zypper._update_trace)
+
+    def upgrade():
+        """Upgrade every installed package (``zypper update``)."""
+        Zypper._run_cmd('zypper --non-interactive update', trace=Zypper._upgrade_trace)
     
     def install(*targets):
         """Runs the package manager install command to install target app"""
@@ -1018,7 +1083,7 @@ class Brew(_PackageManager):
         return target_mgr.get('repo')
 
     def update():
-        """Runs the package manager update command"""
+        """Fetch the newest Homebrew and its formula and cask lists (``brew update``); installed formulae and casks keep their versions."""
         Brew._run_cmd('brew update', trace=Brew._update_trace)
 
     def install(*targets):
@@ -1118,11 +1183,11 @@ class Choco(_WindowsPackageManager):
 
     @classmethod
     def prepare(cls, target_mgr: dict[str, str]) -> None:
+        """Add the declared Chocolatey source when missing; choco reads sources online, so nothing is refreshed."""
         source_name = target_mgr.get('source_name')
         source_url = target_mgr.get('source_url')
         if source_name and source_url and not any(entry['name'] == source_name for entry in cls._list_sources()):
             cls._run_cmd(f'choco source add -n="{source_name}" -s="{source_url}"')
-        cls.update()
 
     @classmethod
     def cleanup(cls, target_mgr: dict[str, str], remove_repo: bool = False) -> None:
@@ -1133,10 +1198,6 @@ class Choco(_WindowsPackageManager):
             logger.error("Unable to derive repo target")
             return
         cls.remove_repo(source_name)
-
-    def update():
-        """Runs the package manager update command"""
-        return
 
     def install(*targets):
         """Runs the package manager command to install target app(s)"""
@@ -1203,6 +1264,7 @@ class Scoop(_WindowsPackageManager):
 
     @classmethod
     def prepare(cls, target_mgr: dict[str, str]) -> None:
+        """Add the declared bucket when missing; ``scoop install`` refreshes scoop itself when it is stale."""
         bucket_name = target_mgr.get('bucket_name')
         bucket_url = target_mgr.get('bucket_url')
         if bucket_name and any(entry['name'] == bucket_name for entry in cls._list_buckets()):
@@ -1211,7 +1273,6 @@ class Scoop(_WindowsPackageManager):
             cls._run_cmd(f'scoop bucket add "{bucket_name}" "{bucket_url}"')
         elif bucket_name:
             cls._run_cmd(f'scoop bucket add "{bucket_name}"')
-        cls.update()
 
     @classmethod
     def cleanup(cls, target_mgr: dict[str, str], remove_repo: bool = False) -> None:
@@ -1224,7 +1285,7 @@ class Scoop(_WindowsPackageManager):
         cls.remove_repo(bucket_name)
 
     def update():
-        """Runs the package manager update command"""
+        """Fetch the newest scoop and its buckets (``scoop update``); installed apps keep their versions."""
         Scoop._run_cmd('scoop update', trace=Scoop._update_trace)
 
     def install(*targets):
@@ -1413,6 +1474,7 @@ class Flatpak(_PackageManager):
 
     @classmethod
     def prepare(cls, target_mgr: dict[str, str]) -> None:
+        """Add the declared remote when missing; ``flatpak install`` fetches the remote metadata it needs."""
         config = cls._normalize_target_mgr(target_mgr, require_candidate=False)
         cls.add_repo(
             str(config['repo']),
@@ -1420,7 +1482,6 @@ class Flatpak(_PackageManager):
             user=bool(config['user']),
             no_gpg_verify=bool(config['no_gpg_verify']),
         )
-        cls.update(user=bool(config['user']))
 
     @classmethod
     def cleanup(cls, target_mgr: dict[str, str], remove_repo: bool = False) -> None:
@@ -1432,11 +1493,18 @@ class Flatpak(_PackageManager):
         cls.remove_repo(str(config['remote_name']), user=bool(config['user']))
 
     @classmethod
-    def update(cls, *targets, user: bool = False):
+    def update(cls, user: bool = False):
+        """Refresh the remotes' appstream metadata (``flatpak update --appstream``); installed apps keep their versions."""
+        cmd = f"flatpak update --appstream --assumeyes --noninteractive {cls._scope_flag(user)}"
+        cls._run_flatpak_cmd(cmd, user=user, mutate=True, trace=cls._update_trace)
+
+    @classmethod
+    def upgrade(cls, *targets, user: bool = False):
+        """Upgrade every installed app and runtime in the scope, or only ``targets`` (``flatpak update``)."""
         cmd = f"flatpak update --assumeyes --noninteractive {cls._scope_flag(user)}"
         if targets:
             cmd = f"{cmd} {' '.join(targets)}"
-        cls._run_flatpak_cmd(cmd, user=user, mutate=True, trace=cls._update_trace)
+        cls._run_flatpak_cmd(cmd, user=user, mutate=True, trace=cls._upgrade_trace)
 
     @classmethod
     def install(cls, *targets, remote_name: str = DEFAULT_REMOTE_NAME, user: bool = False):
@@ -1526,11 +1594,12 @@ class Npm(_PackageManager):
         return
 
     @classmethod
-    def update(cls, *targets, global_install: bool = True):
+    def upgrade(cls, *targets, global_install: bool = True):
+        """Upgrade installed packages, or only ``targets`` (``npm update``); global by default."""
         cmd = f"npm update {cls._global_flag(global_install)}"
         if targets:
             cmd = f"{cmd}{' '.join(targets)}"
-        cls._run_cmd(cmd.rstrip(), trace=cls._update_trace)
+        cls._run_cmd(cmd.rstrip(), trace=cls._upgrade_trace)
 
     @classmethod
     def install(cls, *targets, global_install: bool = True):
@@ -1714,16 +1783,17 @@ class Pip(_PackageManager):
         return
 
     @classmethod
-    def update(cls, *targets, venv: str | None = None, version: str | None = None):
+    def upgrade(cls, *targets, venv: str | None = None, version: str | None = None):
+        """Upgrade ``targets`` (``pip install --upgrade``), or pip itself when no target is given."""
         if len(targets) == 0:
-            cls._run_pip_cmd('pip install --upgrade pip', venv=venv, ensure_venv=venv is not None, trace=cls._update_trace)
+            cls._run_pip_cmd('pip install --upgrade pip', venv=venv, ensure_venv=venv is not None, trace=cls._upgrade_trace)
             return
         effective_targets = cls._targets_for_install(tuple(targets), version=version)
         cls._run_pip_cmd(
             f"pip install --upgrade {' '.join(shlex.quote(target) for target in effective_targets)}",
             venv=venv,
             ensure_venv=venv is not None,
-            trace=cls._update_trace,
+            trace=cls._upgrade_trace,
         )
 
     @classmethod
@@ -1837,11 +1907,12 @@ class Snap(_PackageManager):
         return
 
     @classmethod
-    def update(cls, *targets):
+    def upgrade(cls, *targets):
+        """Upgrade every installed snap, or only ``targets`` (``snap refresh``)."""
         cmd = 'snap refresh'
         if targets:
             cmd = f"{cmd} {' '.join(targets)}"
-        cls._run_cmd(cmd, trace=cls._update_trace)
+        cls._run_cmd(cmd, trace=cls._upgrade_trace)
 
     @classmethod
     def install(cls, *targets, channel: str | None = None, classic: bool = False):
@@ -2024,7 +2095,8 @@ class Pipx(_PackageManager):
         return
 
     @classmethod
-    def update(cls, *targets, global_install: bool = False, include_injected: bool = False):
+    def upgrade(cls, *targets, global_install: bool = False, include_injected: bool = False):
+        """Upgrade ``targets`` (``pipx upgrade``), or every pipx app when no target is given (``pipx upgrade-all``)."""
         flags: list[str] = []
         if global_install:
             flags.append('--global')
@@ -2032,9 +2104,9 @@ class Pipx(_PackageManager):
             flags.append('--include-injected')
         flag_prefix = f"{' '.join(flags)} " if flags else ''
         if targets:
-            cls._run_cmd(f"pipx upgrade {flag_prefix}{' '.join(targets)}".rstrip(), trace=cls._update_trace)
+            cls._run_cmd(f"pipx upgrade {flag_prefix}{' '.join(targets)}".rstrip(), trace=cls._upgrade_trace)
             return
-        cls._run_cmd(f"pipx upgrade-all {flag_prefix}".rstrip(), trace=cls._update_trace)
+        cls._run_cmd(f"pipx upgrade-all {flag_prefix}".rstrip(), trace=cls._upgrade_trace)
 
     @classmethod
     def install(cls, *targets, global_install: bool = False, install_flags: str = ''):
@@ -2385,10 +2457,6 @@ class Gitnest(_PackageManager):
         return
 
     @classmethod
-    def update(cls) -> None:
-        return
-
-    @classmethod
     def _system_manager(cls, name: str) -> type[_PackageManager]:
         manager = MANAGERS.get(name) if name in cls.SYSTEM_PACKAGE_MANAGERS else None
         if manager is None or not manager.available_on_host():
@@ -2528,9 +2596,13 @@ class PackageManger:
         PackageManger._manager().cleanup(target_mgr, remove_repo=remove_repo)
 
     def update():
-        """Runs the package manager update command"""
+        """Refresh the default manager's package sources; installed software keeps its version"""
         PackageManger._manager().update()
-    
+
+    def upgrade(*targets):
+        """Install newer versions of installed software through the default manager"""
+        PackageManger._manager().upgrade(*targets)
+
     def install(*targets):
         """Runs the package manager install command to install target app"""
         PackageManger._manager().install(*targets)

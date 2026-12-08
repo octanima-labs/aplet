@@ -24,7 +24,7 @@ class TestNpm:
 
         assert commands == []
 
-    def test_install_uninstall_and_update_support_global_and_local_modes(self, modules, monkeypatch):
+    def test_install_uninstall_and_upgrade_support_global_and_local_modes(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
 
@@ -33,8 +33,9 @@ class TestNpm:
         modules.managers.Npm.uninstall('typescript')
         modules.managers.Npm.uninstall('eslint', global_install=False)
         modules.managers.Npm.update()
-        modules.managers.Npm.update('typescript')
-        modules.managers.Npm.update('eslint', global_install=False)
+        modules.managers.Npm.upgrade()
+        modules.managers.Npm.upgrade('typescript')
+        modules.managers.Npm.upgrade('eslint', global_install=False)
 
         assert commands == [
             'npm install -g typescript',

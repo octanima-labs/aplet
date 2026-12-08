@@ -22,7 +22,7 @@ class TestPipx:
 
         assert commands == []
 
-    def test_install_update_uninstall_and_reinstall_commands(self, modules, monkeypatch):
+    def test_install_upgrade_uninstall_and_reinstall_commands(self, modules, monkeypatch):
         commands = []
         infos = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
@@ -31,8 +31,9 @@ class TestPipx:
         modules.managers.Pipx.install('httpie')
         modules.managers.Pipx.install('poetry', global_install=True)
         modules.managers.Pipx.update()
-        modules.managers.Pipx.update('httpie')
-        modules.managers.Pipx.update('poetry', global_install=True, include_injected=True)
+        modules.managers.Pipx.upgrade()
+        modules.managers.Pipx.upgrade('httpie')
+        modules.managers.Pipx.upgrade('poetry', global_install=True, include_injected=True)
         modules.managers.Pipx.reinstall('httpie')
         modules.managers.Pipx.reinstall('poetry', global_install=True, python='python3.12', fetch_missing_python=True)
         modules.managers.Pipx.uninstall('httpie')
@@ -52,9 +53,9 @@ class TestPipx:
         assert infos == [
             'Installing httpie (pipx install httpie)',
             'Installing poetry (pipx install --global poetry)',
-            'Updating pipx database (pipx upgrade-all)',
-            'Updating pipx database (pipx upgrade httpie)',
-            'Updating pipx database (pipx upgrade --global --include-injected poetry)',
+            'Upgrading pipx packages (pipx upgrade-all)',
+            'Upgrading pipx packages (pipx upgrade httpie)',
+            'Upgrading pipx packages (pipx upgrade --global --include-injected poetry)',
             'Installing httpie (pipx reinstall httpie)',
             'Installing poetry (pipx reinstall --global --python python3.12 --fetch-missing-python poetry)',
             'Removing httpie (pipx uninstall httpie)',
