@@ -169,13 +169,17 @@ def cli_parser() -> ArgumentParser:
         'install',
         help='install apps from the inventory',
         description=(
-            'Install one or more apps by inventory name. You can override the '
-            'installer backend or use a virtual environment for Python installs.'
+            'Install one or more apps by inventory name. Write APP@VERSION to '
+            'install a specific version; without it, the app\'s default version '
+            '(latest unless the inventory sets another) is installed. You can '
+            'override the installer backend or use a virtual environment for '
+            'Python installs.'
         ),
         epilog=(
             'Examples:\n'
             '  aplet install firefox\n'
             '  aplet install firefox neovim\n'
+            '  aplet install nodejs@20 httpie@3.2.4\n'
             '  aplet install poetry --installer pip\n'
             '  aplet install black --venv .venv'
         ),
@@ -185,7 +189,7 @@ def cli_parser() -> ArgumentParser:
         'targets',
         nargs='+',
         metavar='TARGET',
-        help='inventory app name(s) to install',
+        help='inventory app name(s) to install, optionally as APP@VERSION',
     )
     install_parser.add_argument(
         '-i', '--installer', help='use a specific installer backend'
@@ -204,7 +208,8 @@ def cli_parser() -> ArgumentParser:
         'uninstall',
         help='uninstall apps from the inventory',
         description=(
-            'Uninstall one or more apps by inventory name. Some backends can also '
+            'Uninstall one or more apps by inventory name, whatever version is '
+            'installed (targets take no @VERSION). Some backends can also '
             'remove the related repository definition.'
         ),
         epilog=(

@@ -146,7 +146,7 @@ On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet r
 
 Manager post-install scripts (`managers.<manager>.post_install`) run after that manager installs the app, and can use `{{install:destination}}`: the directory the manager put the app in. Today only the [`gitnest` manager](package-managers.md#gitnest) reports one (the release directory gitnest installed or extracted into); `.deb`/`.rpm` packages installed through gitnest have none.
 
-In `cmd` steps the path is quoted as one shell argument (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
+In `cmd` steps the path is passed as one shell argument, quoted when it contains spaces or other characters the shell would interpret (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
 
 ```yaml
 apps:
@@ -165,3 +165,91 @@ apps:
 Placeholders are checked before any step runs. The script fails without running anything when the manager reports no destination (the error names the placeholder, the app, and the manager), when the key is unknown, or when the placeholder appears in an installer, an uninstaller, or a probe.
 
 The placeholder is accepted only in manager post-install scripts. An app-level `post_install` that uses it makes the app invalid: Aplet skips that app with a warning when loading the inventory, and `aplet inv add` rejects the source.
+
+## App Placeholders
+
+`cmd` steps and `patch_file` content can also use:
+
+| Placeholder | Value | Available in |
+|---|---|---|
+| `{{app:name}}` | The app name | Every script: installers, uninstallers, post-install scripts, probes |
+| `{{app:version}}` | The version value the installing method received | Custom installers, manager and app post-install scripts |
+
+Values follow the same quoting as `{{install:destination}}`: in `cmd` steps they are quoted only when they contain characters the shell would interpret (`lts/*` becomes `'lts/*'`), and in `patch_file` content they are inserted as is. Keep `{{app:version}}` outside quoted strings in your commands, so a quoted value stays valid in bash and PowerShell.
+
+One installer can then serve every version the app [declares](inventory.md#versions):
+
+```yaml
+apps:
+  pyenv:
+    versions: ['2.4.0', '2.5.0']
+    default_version: '2.5.0'
+    installers:
+      linux:
+        - cmd:
+          - git clone -b v{{app:version}} https://github.com/pyenv/pyenv ~/.pyenv
+```
+
+`aplet install pyenv@2.4.0` clones `v2.4.0`. An installer that never uses `{{app:version}}` installs only the default version.
+
+In a custom installer, `{{app:version}}` is the version's fixed or resolved value. In a post-install script it is the value the installing method received: the installer's value, or the manager's value (`managers.<manager>.versions`, else the version name). A manager that installs its newest version receives no value. A script that uses `{{app:version}}` without a value fails before running any step, with an error naming the placeholder, the app, the version, and the method.
+
+These checks run when the inventory loads, and `aplet inv add` applies the same checks:
+
+- An unknown key such as `{{app:arch}}` makes the app invalid.
+- A custom installer that uses `{{app:version}}` while the default version has no value (`latest` not declared) makes the app invalid. Declare the version or set `default_version`.
+
+`{{app:version}}` in an uninstaller or a probe makes that script fail before running anything.
+
+Text in other namespaces, such as `{{foo:bar}}`, is left as written.
+
+## Version Resolvers
+
+A version value can be computed at install time instead of written down. This is how `latest` becomes a concrete release tag for an installer that downloads a release:
+
+```yaml
+apps:
+  tool:
+    versions:
+      latest:
+        resolve:
+          github: OWNER/tool          # newest published release, drafts and pre-releases excluded
+      '1.4': v1.4.2
+    installers:
+      linux:
+        - cmd: |
+            curl -fsSLo /tmp/tool.tar.gz https://github.com/OWNER/tool/releases/download/{{app:version}}/tool-linux.tar.gz
+            tar -xzf /tmp/tool.tar.gz -C ~/.local/bin
+```
+
+`resolve` takes exactly one source:
+
+| Source | Value | Example |
+|---|---|---|
+| `github` | Tag of the newest published release on github.com | `github: nvm-sh/nvm` |
+| `gitlab` | Tag of the newest release on gitlab.com; nested groups allowed | `gitlab: group/subgroup/project` |
+| `codeberg` | Tag of the newest published release on codeberg.org | `codeberg: forgejo/forgejo` |
+| `url` | First match of `regex` in the body of an HTTP or HTTPS URL; `regex` is required | `url: https://nodejs.org/dist/index.json` |
+| `cmd` | The single output line of a script, run like a [`cmd` script](#command-actions) | `cmd: git ls-remote --tags --refs https://example.org/r.git \| tail -n1 \| cut -d/ -f3` |
+
+`regex` is optional for every other source. When present, the value is its first capture group, or the whole match when the pattern has no group. It applies to the tag name (forges), the response body (`url`), or the output (`cmd`):
+
+```yaml
+versions:
+  latest:
+    resolve:
+      github: jqlang/jq
+      regex: 'jq-(.+)'                # tag jq-1.8.1 gives 1.8.1
+  lts:
+    resolve:
+      url: https://nodejs.org/dist/index.json
+      regex: '"version":"(v[0-9.]+)"'
+```
+
+Behavior:
+
+- Aplet resolves a version only when a custom installer is about to install it. This happens once per app and version per run, before any installer step. Package managers never trigger a resolution.
+- A failed resolution fails that app's install before anything runs and leaves its recorded state unchanged. Failures include: the host is offline, the forge reports no release, the regex does not match, or the command fails, prints nothing, or prints several lines. The error names the app, the version, the source, and the reason.
+- Forges are queried anonymously, which is subject to their rate limits (60 requests per hour on GitHub). Set `GITHUB_TOKEN`, `GITLAB_TOKEN`, or `CODEBERG_TOKEN` to authenticate; each token is sent only to its own forge, and never to `url` sources. A rate-limit error names the variable to set.
+- The resolved value is recorded in the [install state](inventory.md#install-state) as `version_value`.
+- Invalid resolvers are rejected when the inventory loads, naming the app, the version, and the field: no source or several sources, unknown keys, `url` without `regex`, or a `regex` that does not compile.

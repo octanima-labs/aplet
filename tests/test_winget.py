@@ -40,16 +40,34 @@ def parse(modules, entry, name='tool'):
 
 class TestEntries:
     def test_full_entry_loads(self, modules):
-        entry = {'candidate': 'Git.Git', 'source': 'msstore', 'scope': 'user', 'version': '1.2.3'}
+        entry = {'candidate': 'Git.Git', 'source': 'msstore', 'scope': 'user'}
 
         assert parse(modules, entry).managers['winget'] == entry
+
+    def test_versions_map_names_to_winget_versions(self, modules):
+        app = modules.inventory.AppInventory().parse_app_item('tool', {
+            'versions': ['20'],
+            'managers': {'winget': {'candidate': 'OpenJS.NodeJS', 'versions': {'20': '20.18.0'}}},
+        })
+
+        assert app.managers['winget'] == {'candidate': 'OpenJS.NodeJS'}
+        assert modules.inventory.AppInventory().version_value_for(app, 'winget', '20') == '20.18.0'
+
+    def test_legacy_version_key_points_to_versions(self, modules):
+        with pytest.raises(ValueError) as exc:
+            parse(modules, {'candidate': 'Git.Git', 'version': '2.47.1'})
+
+        assert "'tool'" in str(exc.value)
+        assert "'version' is no longer supported" in str(exc.value)
+        assert "'versions'" in str(exc.value)
+        assert "'default_version'" in str(exc.value)
 
     @pytest.mark.parametrize('entry, field', [
         (None, 'candidate'),
         ({'scope': 'user'}, 'candidate'),
         ({'candidate': '  '}, 'candidate'),
         ({'candidate': 'Git.Git', 'scope': 'global'}, 'scope'),
-        ({'candidate': 'Git.Git', 'version': 1.2}, 'version'),
+        ({'candidate': 'Git.Git', 'source': 1}, 'source'),
         ({'candidate': 'Git.Git', 'id': 'Git.Git'}, 'id'),
     ])
     def test_invalid_entries_name_the_app_and_field(self, modules, entry, field):
@@ -67,9 +85,9 @@ class TestInstall:
         assert shell['commands'] == [f'winget install --id Git.Git --exact --source winget {NON_INTERACTIVE}']
 
     def test_install_with_source_scope_version_and_force(self, modules, shell):
-        entry = {'candidate': 'Demo.App', 'source': 'msstore', 'scope': 'user', 'version': '1.2.3'}
+        entry = {'candidate': 'Demo.App', 'source': 'msstore', 'scope': 'user'}
 
-        modules.managers.Winget.install_target(entry, 'demo', force=True)
+        modules.managers.Winget.install_target(entry, 'demo', force=True, version='1.2.3')
 
         assert shell['commands'] == [
             f'winget install --id Demo.App --exact --source msstore {NON_INTERACTIVE} --scope user --version 1.2.3 --force'

@@ -45,13 +45,81 @@ Supported top-level app fields include:
 - `tags`: Flat labels for search and grouping.
 - `dependencies`: Other inventory app names to install first when using `aplet install --needed`.
 - `provides`: Package managers this app installs, besides the one named like the app. See [Provided Managers](#provided-managers).
-- `managers`: Package-manager target definitions. Each entry may carry its own `post_install`. See [Install Hooks](#install-hooks).
+- `versions`: Versions users can request with `aplet install APP@VERSION`. See [Versions](#versions).
+- `default_version`: Version installed when none is requested; `latest` when absent. See [Versions](#versions).
+- `managers`: Package-manager target definitions. Each entry may carry its own `post_install` and `versions`. See [Install Hooks](#install-hooks) and [Versions](#versions).
 - `installers`: Custom installer scripts.
 - `uninstallers`: Custom uninstaller scripts.
 - `post_install`: Scripts that run after any successful install method. See [Install Hooks](#install-hooks).
 - `probes`: Read-only checks used to detect whether an app is already installed.
 
 Install state is not an inventory field. See [Install State](#install-state).
+
+## Versions
+
+An app can offer several versions from one definition. Users pick one with `aplet install APP@VERSION`; without `@VERSION`, Aplet installs the app's default version.
+
+```yaml
+apps:
+  nodejs:
+    versions:                 # version name: value the custom installer receives
+      latest: node            # nvm's name for the newest Node.js
+      lts: lts/*
+      '22':                   # empty: the value equals the name
+      '20':
+    default_version: lts      # 'latest' when absent
+    installers:
+      macos_linux:            # one installer serves every version
+        - cmd: nvm install {{app:version}}
+    managers:
+      winget:
+        candidate: OpenJS.NodeJS
+        versions:             # what winget receives for each name
+          lts: 22.11.0
+          '22': 22.11.0
+          '20': 20.18.0
+```
+
+- `versions` is a list of names (each value equals its name) or a mapping from name to value. A value is a string, empty, or a [resolver](custom-installers.md#version-resolvers) that computes it at install time. Quote numeric names such as `'22'` so YAML keeps them as text. Names cannot contain spaces or `@`.
+- `default_version` must name a declared version or `latest`.
+- `latest` exists for every app, declared or not. An app without `versions` installs exactly as it always did.
+- Version values feed custom installers only, through [`{{app:version}}`](custom-installers.md#app-placeholders). Package managers never see them: a manager receives its own `managers.<manager>.versions` value for the name, otherwise the name itself, and nothing for `latest` (the manager installs its newest version).
+
+Which methods can install a version:
+
+| Method | `latest` | Declared version | Any other version |
+|---|---|---|---|
+| Custom installer using `{{app:version}}` | yes | yes | no |
+| Custom installer without `{{app:version}}` | only when it is the default | only when it is the default | no |
+| apt, dnf, yum, zypper, choco, winget, npm, pip, pipx, gitnest | yes | yes | yes, passed unchanged |
+| pacman, yay, brew, scoop, flatpak, snap | yes | no | no |
+
+An installer that never uses `{{app:version}}` installs the same thing whatever you ask for, so Aplet uses it only for the default version. Aplet picks the first method in preference order that can install the requested version, skipping the others. When none can, it installs nothing for that app and reports the declared versions and why each method was skipped. `managers.<manager>.versions` on a manager that cannot install versions accepts only `latest`.
+
+Dependencies installed with `--needed`, and managers installed first through a [provider](#provided-managers), always install their default version.
+
+`aplet inv search -d` and `aplet inv list --details` show the versions on the `versions` line, with the default marked.
+
+### Migrating version keys
+
+The gitnest `tag` key and the winget and pip `version` keys were removed. An entry that still uses them is skipped with an error that points here. Declare the version on the app instead:
+
+```yaml
+# Before
+uv:
+  managers:
+    gitnest:
+      candidate: github/astral-sh/uv
+      tag: 0.9.0
+
+# After
+uv:
+  versions: ['0.9.0']
+  default_version: '0.9.0'
+  managers:
+    gitnest:
+      candidate: github/astral-sh/uv
+```
 
 ## Install Hooks
 
@@ -113,15 +181,18 @@ apps:
     method: apt           # package manager or custom installer used
     package: docker.io    # package-manager installs only
     manager: {}           # manager settings used, package-manager installs only
+    version: latest       # version name installed
   mytool:
     installed: true
     source: user
     method: linux
+    version: '2.0'
+    version_value: v2.0.1 # value the method received; absent when it received none
   htop:
     installed: false
 ```
 
-- A successful `aplet install` records the app as installed, together with the layer and method used. A successful `aplet uninstall` records it as not installed.
+- A successful `aplet install` records the app as installed, together with the layer and method used, the version name installed, and the version value the method received (fixed, resolved, or the manager's value). A manager installing its newest version receives no value, so none is recorded. A successful `aplet uninstall` records it as not installed.
 - Entries are keyed by app name and apply to whichever layer currently defines that name, so moving a definition between layers keeps its recorded state.
 - `aplet uninstall` follows the recorded method: a package-manager install is removed with the recorded package and settings; a custom-installer install runs the uninstaller of the same name only while the same layer still defines the app. Without a recorded method, the uninstall method is selected from the current definition.
 - An app recorded as installed that no layer defines is **orphaned**. Orphans appear in every `aplet inv list` view. Orphans installed through a package manager can still be uninstalled; the others are reported and left untouched.

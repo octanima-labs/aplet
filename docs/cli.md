@@ -17,7 +17,7 @@ Verbosity levels:
 ## Install
 
 ```bash
-aplet install [--installer NAME] [--force] [--needed] [--venv PATH] TARGET [TARGET ...]
+aplet install [--installer NAME] [--force] [--needed] [--venv PATH] TARGET[@VERSION] [TARGET[@VERSION] ...]
 ```
 
 Examples:
@@ -25,10 +25,13 @@ Examples:
 ```bash
 aplet install firefox
 aplet install firefox neovim
+aplet install nodejs@lts httpie@3.2.4
 aplet install poetry --installer pip
 aplet install black --venv .venv
 aplet install --needed pyenv
 ```
+
+`APP@VERSION` installs that version; without `@VERSION`, the app's default version is installed (`latest` unless the inventory sets `default_version`). Custom installers install only the versions the app [declares](inventory.md#versions). Package managers that support exact versions also accept any other version, passed to them unchanged. Aplet uses the first method in preference order that can install the version. When none can, it installs nothing for that target and reports the declared versions and why each method was skipped. Pip-style specifiers such as `pyyaml==6.0.3` or `requests>=2.31` are rejected with a hint to write `pyyaml@6.0.3`; version ranges are not supported. A rejected target does not stop the other targets, and the command exits with an error status.
 
 `--needed` installs, before each target, the missing dependencies it declares and the missing package manager it needs when an inventory app provides that manager. For example, on a host without gitnest or pipx, `aplet install --needed APP` for an app that installs only through gitnest installs `pyenv`, `pipx`, and `gitnest` first. Without `--needed`, Aplet installs nothing for such a target and names what is missing. See [Manager bootstrap](package-managers.md#manager-bootstrap).
 
@@ -46,6 +49,8 @@ aplet uninstall firefox neovim
 aplet uninstall my-python-tool --venv .venv
 aplet uninstall vscode --remove-repo
 ```
+
+Targets are app names only: `aplet uninstall nodejs@20` is rejected, because uninstall removes the app whatever version is installed.
 
 Uninstall follows the method recorded at install time. An app installed through a package manager is removed with the recorded package, even when its current definition lists other methods or no inventory defines it anymore. An app installed through a custom installer is uninstalled only while the same inventory still defines it.
 

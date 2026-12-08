@@ -116,7 +116,7 @@ class TestInstallState:
     def test_install_records_state_and_leaves_inventory_unchanged(self, modules, monkeypatch):
         api = self._inventory(modules, monkeypatch)
         before = modules.inventory_path.read_bytes()
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
 
         api.install('demo')
 
@@ -127,7 +127,7 @@ class TestInstallState:
         modules.state.StateStore().set_installed('demo', True)
         api = self._inventory(modules, monkeypatch)
         before = modules.inventory_path.read_bytes()
-        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, venv=None: None)
 
         api.uninstall('demo')
 
@@ -143,7 +143,7 @@ class TestInstallState:
 
     def test_state_is_shared_across_inventories(self, modules, monkeypatch, tmp_path):
         api = self._inventory(modules, monkeypatch)
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
         api.install('demo')
 
         other_inventory = tmp_path / 'other-inventory.yml'

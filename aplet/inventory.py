@@ -10,15 +10,19 @@ import shutil
 import subprocess
 import yaml
 
-from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe
+from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, VersionContext
 from .state import InstallRecord, StateStore
+from .versions import LATEST, ResolutionCache, ResolutionError, VersionRequest, VersionSpec
+from . import placeholders as ph
 from . import utils as ut
+from . import versions as vs
 
 
 logger = ut.get_logger(__name__)
 
 
 METADATA_TOKEN_PATTERN = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
+LEGACY_SPECIFIER_PATTERN = re.compile(r'^(?P<name>[^=<>!~]+?)\s*(?P<operator>==|>=|<=|~=|!=|<|>)\s*(?P<version>\S*)$')
 INVENTORY_HEADERS = {'### APLET INVENTORY ###', '### APPLET INVENTORY ###'}
 # Managers removed from Aplet, mapped to the manager that replaces them.
 REMOVED_MANAGERS = {'git': 'gitnest'}
@@ -67,6 +71,50 @@ def _get_managers():
 def _get_implemented():
     from .managers import IMPLEMENTED
     return IMPLEMENTED
+
+
+class TargetError(ValueError):
+    """An install or uninstall target is written in a form Aplet does not accept."""
+
+
+def parse_target(target: str, *, allow_version: bool = True) -> tuple[str, VersionRequest | None]:
+    """Split ``APP@VERSION`` into the app name and the requested version.
+
+    Args:
+        target: Target as typed by the user.
+        allow_version: ``False`` for uninstall, which takes app names only.
+
+    Returns:
+        ``(name, request)``; ``request`` is ``None`` when no version is given.
+
+    Raises:
+        TargetError: The version after ``@`` is empty or invalid, a version is
+            given where none is allowed, or the target uses a pip-style
+            specifier such as ``==`` (the message suggests ``APP@VERSION``).
+    """
+    legacy = LEGACY_SPECIFIER_PATTERN.fullmatch(target)
+    if legacy is not None and '@' not in target:
+        name, version = legacy.group('name').strip(), legacy.group('version')
+        suggestion = f"'{name}@{version}'" if version and allow_version else f"'{name}'"
+        raise TargetError(
+            f"[-] Version specifiers such as '{legacy.group('operator')}' are not supported in '{target}'; "
+            f"use {suggestion}"
+        )
+    if '@' not in target:
+        return target, None
+    name, _, version = target.rpartition('@')
+    if not allow_version:
+        raise TargetError(
+            f"[-] '{target}': uninstall takes app names without a version; "
+            f"it removes the installed app whatever its version (use '{name}')"
+        )
+    if not name:
+        raise TargetError(f"[-] '{target}' has no app name")
+    if not version:
+        raise TargetError(f"[-] '{target}' has no version after '@'")
+    if not vs.is_version_name(version):
+        raise TargetError(f"[-] '{target}' has an invalid version '{version}'")
+    return name, VersionRequest(version, explicit=True)
 
 
 def _format_exception_output(exc: Exception) -> str:
@@ -159,6 +207,11 @@ class App:
             the entry is loaded from an inventory file.
         hidden_sources: Lower-priority layers whose entries with the same name
             this entry hides, lowest priority first.
+        versions: Declared versions by name (see :mod:`aplet.versions`).
+        default_version: Version installed when none is requested;
+            ``latest`` unless the entry sets ``default_version``.
+        manager_versions: Per-manager values for version names, from
+            ``managers.<manager>.versions``.
     """
 
     def __init__(
@@ -189,6 +242,9 @@ class App:
         self.provides: list[str] = _dedupe_preserve_order(list(provides or []))
         self.source: str | None = None
         self.hidden_sources: list[str] = []
+        self.versions: dict[str, VersionSpec] = {}
+        self.default_version: str = LATEST
+        self.manager_versions: dict[str, dict[str, str]] = {}
         self._inventory = None
         self._managers: dict[str, dict[str, str]] = dict()
         self._installers: dict[str, Script] = dict()
@@ -328,6 +384,7 @@ class App:
         preference = ', '.join(self.preference) if self.preference else 'auto'
         category = ' > '.join(self.category) if self.category else 'None'
         tags = ', '.join(self.tags) if self.tags else 'None'
+        versions = self.versions_label()
         origin = ''
         if self.source is not None:
             origin += f"\n{self._inventory_detail_line('source', self.source)}"
@@ -335,6 +392,7 @@ class App:
             origin += f"\n{self._inventory_detail_line('overrides', ', '.join(self.hidden_sources))}"
         return (
             f"{app_name}\n"
+            f"{self._inventory_detail_line('versions', versions, dim=not self.versions)}\n"
             f"{self._inventory_detail_line('managers', managers, dim=not self.managers)}\n"
             f"{self._inventory_detail_line('installers', installers, dim=not self.installers)}\n"
             f"{self._inventory_detail_line('uninstallers', uninstallers, dim=not self.uninstallers)}\n"
@@ -347,6 +405,20 @@ class App:
             f"{self._inventory_detail_line('tags', tags, dim=not self.tags)}"
             f"{origin}"
         )
+
+    def versions_label(self) -> str:
+        """Return the declared version names with the default marked, e.g. ``lts (default), 22, 20``.
+
+        The default comes first when it is not declared (``latest``).
+        """
+        names = list(self.versions)
+        if self.default_version not in names:
+            names.insert(0, self.default_version)
+        return ', '.join(f"{name} (default)" if name == self.default_version else name for name in names)
+
+    def declared_version_names(self) -> list[str]:
+        """Return ``latest`` followed by every other declared version name."""
+        return [LATEST, *(name for name in self.versions if name != LATEST)]
 
     def inventory_tag_label(self, *, installed: bool = False) -> str:
         app_name = self.inventory_name_label(installed=installed)
@@ -547,8 +619,6 @@ class AppInventory:
             platform's user state file.
     """
 
-    TARGET_VERSION_PATTERN = re.compile(r'^(?P<name>.+?)(?P<specifier>(==|>=|<=|~=|!=|<|>)[^\s]+)$')
-
     def __init__(self, state: StateStore | None = None) -> None:
         self._apps: list[App] = list()
         self._layers: list[InventoryLayer] = list()
@@ -558,6 +628,7 @@ class AppInventory:
         self._providers: dict[str, App | None] | None = None
         self._bootstrap_cache: dict[str, BootstrapPlan] = {}
         self._provider_clashes_warned: set[str] = set()
+        self._resolutions = ResolutionCache()
 
     @property
     def state(self) -> StateStore:
@@ -790,8 +861,27 @@ class AppInventory:
         return lowered in app.name.lower() or lowered in app.candidate.lower()
 
     def parse_app_item(self, name: str, data: dict) -> App:
+        """Validate one inventory entry and return it as an :class:`App`.
+
+        Raises:
+            TypeError: A field has the wrong shape.
+            ValueError: A field has an invalid value; the message names the
+                app and the field.
+        """
+        if not isinstance(name, str) or '@' in name:
+            raise ValueError(f"[-] Inventory entry '{name}' has an invalid name: app names cannot contain '@'")
         if not isinstance(data, dict):
             raise TypeError(f"[-] Inventory entry '{name}' must be a mapping")
+        versions = vs.parse_versions(name, data.get('versions'))
+        default_version = data.get('default_version', LATEST)
+        if default_version is None:
+            default_version = LATEST
+        if not isinstance(default_version, str) or (default_version != LATEST and default_version not in versions):
+            declared = ', '.join([LATEST, *(version for version in versions if version != LATEST)])
+            raise ValueError(
+                f"[-] Inventory entry '{name}' field 'default_version' must name a declared version "
+                f"({declared}); got {default_version!r}"
+            )
         managers_data = data.get('managers') or {}
         installers_data = data.get('installers') or {}
         uninstallers_data = data.get('uninstallers') or {}
@@ -832,6 +922,8 @@ class AppInventory:
             dependencies=dependencies_data,
             provides=provides_data,
         )
+        app.versions = versions
+        app.default_version = default_version
         implemented = _get_implemented()
         for manager_name, manager_data in managers_data.items():
             replacement = REMOVED_MANAGERS.get(manager_name)
@@ -844,6 +936,9 @@ class AppInventory:
             if not isinstance(manager_data, dict):
                 raise TypeError(f"[-] Inventory entry '{name}' manager '{manager_name}' must be a mapping")
             manager_data = dict(manager_data)
+            manager_versions = self._normalize_manager_versions(name, manager_name, manager_data.pop('versions', None))
+            if manager_versions:
+                app.manager_versions[manager_name] = manager_versions
             manager_hooks = manager_data.pop('post_install', None) or {}
             if not isinstance(manager_hooks, dict):
                 raise TypeError(
@@ -908,7 +1003,65 @@ class AppInventory:
                 probe_name,
                 self._with_entry_context(name, 'probe', probe_name, lambda: Probe.from_data(probe_name, probe_data)),
             )
+        self._validate_app_placeholders(app)
         return app
+
+    @staticmethod
+    def _normalize_manager_versions(app_name: str, manager_name: str, value) -> dict[str, str]:
+        """Validate ``managers.<manager>.versions``: version name to the value that manager receives.
+
+        Only managers that install exact versions accept names other than ``latest``.
+        """
+        if value is None:
+            return {}
+        subject = f"[-] Inventory entry '{app_name}' manager '{manager_name}' field 'versions'"
+        if not isinstance(value, dict):
+            raise TypeError(f"{subject} must be a mapping from version name to value")
+        for version_name, version_value in value.items():
+            if not vs.is_version_name(version_name):
+                raise ValueError(f"{subject} has invalid version name {version_name!r}: use a quoted string without spaces or '@'")
+            if not isinstance(version_value, str) or not version_value.strip():
+                raise TypeError(f"{subject} value for '{version_name}' must be a non-empty string (quote version numbers)")
+        manager = _get_managers().get(manager_name)
+        if manager is not None and not manager.SUPPORTS_VERSION:
+            unsupported = [version_name for version_name in value if version_name != LATEST]
+            if unsupported:
+                raise ValueError(
+                    f"{subject}: '{manager_name}' cannot install a specific version, so it accepts only 'latest' "
+                    f"(found {', '.join(unsupported)})"
+                )
+        return dict(value)
+
+    @staticmethod
+    def _validate_app_placeholders(app: App) -> None:
+        """Reject unknown ``{{app:...}}`` keys, and ``{{app:version}}`` in installers when the default version has no value."""
+        scripts: list[tuple[str, str, Script | Probe]] = [
+            *(('installer', script_name, script) for script_name, script in app.installers.items()),
+            *(('uninstaller', script_name, script) for script_name, script in app.uninstallers.items()),
+            *(('post-install', script_name, script) for script_name, script in app.post_install.items()),
+            *(
+                ('post-install', f'{manager_name}/{script_name}', script)
+                for manager_name, scripts in app.manager_post_install.items()
+                for script_name, script in scripts.items()
+            ),
+            *(('probe', script_name, probe) for script_name, probe in app.probes.items() if probe is not None),
+        ]
+        for kind, script_name, script in scripts:
+            for placeholder in script.placeholders():
+                if placeholder.namespace == ph.APP and placeholder.key not in ph.KEYS[ph.APP]:
+                    raise ValueError(
+                        f"[-] Inventory entry '{app.name}' {kind} '{script_name}' uses the unknown placeholder "
+                        f"'{placeholder.raw}'; available: {', '.join(f'{{{{app:{key}}}}}' for key in ph.KEYS[ph.APP])}"
+                    )
+        default = app.versions.get(app.default_version)
+        if default is not None and default.has_value:
+            return
+        for script_name, script in app.installers.items():
+            if script.uses_placeholder(ph.APP, 'version'):
+                raise ValueError(
+                    f"[-] Inventory entry '{app.name}' installer '{script_name}' uses '{ph.APP_VERSION}', but the "
+                    f"default version '{app.default_version}' has no value: declare it in 'versions' or set 'default_version'"
+                )
 
     def _parse_post_install(
         self,
@@ -1336,17 +1489,69 @@ class AppInventory:
     def _resolve_app(self, target: str | App) -> App | None:
         return target if isinstance(target, App) else self.search(target)
 
-    def _parse_target(self, target: str | App) -> tuple[str | App, str | None]:
-        if isinstance(target, App):
-            return target, None
-        match = self.TARGET_VERSION_PATTERN.fullmatch(target)
-        if match is None:
-            return target, None
-        return match.group('name'), match.group('specifier')
+    def _resolve_target_request(
+        self, target: str | App, *, allow_version: bool = True
+    ) -> tuple[App | None, VersionRequest | None, str | App]:
+        """Return the app, the requested version, and the name looked up for ``target``.
 
-    def _resolve_target_request(self, target: str | App) -> tuple[App | None, str | None, str | App]:
-        lookup_target, version_specifier = self._parse_target(target)
-        return self._resolve_app(lookup_target), version_specifier, lookup_target
+        Raises:
+            TargetError: See :func:`parse_target`.
+        """
+        if isinstance(target, App):
+            return target, None, target
+        lookup_target, request = parse_target(target, allow_version=allow_version)
+        return self._resolve_app(lookup_target), request, lookup_target
+
+    def method_version_skip_reason(self, app: App, method: str, version_name: str) -> str | None:
+        """Return why ``method`` cannot install ``version_name`` of ``app``, or ``None`` when it can.
+
+        Package managers install ``latest``, and other versions only when
+        they support exact versions. Custom installers install ``latest`` and
+        declared versions; one whose steps never use ``{{app:version}}``
+        installs the same thing whatever the request, so it installs only
+        the default version.
+        """
+        if method in app.managers:
+            if version_name == LATEST:
+                return None
+            manager = _get_managers().get(method)
+            if manager is not None and manager.SUPPORTS_VERSION:
+                return None
+            return f"'{method}' cannot install a specific version"
+        installer = app.installers.get(method)
+        if installer is not None and not installer.uses_placeholder(ph.APP, 'version'):
+            if version_name == app.default_version:
+                return None
+            return (
+                f"installer '{method}' does not use {ph.APP_VERSION}, "
+                f"so it installs only the default version '{app.default_version}'"
+            )
+        if version_name == LATEST or version_name in app.versions:
+            return None
+        return f"'{version_name}' is not declared for '{app.name}'"
+
+    def version_value_for(self, app: App, method: str, version_name: str) -> str | None:
+        """Return the value package manager ``method`` receives for ``version_name``.
+
+        ``managers.<method>.versions`` wins; otherwise ``latest`` gives no
+        value (the manager installs its newest) and any other name is passed
+        unchanged. App-level version values never reach managers.
+        """
+        override = app.manager_versions.get(method, {}).get(version_name)
+        if override is not None:
+            return override
+        return None if version_name == LATEST else version_name
+
+    def _installer_version_value(self, app: App, version_name: str) -> str | None:
+        """Return the fixed or resolved value a custom installer receives for ``version_name``.
+
+        Raises:
+            ResolutionError: The version's resolver fails.
+        """
+        spec = app.versions.get(version_name)
+        if spec is None or not spec.has_value:
+            return None
+        return self._resolutions.resolve(app.name, spec)
 
     def _host_managers(self) -> set[str]:
         try:
@@ -1432,7 +1637,16 @@ class AppInventory:
     def _effective_preference(self, app: App) -> list[str]:
         return _dedupe_preserve_order([*app.preference, *ut.Config.data['PREFERENCE']])
 
-    def _ordered_available_methods(self, app: App, include_installers: bool = True) -> list[str]:
+    def _ordered_available_methods(
+        self, app: App, include_installers: bool = True, version_name: str | None = None
+    ) -> list[str]:
+        """Return the methods available on this host, in preference order.
+
+        Args:
+            include_installers: Include custom installers.
+            version_name: Keep only methods that can install this version
+                (see :meth:`method_version_skip_reason`); no filter when ``None``.
+        """
         available = self._available_methods(app, include_installers=include_installers)
         available_managers = set(available['managers'])
         available_installers = list(available['installers'])
@@ -1450,7 +1664,9 @@ class AppInventory:
                 if token not in ordered:
                     ordered.append(token)
 
-        return ordered
+        if version_name is None:
+            return ordered
+        return [method for method in ordered if self.method_version_skip_reason(app, method, version_name) is None]
 
     def _ordered_defined_methods(self, app: App) -> list[str]:
         defined_managers = set(app.managers)
@@ -1554,8 +1770,8 @@ class AppInventory:
 
         return ordered
 
-    def _select_method(self, app: App, include_installers: bool = True) -> str | None:
-        methods = self._ordered_available_methods(app, include_installers=include_installers)
+    def _select_method(self, app: App, include_installers: bool = True, version_name: str | None = None) -> str | None:
+        methods = self._ordered_available_methods(app, include_installers=include_installers, version_name=version_name)
         return methods[0] if methods else None
 
     def _select_uninstall_method(self, app: App) -> str | None:
@@ -1587,11 +1803,14 @@ class AppInventory:
             return BootstrapPlan(manager_name, reason='no provider')
         if self.is_app_installed(provider):
             return BootstrapPlan(manager_name, provider, reason='provider installed')
-        if self._select_method(provider, include_installers=True) is not None:
+        # The provider installs at its default version.
+        if self._select_method(provider, include_installers=True, version_name=provider.default_version) is not None:
             return BootstrapPlan(manager_name, provider, ok=True)
         cycle = None
         for method in self._ordered_defined_methods(provider):
             if method not in provider.managers:
+                continue
+            if self.method_version_skip_reason(provider, method, provider.default_version) is not None:
                 continue
             sub_plan = self._bootstrap_plan(method, (*visiting, manager_name))
             if sub_plan.ok:
@@ -1601,27 +1820,54 @@ class AppInventory:
             return BootstrapPlan(manager_name, provider, reason='cycle', cycle=cycle)
         return BootstrapPlan(manager_name, provider, reason='not installable')
 
-    def _bootstrap_methods(self, app: App) -> list[str]:
-        """Return the app's bootstrappable managers, in preference order."""
+    def _bootstrap_methods(self, app: App, version_name: str | None = None) -> list[str]:
+        """Return the app's bootstrappable managers, in preference order.
+
+        With ``version_name``, only managers that can install that version.
+        """
         return [
             method for method in self._ordered_defined_methods(app)
-            if method in app.managers and self._bootstrap_plan(method).ok
+            if method in app.managers
+            and (version_name is None or self.method_version_skip_reason(app, method, version_name) is None)
+            and self._bootstrap_plan(method).ok
         ]
 
-    def _select_install_plan(self, app: App) -> tuple[str | None, BootstrapPlan | None]:
+    def _select_install_plan(self, app: App, version_name: str | None = None) -> tuple[str | None, BootstrapPlan | None]:
         """Choose how to install ``app``: a directly available method first, else a bootstrappable manager.
+
+        Args:
+            version_name: Consider only methods that can install this version;
+                every method when ``None``.
 
         Returns:
             ``(method, None)`` for a directly available method,
             ``(manager, plan)`` when the manager must be installed first, or
             ``(None, None)`` when nothing can install the app on this host.
         """
-        method = self._select_method(app, include_installers=True)
+        method = self._select_method(app, include_installers=True, version_name=version_name)
         if method is not None:
             return method, None
-        for manager_name in self._bootstrap_methods(app):
+        for manager_name in self._bootstrap_methods(app, version_name=version_name):
             return manager_name, self._bootstrap_plan(manager_name)
         return None, None
+
+    def _version_skip_report(self, app: App, version_name: str) -> str:
+        """Explain why no method installs ``version_name``: declared versions and each skipped method."""
+        candidates = _dedupe_preserve_order([
+            *self._ordered_available_methods(app),
+            *self._bootstrap_methods(app),
+        ])
+        skipped = []
+        for method in candidates:
+            reason = self.method_version_skip_reason(app, method, version_name)
+            if reason is not None:
+                label = f"x:{method}" if method in app.installers else method
+                skipped.append(f"{label}: {reason}")
+        declared = ', '.join(app.declared_version_names())
+        message = f"No method can install '{app.name}' version '{version_name}'. Declared versions: {declared}"
+        if skipped:
+            message += f". Skipped methods: {'; '.join(skipped)}"
+        return message
 
     def _is_installed_via_named_manager(self, app: App, manager_name: str) -> bool | None:
         managers = _get_managers()
@@ -1638,7 +1884,7 @@ class AppInventory:
         probe = app.probes.get(probe_name)
         if probe is None:
             return None
-        return probe.check()
+        return probe.check(app.name)
 
     def _probe_app_via_probes(self, app: App) -> bool | None:
         if not app.probes:
@@ -1681,8 +1927,22 @@ class AppInventory:
             return self._is_installed_via_named_manager(app, method_name)
         return self.is_app_installed(app)
 
-    def _record_install(self, app: App, method_name: str, *, venv: str | None = None) -> None:
-        """Record a successful install of ``app`` through ``method_name`` with its provenance."""
+    def _record_install(
+        self,
+        app: App,
+        method_name: str,
+        *,
+        venv: str | None = None,
+        version: str | None = None,
+        version_value: str | None = None,
+    ) -> None:
+        """Record a successful install of ``app`` through ``method_name`` with its provenance.
+
+        Args:
+            venv: Virtual environment of a pip install.
+            version: Version name installed (the default when none was requested).
+            version_value: Value the method received, or ``None`` when unknown.
+        """
         app.installed = True
         # Installs change which managers are available and which providers are installed.
         self._bootstrap_cache = {}
@@ -1695,9 +1955,13 @@ class AppInventory:
                 package=self._get_manager_candidate(app, target_mgr),
                 manager=dict(target_mgr),
                 venv=venv if method_name == 'pip' else None,
+                version=version,
+                version_value=version_value,
             )
             return
-        self._state.record_install(app.name, source=app.source, method=method_name)
+        self._state.record_install(
+            app.name, source=app.source, method=method_name, version=version, version_value=version_value
+        )
 
     def _record_uninstall(self, app: App) -> None:
         app.installed = False
@@ -1735,10 +1999,14 @@ class AppInventory:
         app: App,
         manager_name: str,
         force: bool = False,
-        version_specifier: str | None = None,
+        version: str | None = None,
         venv: str | None = None,
     ) -> object:
         """Install ``app`` with ``manager_name`` and return what the manager reports.
+
+        Args:
+            version: Exact version value for the manager; its newest when ``None``.
+            venv: Virtual environment, for pip only.
 
         Managers that know where they installed the app return an object with a
         ``destination`` attribute (see ``managers.InstallResult``); the others
@@ -1750,15 +2018,14 @@ class AppInventory:
         manager = managers[manager_name]
         manager.prepare(target_mgr)
         if manager_name == 'pip':
-            return manager.install_target(target_mgr, candidate, force=force, version_specifier=version_specifier, venv=venv)
-        return manager.install_target(target_mgr, candidate, force=force)
+            return manager.install_target(target_mgr, candidate, force=force, version=version, venv=venv)
+        return manager.install_target(target_mgr, candidate, force=force, version=version)
 
     def _uninstall_via_named_manager(
         self,
         app: App,
         manager_name: str,
         remove_repo: bool = False,
-        version_specifier: str | None = None,
         venv: str | None = None,
     ) -> None:
         target_mgr = app.managers[manager_name]
@@ -1768,7 +2035,6 @@ class AppInventory:
             target_mgr,
             candidate,
             remove_repo=remove_repo,
-            version_specifier=version_specifier,
             venv=venv,
         )
 
@@ -1779,23 +2045,23 @@ class AppInventory:
         candidate: str,
         *,
         remove_repo: bool = False,
-        version_specifier: str | None = None,
         venv: str | None = None,
     ) -> None:
         """Remove ``candidate`` with ``manager_name`` using explicit manager settings."""
         manager = _get_managers()[manager_name]
         if manager_name == 'pip':
-            manager.uninstall_target(target_mgr, candidate, version_specifier=version_specifier, venv=venv)
+            manager.uninstall_target(target_mgr, candidate, venv=venv)
         else:
             manager.uninstall_target(target_mgr, candidate)
         manager.cleanup(target_mgr, remove_repo=remove_repo)
 
-    def _run_installer(self, app: App, installer_name: str) -> int:
+    def _run_installer(self, app: App, installer_name: str, version: VersionContext | None = None) -> int:
+        """Run custom installer ``installer_name``; ``version`` expands ``{{app:version}}``."""
         try:
             installer = app.installers[installer_name]
         except KeyError as exc:
             raise ValueError(f"[-] Installer '{installer_name}' not available for '{app.name}'") from exc
-        return installer.run(app_name=app.name, manager_map=_get_managers())
+        return installer.run(app_name=app.name, manager_map=_get_managers(), version=version)
 
     def _run_uninstaller(self, app: App, uninstaller_name: str) -> int:
         try:
@@ -1986,6 +2252,15 @@ class AppInventory:
         logger.error(message)
         return SCRIPT_ERROR
 
+    @staticmethod
+    def _version_suffix(version_name: str, version_value: str | None) -> str:
+        """Return `` version NAME (VALUE)`` for messages, or nothing for a plain ``latest``."""
+        if version_name == LATEST and version_value is None:
+            return ''
+        if version_value is None or version_value == version_name:
+            return f" version '{version_name}'"
+        return f" version '{version_name}' ({version_value})"
+
     def _missing_dependencies(self, app: App) -> tuple[list[App], list[str]]:
         missing: list[App] = []
         unresolved: list[str] = []
@@ -2002,7 +2277,7 @@ class AppInventory:
         self,
         app: App,
         *,
-        version_specifier: str | None = None,
+        version: VersionRequest | None = None,
         installer: str | None = None,
         force: bool = False,
         venv: str | None = None,
@@ -2010,6 +2285,12 @@ class AppInventory:
         warned_methods: set[str] | None = None,
         installing: set[str] | None = None,
     ) -> int:
+        """Install one app and, with ``needed``, what it is missing.
+
+        Args:
+            version: Requested version; the app's default version when ``None``.
+                Dependencies and manager providers always install their default.
+        """
         if warned_methods is None:
             warned_methods = set()
         if installing is None:
@@ -2018,14 +2299,22 @@ class AppInventory:
             logger.warning(f"Dependency cycle detected: {app.name}")
             return SCRIPT_ERROR
 
+        version_name = version.name if version is not None else app.default_version
         installing.add(app.name)
         try:
             if installer is not None:
                 if installer not in app.installers:
                     raise ValueError(f"[-] Installer '{installer}' not available for '{app.name}'")
+                reason = self.method_version_skip_reason(app, installer, version_name)
+                if reason is not None:
+                    logger.error(f"Cannot install '{app.name}' version '{version_name}' with installer '{installer}': {reason}")
+                    return SCRIPT_ERROR
                 selected_method = installer
             else:
-                selected_method, plan = self._select_install_plan(app)
+                selected_method, plan = self._select_install_plan(app, version_name=version_name)
+                if selected_method is None and self._select_install_plan(app)[0] is not None:
+                    logger.error(self._version_skip_report(app, version_name))
+                    return SCRIPT_ERROR
                 if selected_method is None:
                     logger.warning(f"No installation method available for '{app.name}' on this host")
                     for note in self._unavailable_manager_notes(app):
@@ -2052,6 +2341,15 @@ class AppInventory:
             if installed is True and not force:
                 logger.warning(f"'{app.name}' is already installed via '{selected_method}'")
                 return SCRIPT_OK
+
+            if selected_method in app.managers:
+                version_value = self.version_value_for(app, selected_method, version_name)
+            else:
+                try:
+                    version_value = self._installer_version_value(app, version_name)
+                except ResolutionError as exc:
+                    logger.error(ut.error_text(exc))
+                    return SCRIPT_ERROR
 
             missing_dependencies, unresolved_dependencies = self._missing_dependencies(app)
             if unresolved_dependencies:
@@ -2087,29 +2385,38 @@ class AppInventory:
                         app,
                         selected_method,
                         force=force,
-                        version_specifier=version_specifier,
+                        version=version_value,
                         venv=venv,
                     ),
                 )
                 if status != SCRIPT_OK:
                     return status
-                self._record_install(app, selected_method, venv=venv)
-                logger.success(f"Installed '{app.name}'")
-                context = InstallContext(method=selected_method, destination=getattr(result, 'destination', None))
+                self._record_install(
+                    app, selected_method, venv=venv, version=version_name, version_value=version_value
+                )
+                logger.success(f"Installed '{app.name}'{self._version_suffix(version_name, version_value)}")
+                context = InstallContext(
+                    method=selected_method,
+                    destination=getattr(result, 'destination', None),
+                    version_name=version_name,
+                    version_value=version_value,
+                )
                 return self._run_post_install_hooks(
                     app, manager=selected_method, venv=venv, warned_methods=warned_methods, context=context
                 )
 
             if venv is not None:
                 self._warn_ignored_venv(selected_method, warned_methods)
-            status = self._normalize_script_status(self._run_installer(app, selected_method))
+            status = self._normalize_script_status(
+                self._run_installer(app, selected_method, version=VersionContext(version_name, version_value))
+            )
             if status != SCRIPT_OK:
                 if status == SCRIPT_ERROR:
                     logger.error(f"Failed to install '{app.name}'")
                 return status
-            self._record_install(app, selected_method)
-            logger.success(f"Installed '{app.name}'")
-            context = InstallContext(method=selected_method)
+            self._record_install(app, selected_method, version=version_name, version_value=version_value)
+            logger.success(f"Installed '{app.name}'{self._version_suffix(version_name, version_value)}")
+            context = InstallContext(method=selected_method, version_name=version_name, version_value=version_value)
             return self._run_post_install_hooks(app, venv=venv, warned_methods=warned_methods, context=context)
         finally:
             installing.remove(app.name)
@@ -2130,8 +2437,10 @@ class AppInventory:
         used instead (see :meth:`manager_provider`).
 
         Args:
-            targets: App names (optionally with a pip version specifier) or
-                :class:`App` objects, possibly nested in lists.
+            targets: App names, optionally as ``APP@VERSION``, or
+                :class:`App` objects, possibly nested in lists. Without a
+                version, each app installs its default version. A target in
+                an unsupported form (such as ``APP==1.0``) fails on its own.
             installer: Custom installer to use instead of choosing a method.
             force: Reinstall apps that are already installed.
             venv: Virtual environment for pip-managed targets.
@@ -2151,15 +2460,21 @@ class AppInventory:
             return SCRIPT_OK
         warned_methods: set[str] = set()
         installing: set[str] = set()
+        self._resolutions = ResolutionCache()
         final_status = SCRIPT_OK
         for target in flattened:
-            app, version_specifier, _lookup_target = self._resolve_target_request(target)
+            try:
+                app, version, _lookup_target = self._resolve_target_request(target)
+            except TargetError as exc:
+                logger.error(ut.error_text(exc))
+                final_status = SCRIPT_ERROR
+                continue
             if app is None:
                 logger.warning(f"No match for '{target}'")
                 continue
             status = self._install_app(
                 app,
-                version_specifier=version_specifier,
+                version=version,
                 installer=installer,
                 force=force,
                 venv=venv,
@@ -2176,6 +2491,9 @@ class AppInventory:
     def uninstall(self, *targets: str | App | list[str | App], remove_repo: bool = False, venv: str | None = None) -> int:
         """Uninstall each target, following the recorded install method when known.
 
+        Targets are app names; one written with a version (``APP@VERSION``)
+        fails on its own, since uninstall removes the app whatever its version.
+
         Targets that no layer defines are matched against :attr:`orphans`;
         orphans installed through a package manager are removed with the
         recorded package name and manager settings.
@@ -2187,7 +2505,12 @@ class AppInventory:
         warned_methods: set[str] = set()
         final_status = SCRIPT_OK
         for target in flattened:
-            app, version_specifier, lookup_target = self._resolve_target_request(target)
+            try:
+                app, _, lookup_target = self._resolve_target_request(target, allow_version=False)
+            except TargetError as exc:
+                logger.error(ut.error_text(exc))
+                final_status = SCRIPT_ERROR
+                continue
             if app is None:
                 orphan = self.get_orphan(lookup_target) if isinstance(lookup_target, str) else None
                 if orphan is None:
@@ -2196,7 +2519,6 @@ class AppInventory:
                 status = self._uninstall_orphan(
                     orphan,
                     remove_repo=remove_repo,
-                    version_specifier=version_specifier,
                     venv=venv,
                     warned_methods=warned_methods,
                 )
@@ -2204,7 +2526,6 @@ class AppInventory:
                 status = self._uninstall_app(
                     app,
                     remove_repo=remove_repo,
-                    version_specifier=version_specifier,
                     venv=venv,
                     warned_methods=warned_methods,
                 )
@@ -2219,7 +2540,6 @@ class AppInventory:
         app: App,
         *,
         remove_repo: bool,
-        version_specifier: str | None,
         venv: str | None,
         warned_methods: set[str],
     ) -> int:
@@ -2234,7 +2554,6 @@ class AppInventory:
                 app.name,
                 record,
                 remove_repo=remove_repo,
-                version_specifier=version_specifier,
                 venv=venv,
                 warned_methods=warned_methods,
             )
@@ -2265,7 +2584,7 @@ class AppInventory:
                 'uninstall',
                 app,
                 selected_method,
-                lambda: self._uninstall_via_named_manager(app, selected_method, remove_repo=remove_repo, version_specifier=version_specifier, venv=venv),
+                lambda: self._uninstall_via_named_manager(app, selected_method, remove_repo=remove_repo, venv=venv),
             )
             if status != SCRIPT_OK:
                 return status
@@ -2285,7 +2604,6 @@ class AppInventory:
         record: InstallRecord,
         *,
         remove_repo: bool,
-        version_specifier: str | None,
         venv: str | None,
         warned_methods: set[str],
     ) -> int:
@@ -2315,7 +2633,6 @@ class AppInventory:
                 dict(record.manager or {}),
                 record.package or app_name,
                 remove_repo=remove_repo,
-                version_specifier=version_specifier,
                 venv=venv if venv is not None else record.venv,
             ),
         )
@@ -2326,7 +2643,6 @@ class AppInventory:
         orphan: InstallRecord,
         *,
         remove_repo: bool,
-        version_specifier: str | None,
         venv: str | None,
         warned_methods: set[str],
     ) -> int:
@@ -2342,7 +2658,6 @@ class AppInventory:
             orphan.name,
             orphan,
             remove_repo=remove_repo,
-            version_specifier=version_specifier,
             venv=venv,
             warned_methods=warned_methods,
         )

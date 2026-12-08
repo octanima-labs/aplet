@@ -203,12 +203,28 @@ apps:
     - npm
     category: [development, javascript, runtimes]
     tags: [javascript, cli, runtime]
+    # Node.js versions, as nvm names them. Only the nvm installer honours
+    # them; the Windows installer installs the default version only.
+    versions:
+      latest: node
+      lts: lts/*
+      '24':
+      '22':
+      '20':
     managers:
     installers:
       macos_linux:
-        - cmd:
-          - 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/{{cmd:curl -s "https://api.github.com/repos/nvm-sh/nvm/releases/latest" | jq -r ".tag_name"}}/install.sh | bash'
-          - nvm install latest
+        - cmd: |
+            export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+            if [ ! -s "$NVM_DIR/nvm.sh" ]; then
+              NVM_TAG="$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
+              curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_TAG:-master}/install.sh" | bash
+            fi
+            # nvm.sh is not written for 'set -e'.
+            set +e
+            . "$NVM_DIR/nvm.sh"
+            set -e
+            nvm install {{app:version}}
       win:
         - cmd:
           - "irm https://community.chocolatey.org/install.ps1|iex"
@@ -480,7 +496,7 @@ apps:
     tags: [cli, ai, specification]
     managers:
       npm:
-        candidate: '@fission-ai/openspec@latest'
+        candidate: '@fission-ai/openspec'
     installers:
     dependencies: ['nodejs']
   pycharm:

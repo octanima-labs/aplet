@@ -115,7 +115,7 @@ class TestInstallFlow:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'ubuntu', 'debian'})
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, **kwargs: None)
-        monkeypatch.setattr(api, '_run_installer', lambda app, installer_name: modules.runners.SCRIPT_OK)
+        monkeypatch.setattr(api, '_run_installer', lambda app, installer_name, version=None: modules.runners.SCRIPT_OK)
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, provenance.get('method'))))
         calls = []

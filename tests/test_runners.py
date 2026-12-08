@@ -260,5 +260,6 @@ class TestInstallPlaceholder:
 
     def test_actions_without_placeholders_are_untouched(self, modules):
         action = modules.runners.Action('cmd', ['echo {{cmd:date}}'])
+        context = modules.placeholders.ScriptContext(app_name='tool', kind='installer')
 
-        assert action.with_install_context(None, app_name='tool') is action
+        assert action.expanded(context) is action

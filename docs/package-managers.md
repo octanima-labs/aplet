@@ -33,6 +33,23 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | winget | `winget source update` | `winget upgrade --id ID --exact` for each target, or `winget upgrade --all` |
 | choco, gitnest | nothing | not supported |
 
+## Exact versions
+
+`aplet install APP@VERSION` installs an exact version through the managers that support it. Each manager receives its value from [`managers.<manager>.versions`](inventory.md#versions), otherwise the version name:
+
+| Manager | Command for version `V` |
+|---|---|
+| apt | `apt-get install -y PKG=V` |
+| zypper | `zypper install PKG=V` |
+| dnf, yum | `dnf install -y PKG-V`, `yum install -y PKG-V` |
+| choco | `choco install -y PKG --version V` |
+| winget | `winget install --id ID --exact --version V` |
+| npm | `npm install -g PKG@V` (a tag already in `candidate`, such as `@latest`, is replaced) |
+| pip, pipx | `pip install PKG==V`, `pipx install PKG==V` |
+| gitnest | the release tagged `V` |
+
+pacman, yay, brew, scoop, flatpak, and snap install only `latest`, so Aplet skips them when another version is requested. An exact version needs a `candidate` that names one package. The distribution managers can install only versions their repositories still carry; when the version is gone, the install fails with the manager's error and nothing is recorded.
+
 ## Manager bootstrap
 
 A package manager that is missing on the host can be installed first, when an inventory app provides it. The app named like the manager provides it (the bundled `gitnest` app provides the `gitnest` manager), and so does an app that lists it in [`provides`](inventory.md#provided-managers) (the bundled `nodejs` app provides `npm`). Such a manager is **bootstrappable** while its provider is not installed and can be installed on this host, directly or by bootstrapping another manager first.
@@ -90,8 +107,8 @@ apps:
     managers:
       gitnest:
         candidate: github/astral-sh/uv       # PROVIDER/OWNER/REPO, required
-        # tag: 0.9.0                         # default: latest stable release
         # asset: '*musl*.tar.gz'             # an extension (.tar.gz) or a file name pattern
+        # versions: {'0.9': 0.9.0}           # version name to release tag
         # links: ['uv:uv', 'uvx:uvx']        # NAME:PATH launchers; none when absent
   glab:
     managers:
@@ -106,7 +123,7 @@ apps:
 gitnest fields:
 
 - `candidate` is required and names the repository as `PROVIDER/OWNER/REPO`. The app-level `candidate` is not used for gitnest.
-- `tag` selects a release; without it gitnest uses the latest stable release. Tags may contain `/`.
+- The release is the [requested version](inventory.md#versions): its `managers.gitnest.versions` value, otherwise the version name, is the release tag; `latest` uses the latest stable release. Tags may contain `/`. To pin a release, declare it in `versions` and set it as `default_version`. The former `tag` key is rejected with an error pointing to `versions`.
 - `asset` narrows the asset: an extension such as `.tar.gz`, `.AppImage`, or `.zip`, or a quoted pattern such as `'*musl*.tar.gz'`. Without it, gitnest's own `assets.<os>.preferred_extensions` setting (`gitnest config`) chooses the kind.
 - `links` lists launchers as `NAME:PATH` (path inside the extracted app). Without `links`, no launcher or menu shortcut is created.
 
@@ -142,10 +159,11 @@ neovim-nightly:
 
 # After
 neovim-nightly:
+  versions: [nightly]
+  default_version: nightly
   managers:
     gitnest:
       candidate: github/neovim/neovim
-      tag: nightly
       asset: .AppImage
 ```
 
@@ -181,13 +199,14 @@ apps:
         candidate: Git.Git      # exact WinGet package ID, required
         # source: winget        # winget (default), msstore, or another configured source
         # scope: user           # user or machine; WinGet's default when absent
-        # version: '2.47.1'     # exact version, quoted; latest when absent
+        # versions: {'2': '2.47.1'}  # version name to exact WinGet version
 ```
 
 winget fields:
 
 - `candidate` is required and is the exact package ID (`winget search NAME` shows it). The app-level `candidate` is not used for winget.
-- `source`, `scope`, and `version` are optional. Quote `version` so YAML keeps it as text.
+- `source` and `scope` are optional.
+- A [requested version](inventory.md#versions) reaches WinGet as `--version`: its `managers.winget.versions` value, otherwise the version name. Quote versions so YAML keeps them as text. The former `version` key is rejected with an error pointing to `versions`.
 
 ### Behavior
 
@@ -285,7 +304,6 @@ apps:
     managers:
       pip:
         candidate: PyYAML
-        # version: 1.1.1
         # venv: ~/.venvs/demo
 ```
 
@@ -293,11 +311,11 @@ pip notes:
 
 - pip does not use Aplet-managed repo or GPG configuration.
 - Inventory-driven pip installs never upgrade other packages.
-- `version` and `venv` are both optional inventory fields.
+- `venv` is an optional inventory field. A [requested version](inventory.md#versions) installs as `PKG==VERSION`; the former `version` key is rejected with an error pointing to `versions`.
 - When `venv` is set and missing, Aplet creates the parent directories and runs `python -m venv <path>` before installing or upgrading.
 - If `venv` is omitted, Aplet runs plain system `pip`, which may fail on hosts that block system-level installs.
-- `version` is only applied automatically when exactly one target is being installed or upgraded; inline target specifiers like `pkg==1.2.3` are preserved as-is.
+- The library call `Pip.install(TARGET, version=V)` pins `V` only when exactly one target is given; targets that already carry a specifier such as `pkg==1.2.3` are kept as written.
 - `Pip.upgrade()` is implemented but inventory-managed installs intentionally do not call it.
 - `Pip.upgrade()` with no targets runs `pip install --upgrade pip`.
 - The CLI supports `--venv PATH` on `aplet install` and `aplet uninstall`; it is honored only for pip-managed targets and ignored with a warning for other methods.
-- The CLI also supports inline pip-style target specifiers such as `aplet install pyyaml==6.0.3` or `aplet install requests>=2.31`; those specifiers only affect pip-managed targets and are ignored by other managers.
+- The CLI takes exact versions as `aplet install pyyaml@6.0.3`. Pip-style specifiers such as `pyyaml==6.0.3` or `requests>=2.31` are rejected with a hint to use `APP@VERSION`; version ranges are not supported.

@@ -85,6 +85,8 @@ class _PackageManager:
     # 'always', 'repo_changed' (only when add_repo() reports a new or changed
     # repo), or 'never' (the manager fetches what the install needs itself).
     UPDATE_BEFORE_INSTALL: Literal['always', 'repo_changed', 'never'] = 'never'
+    # Whether install_target() can install an exact version (see versioned_target()).
+    SUPPORTS_VERSION: bool = False
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
@@ -270,8 +272,37 @@ class _PackageManager:
         return None
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
-        cls.install(candidate)
+    def _reject_version(cls, version: str | None) -> None:
+        """Raise when an exact ``version`` is requested from a manager that cannot install one."""
+        if version is not None and not cls.SUPPORTS_VERSION:
+            raise ValueError(f"[-] {cls.NAME} cannot install a specific version")
+
+    @classmethod
+    def _single_package(cls, candidate: str) -> str:
+        """Return ``candidate`` when it names one package; an exact version needs exactly one."""
+        tokens = shlex.split(candidate)
+        if len(tokens) != 1 or tokens[0].startswith('-'):
+            raise ValueError(f"[-] {cls.NAME} can install a specific version only of a single package, not '{candidate}'")
+        return tokens[0]
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return the install target for exactly ``version`` of ``candidate`` (shell-quoted).
+
+        Managers with :attr:`SUPPORTS_VERSION` override this with their own
+        syntax, such as ``pkg=1.2`` for apt.
+
+        Raises:
+            ValueError: The manager cannot install a specific version, or
+                ``candidate`` names more than one package.
+        """
+        cls._reject_version(version)
+        raise NotImplementedError(f"{cls.NAME} has no exact-version syntax")
+
+    @classmethod
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        """Install ``candidate``; exactly ``version`` when given, the newest otherwise."""
+        cls.install(candidate if version is None else cls.versioned_target(candidate, version))
     
     def uninstall(*targets) -> Never:
         """Runs the package manager command to uninstall target app(s)"""
@@ -288,6 +319,7 @@ class Apt(_PackageManager):
     NAME: str = 'apt'
     REQUIRES_ELEVATION: bool = True
     UPDATE_BEFORE_INSTALL = 'always'
+    SUPPORTS_VERSION = True
     KEYRING_DIR: Path = Path('/etc/apt/keyrings')
     SOURCES_DIR: Path = Path('/etc/apt/sources.list.d')
 
@@ -382,6 +414,11 @@ class Apt(_PackageManager):
     def install(*targets):
         """Runs the package manager install command to install target app"""
         Apt._run_cmd(f"apt-get install -y {' '.join(targets)}", trace=Apt._install_trace(targets))
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``PKG=VERSION``, apt's exact-version syntax."""
+        return ut.Shell.quote(f"{cls._single_package(candidate)}={version}")
 
     def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
@@ -713,7 +750,8 @@ class Yay(_PackageManager):
         cls._run_cmd(f"yay -S --noconfirm --needed {' '.join(targets)}", trace=cls._install_trace(targets))
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        cls._reject_version(version)
         cls.install(candidate)
 
     @classmethod
@@ -958,6 +996,12 @@ class Yum(_RpmRepoManager):
         
     TARGET_PLARFORMS: list[str] = ['CentOS']
     NAME: str = 'yum'
+    SUPPORTS_VERSION = True
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``PKG-VERSION``, yum's exact-version syntax."""
+        return ut.Shell.quote(f"{cls._single_package(candidate)}-{version}")
 
     def update():
         """Refresh yum's repository metadata (``yum makecache``); installed packages keep their versions."""
@@ -980,6 +1024,12 @@ class Dnf(_RpmRepoManager):
         
     TARGET_PLARFORMS: list[str] = ['Fedora']
     NAME: str = 'dnf'
+    SUPPORTS_VERSION = True
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``PKG-VERSION``, dnf's exact-version syntax."""
+        return ut.Shell.quote(f"{cls._single_package(candidate)}-{version}")
 
     def update():
         """Refresh dnf's repository metadata (``dnf makecache``); installed packages keep their versions."""
@@ -1003,6 +1053,12 @@ class Zypper(_RpmRepoManager):
     TARGET_PLARFORMS: list[str] = ['openSUSE']
     NAME: str = 'zypper'
     REPO_DIR: Path = Path('/etc/zypp/repos.d')
+    SUPPORTS_VERSION = True
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``PKG=VERSION``, zypper's exact-version syntax."""
+        return ut.Shell.quote(f"{cls._single_package(candidate)}={version}")
 
     def update():
         """Refresh zypper's repositories (``zypper refresh``); installed packages keep their versions."""
@@ -1138,6 +1194,12 @@ class _WindowsPackageManager(_PackageManager):
 class Choco(_WindowsPackageManager):
 
     NAME: str = 'choco'
+    SUPPORTS_VERSION = True
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``PKG --version VERSION``, Chocolatey's exact-version syntax."""
+        return f"{ut.Shell.quote(cls._single_package(candidate))} --version {ut.Shell.quote(version)}"
 
     def _list_sources() -> list[dict[str, str]]:
         entries: list[dict[str, str]] = []
@@ -1323,9 +1385,11 @@ class Winget(_WindowsPackageManager):
 
     An inventory entry names the exact WinGet package ID as ``candidate``
     (for example ``Git.Git``) with optional ``source`` (``winget`` when
-    absent), ``scope`` (``user`` or ``machine``), and ``version``. The app-level
-    candidate is never used. Every call matches the ID exactly, runs silently
-    without prompts, and accepts the package and source agreements.
+    absent) and ``scope`` (``user`` or ``machine``). The app-level candidate is
+    never used. A requested version reaches WinGet as ``--version`` (see
+    ``managers.winget.versions`` in the inventory). Every call matches the ID
+    exactly, runs silently without prompts, and accepts the package and source
+    agreements.
 
     WinGet reports outcomes as HRESULT exit codes. Commands run through
     PowerShell, which reduces a native exit code to ``1``, so each command ends
@@ -1348,7 +1412,8 @@ class Winget(_WindowsPackageManager):
 
     NAME: str = 'winget'
     UPDATE_BEFORE_INSTALL = 'never'
-    ENTRY_KEYS = frozenset({'candidate', 'source', 'scope', 'version'})
+    SUPPORTS_VERSION = True
+    ENTRY_KEYS = frozenset({'candidate', 'source', 'scope'})
     SCOPES = frozenset({'user', 'machine'})
     DEFAULT_SOURCE = 'winget'
     NON_INTERACTIVE = '--silent --disable-interactivity --accept-package-agreements --accept-source-agreements'
@@ -1374,20 +1439,25 @@ class Winget(_WindowsPackageManager):
         """Check a ``winget`` inventory entry.
 
         Raises:
-            TypeError: ``source`` or ``version`` is not a string.
+            TypeError: ``source`` is not a string.
             ValueError: ``candidate`` is missing or empty, ``scope`` is not
-                ``user`` or ``machine``, or the entry has unknown keys.
+                ``user`` or ``machine``, the entry uses the removed
+                ``version`` key, or it has unknown keys.
         """
+        if 'version' in entry:
+            raise ValueError(
+                "[-] 'version' is no longer supported: declare app 'versions' and 'default_version', "
+                "and map them with 'managers.winget.versions' when WinGet needs another value"
+            )
         unknown = sorted(set(entry) - cls.ENTRY_KEYS)
         if unknown:
             raise ValueError(f"[-] Unknown key(s): {', '.join(unknown)}; allowed: {', '.join(sorted(cls.ENTRY_KEYS))}")
         candidate = entry.get('candidate')
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValueError("[-] 'candidate' is required and names the exact WinGet package ID (for example Git.Git)")
-        for key in ('source', 'version'):
-            value = entry.get(key)
-            if value is not None and (not isinstance(value, str) or not value.strip()):
-                raise TypeError(f"[-] '{key}' must be a non-empty string (quote version numbers)")
+        source = entry.get('source')
+        if source is not None and (not isinstance(source, str) or not source.strip()):
+            raise TypeError("[-] 'source' must be a non-empty string")
         scope = entry.get('scope')
         if scope is not None and scope not in cls.SCOPES:
             raise ValueError(f"[-] 'scope' must be one of: {', '.join(sorted(cls.SCOPES))}; got '{scope}'")
@@ -1474,17 +1544,18 @@ class Winget(_WindowsPackageManager):
             cls._install_one(target)
 
     @classmethod
-    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False) -> None:
+    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None) -> None:
         """Install the package the ``winget`` entry names; ``force`` reinstalls it when already installed.
 
         ``candidate`` (the app-level candidate) is ignored: the package ID
-        comes only from the entry's own ``candidate``.
+        comes only from the entry's own ``candidate``. ``version`` installs
+        that exact package version; the newest when ``None``.
         """
         cls._install_one(
             target_mgr['candidate'],
             source=target_mgr.get('source'),
             scope=target_mgr.get('scope'),
-            version=target_mgr.get('version'),
+            version=version,
             force=force,
         )
 
@@ -1774,7 +1845,8 @@ class Flatpak(_PackageManager):
         )
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        cls._reject_version(version)
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         cls.install(str(config['candidate']), remote_name=str(config['remote_name']), user=bool(config['user']))
 
@@ -1810,6 +1882,7 @@ class Npm(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'npm'
+    SUPPORTS_VERSION = True
 
     @staticmethod
     def _global_flag(global_install: bool) -> str:
@@ -1865,8 +1938,14 @@ class Npm(_PackageManager):
         cls._run_cmd(cmd.rstrip(), trace=cls._install_trace(targets))
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
-        cls.install(candidate, global_install=True)
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``NAME@VERSION``; a tag or version already in ``candidate`` is replaced."""
+        return ut.Shell.quote(f"{cls._installed_name(cls._single_package(candidate))}@{version}")
+
+    @classmethod
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        """Install ``candidate`` globally; exactly ``version`` (``NAME@VERSION``) when given."""
+        cls.install(candidate if version is None else cls.versioned_target(candidate, version), global_install=True)
 
     @classmethod
     def uninstall(cls, *targets, global_install: bool = True) -> Never:
@@ -1917,7 +1996,21 @@ class Pip(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'pip'
+    SUPPORTS_VERSION = True
     VERSION_OPERATORS = ('==', '>=', '<=', '~=', '!=', '<', '>')
+
+    @classmethod
+    def validate_entry(cls, entry: dict) -> None:
+        """Check a ``pip`` inventory entry.
+
+        Raises:
+            ValueError: The entry uses the removed ``version`` key.
+        """
+        if 'version' in entry:
+            raise ValueError(
+                "[-] 'version' is no longer supported: declare app 'versions' and 'default_version', "
+                "and map them with 'managers.pip.versions' when pip needs another value"
+            )
 
     @classmethod
     def _normalize_target_mgr(
@@ -1931,17 +2024,12 @@ class Pip(_PackageManager):
         if require_candidate and not effective_candidate:
             raise ValueError("[-] Pip manager entries require 'candidate'")
 
-        version = target_mgr.get('version')
-        if version is not None and not isinstance(version, str):
-            raise TypeError("[-] Pip manager field 'version' must be a string")
-
         venv = target_mgr.get('venv')
         if venv is not None and not isinstance(venv, str):
             raise TypeError("[-] Pip manager field 'venv' must be a string")
 
         return {
             'candidate': effective_candidate,
-            'version': version,
             'venv': venv,
         }
 
@@ -1954,12 +2042,6 @@ class Pip(_PackageManager):
         if version is None or cls._target_has_version_specifier(target):
             return target
         return f'{target}=={version}'
-
-    @classmethod
-    def _target_with_version_specifier(cls, target: str, version_specifier: str | None = None) -> str:
-        if version_specifier is None or cls._target_has_version_specifier(target):
-            return target
-        return f'{cls._package_name_for_show(target)}{version_specifier}'
 
     @classmethod
     def _targets_for_install(cls, targets: tuple[str, ...], version: str | None = None) -> list[str]:
@@ -2070,15 +2152,20 @@ class Pip(_PackageManager):
         target_mgr: dict[str, str],
         candidate: str,
         force: bool = False,
-        version_specifier: str | None = None,
+        version: str | None = None,
         venv: str | None = None,
     ) -> None:
+        """Install the entry's package, exactly ``version`` (``PKG==VERSION``) when given.
+
+        ``venv`` (the ``--venv`` option) wins over the entry's ``venv``.
+        """
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
-        effective_candidate = cls._target_with_version_specifier(str(config['candidate']), version_specifier=version_specifier)
+        package = str(config['candidate'])
+        if version is not None:
+            package = f"{cls._package_name_for_show(package)}=={version}"
         cls.install(
-            effective_candidate,
+            package,
             venv=venv if venv is not None else (str(config['venv']) if config['venv'] is not None else None),
-            version=str(config['version']) if config['version'] is not None else None,
         )
 
     @classmethod
@@ -2097,14 +2184,12 @@ class Pip(_PackageManager):
         cls,
         target_mgr: dict[str, str],
         candidate: str,
-        version_specifier: str | None = None,
         venv: str | None = None,
     ) -> None:
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         cls.uninstall(
-            str(config['candidate']),
+            cls._package_name_for_show(str(config['candidate'])),
             venv=venv if venv is not None else (str(config['venv']) if config['venv'] is not None else None),
-            version=str(config['version']) if config['version'] is not None else None,
         )
 
     @classmethod
@@ -2183,7 +2268,8 @@ class Snap(_PackageManager):
         cls._run_cmd(f"snap install {flag_prefix}{' '.join(targets)}", trace=cls._install_trace(targets))
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        cls._reject_version(version)
         cls.install(candidate, channel=target_mgr.get('channel'), classic=bool(target_mgr.get('classic', False)))
 
     @classmethod
@@ -2219,6 +2305,7 @@ class Pipx(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'pipx'
+    SUPPORTS_VERSION = True
 
     @classmethod
     def _normalize_target_mgr(
@@ -2395,8 +2482,23 @@ class Pipx(_PackageManager):
         )
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
+    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+        """Install the entry's package; exactly ``version`` (``PKG==VERSION``) when given.
+
+        ``force`` reinstalls an installed package; with a version it
+        reinstalls at that version (``pipx install --force``).
+        """
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
+        if version is not None:
+            flags = cls._install_flags(config)
+            if force:
+                flags = f"{flags} --force".strip()
+            cls.install(
+                f"{config['candidate']}=={version}",
+                global_install=bool(config['global']),
+                install_flags=flags,
+            )
+            return
         if force and cls.is_installed_target(target_mgr, candidate) is True:
             cls.reinstall(
                 str(config['candidate']),
@@ -2481,9 +2583,11 @@ class Gitnest(_PackageManager):
 
     An inventory entry names the repository as ``candidate``
     (``PROVIDER/OWNER/REPO``; owners may be nested groups) with optional
-    ``tag``, ``asset`` (an extension such as ``.tar.gz`` or a pattern such as
-    ``*musl*.tar.gz``), and ``links`` (``NAME:PATH`` launchers; none when
-    absent). Aplet calls ``gitnest`` without a shell, with stdin closed so gitnest
+    ``asset`` (an extension such as ``.tar.gz`` or a pattern such as
+    ``*musl*.tar.gz``) and ``links`` (``NAME:PATH`` launchers; none when
+    absent). A requested version is the release tag (see
+    ``managers.gitnest.versions`` in the inventory); the latest stable
+    release when none is requested. Aplet calls ``gitnest`` without a shell, with stdin closed so gitnest
     never asks a question, and reads the documented ``--yaml`` output (schema
     :attr:`SUPPORTED_SCHEMAS`). The manager is available only when gitnest is on
     ``PATH`` with at least :attr:`MIN_VERSION`.
@@ -2507,7 +2611,8 @@ class Gitnest(_PackageManager):
     # The first launch of a freshly installed gitnest can be slow (on Windows the
     # new executable is scanned before it runs); later queries take under a second.
     VERSION_TIMEOUT = 30
-    ENTRY_KEYS = frozenset({'candidate', 'tag', 'asset', 'links'})
+    SUPPORTS_VERSION = True
+    ENTRY_KEYS = frozenset({'candidate', 'asset', 'links'})
     SYSTEM_PACKAGE_MANAGERS = ('apt', 'dnf', 'zypper')
     WINDOWS_INSTALLER_KIND = 'windows_installer'
     _status: GitnestStatus | None = None
@@ -2522,8 +2627,14 @@ class Gitnest(_PackageManager):
         Raises:
             TypeError: A field has the wrong type.
             ValueError: ``candidate`` is missing or not ``PROVIDER/OWNER/REPO``,
-                a link is not ``NAME:PATH``, or the entry has unknown keys.
+                a link is not ``NAME:PATH``, the entry uses the removed
+                ``tag`` key, or it has unknown keys.
         """
+        if 'tag' in entry:
+            raise ValueError(
+                "[-] 'tag' is no longer supported: declare app 'versions' and 'default_version' "
+                "(the version is the release tag), and map them with 'managers.gitnest.versions' when the tag differs"
+            )
         unknown = sorted(set(entry) - cls.ENTRY_KEYS)
         if unknown:
             raise ValueError(f"[-] Unknown key(s): {', '.join(unknown)}; allowed: {', '.join(sorted(cls.ENTRY_KEYS))}")
@@ -2531,11 +2642,9 @@ class Gitnest(_PackageManager):
         if not isinstance(candidate, str) or not candidate.strip():
             raise ValueError("[-] 'candidate' is required and names the repository as PROVIDER/OWNER/REPO")
         cls.split_candidate(candidate)
-        for key in ('tag', 'asset'):
-            value = entry.get(key)
-            if value is not None and (not isinstance(value, str) or not value.strip()):
-                raise TypeError(f"[-] '{key}' must be a non-empty string")
         asset = entry.get('asset')
+        if asset is not None and (not isinstance(asset, str) or not asset.strip()):
+            raise TypeError("[-] 'asset' must be a non-empty string")
         if asset is not None and '/' in asset:
             raise ValueError("[-] 'asset' is an extension such as '.tar.gz' or a file name pattern, without '/'")
         links = entry.get('links')
@@ -2559,16 +2668,20 @@ class Gitnest(_PackageManager):
         return parts[0], '/'.join(parts[1:-1]), parts[-1]
 
     @classmethod
-    def release_target(cls, target_mgr: dict) -> str:
+    def release_target(cls, target_mgr: dict, tag: str | None = None) -> str:
         """Return the gitnest release target for an entry, always in the nested ``REPO/-`` form.
+
+        Args:
+            target_mgr: The ``gitnest`` entry (``candidate`` and optional ``asset``).
+            tag: Release tag; the latest stable release when ``None``.
 
         The ``-`` separator keeps nested groups and tags containing ``/``
         unambiguous; gitnest reads ``github/o/r/-`` like ``github/o/r``.
         """
         target = f"{str(target_mgr['candidate']).strip().strip('/')}/-"
-        for key in ('tag', 'asset'):
-            if target_mgr.get(key):
-                target += f"/{target_mgr[key]}"
+        for part in (tag, target_mgr.get('asset')):
+            if part:
+                target += f"/{part}"
         return target
 
     @staticmethod
@@ -2741,8 +2854,9 @@ class Gitnest(_PackageManager):
             cls.clear_cache()
 
     @classmethod
-    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False) -> InstallResult:
-        return cls._install(cls.release_target(target_mgr), target_mgr.get('links'))
+    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None) -> InstallResult:
+        """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``)."""
+        return cls._install(cls.release_target(target_mgr, tag=version), target_mgr.get('links'))
 
     @classmethod
     def install(cls, *targets: str) -> None:
@@ -2864,9 +2978,9 @@ class PackageManger:
         """Runs the package manager install command to install target app"""
         PackageManger._manager().install(*targets)
 
-    def install_target(target_mgr: dict[str, str], candidate: str, force: bool = False) -> None:
+    def install_target(target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
         """Runs the package manager install command for a manager-specific target config"""
-        PackageManger._manager().install_target(target_mgr, candidate, force=force)
+        PackageManger._manager().install_target(target_mgr, candidate, force=force, version=version)
 
     def uninstall(*targets) -> Never:
         """Runs the package manager command to uninstall target app(s)"""

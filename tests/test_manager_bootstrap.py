@@ -203,7 +203,7 @@ def host(modules, monkeypatch, tmp_path):
         if not fake.install(app, manager_name):
             raise subprocess.CalledProcessError(1, f'{manager_name} install {app.name}')
 
-    def run_installer(self, app, installer_name):
+    def run_installer(self, app, installer_name, version=None):
         return runners.SCRIPT_OK if fake.install(app, installer_name) else runners.SCRIPT_ERROR
 
     monkeypatch.setattr(inventory.AppInventory, '_install_via_named_manager', install_via_manager)

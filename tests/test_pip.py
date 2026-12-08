@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 import shlex
 from types import SimpleNamespace
@@ -92,31 +93,38 @@ class TestPip:
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
 
-        modules.managers.Pip.install_target(
-            {'candidate': 'PyYAML', 'version': '1.1.1', 'venv': '/tmp/demo-venv'},
-            'PyYAML',
-        )
+        modules.managers.Pip.install_target({'candidate': 'PyYAML', 'venv': '/tmp/demo-venv'}, 'PyYAML')
 
         assert commands == [
             "python -m venv /tmp/demo-venv",
-            "source /tmp/demo-venv/bin/activate && pip install PyYAML==1.1.1",
+            "source /tmp/demo-venv/bin/activate && pip install PyYAML",
         ]
 
-    def test_install_target_prefers_cli_specifier_and_venv_override(self, modules, monkeypatch):
+    def test_install_target_pins_the_version_and_prefers_cli_venv(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
 
         modules.managers.Pip.install_target(
-            {'candidate': 'PyYAML', 'version': '1.1.1', 'venv': '/tmp/inventory-venv'},
+            {'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'},
             'PyYAML',
-            version_specifier='>=6.0',
+            version='6.0.3',
             venv='/tmp/cli-venv',
         )
 
         assert commands == [
             'python -m venv /tmp/cli-venv',
-            "source /tmp/cli-venv/bin/activate && pip install 'PyYAML>=6.0'",
+            "source /tmp/cli-venv/bin/activate && pip install PyYAML==6.0.3",
         ]
+
+    def test_legacy_version_key_is_rejected(self, modules):
+        with pytest.raises(ValueError) as exc:
+            modules.inventory.AppInventory().parse_app_item(
+                'pyyaml', {'managers': {'pip': {'candidate': 'PyYAML', 'version': '6.0.3'}}}
+            )
+
+        assert "'pyyaml'" in str(exc.value)
+        assert "'version'" in str(exc.value)
+        assert "'versions'" in str(exc.value)
 
     def test_uninstall_target_prefers_cli_venv_override(self, modules, monkeypatch):
         commands = []
@@ -125,7 +133,6 @@ class TestPip:
         modules.managers.Pip.uninstall_target(
             {'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'},
             'PyYAML',
-            version_specifier='==1.1.1',
             venv='/tmp/cli-venv',
         )
 

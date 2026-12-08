@@ -305,3 +305,24 @@ class TestBundledInventories:
             if action.type == 'patch_file'
         ]
         assert all(isinstance(action.payload, dict) for action in patch_actions)
+
+    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
+    def test_bundled_nodejs_installs_node_versions_through_nvm(self, modules, monkeypatch, filename):
+        path = modules.repo_root.joinpath('aplet', 'resources', filename)
+        inventory = modules.inventory.AppInventory().load(path, strict=True)
+        nodejs = inventory.get_app('nodejs')
+        commands = []
+        monkeypatch.setattr(modules.runners.platform, 'system', lambda: 'Linux')
+        monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: commands.append(command))
+
+        nodejs.installers['macos_linux'].run(
+            app_name='nodejs', manager_map={}, version=modules.runners.VersionContext('lts', 'lts/*')
+        )
+
+        assert nodejs.default_version == 'latest'
+        assert nodejs.declared_version_names() == ['latest', 'lts', '24', '22', '20']
+        assert commands[0].rstrip().endswith("nvm install 'lts/*'")
+        assert '{{' not in commands[0]
+        assert inventory.method_version_skip_reason(nodejs, 'win', '22') is not None
+        assert inventory.method_version_skip_reason(nodejs, 'win', 'latest') is None
+        assert inventory.get_app('openspec').managers['npm'] == {'candidate': '@fission-ai/openspec'}

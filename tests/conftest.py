@@ -61,6 +61,8 @@ def modules(monkeypatch, tmp_path):
     temp_inventory.write_text('### APLET INVENTORY ###\napps: {}\n')
 
     runners = importlib.import_module('aplet.runners')
+    placeholders = importlib.import_module('aplet.placeholders')
+    versions = importlib.import_module('aplet.versions')
     inventory = importlib.import_module('aplet.inventory')
     inventory_file = importlib.import_module('aplet.inventory_file')
     managers = importlib.import_module('aplet.managers')
@@ -76,6 +78,8 @@ def modules(monkeypatch, tmp_path):
         state=state,
         state_path=state_path,
         runners=runners,
+        placeholders=placeholders,
+        versions=versions,
         inventory=inventory,
         inventory_file=inventory_file,
         managers=managers,

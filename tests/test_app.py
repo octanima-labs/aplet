@@ -254,6 +254,7 @@ class TestApp:
 
         assert app.inventory_details() == (
             'demo\n'
+            '  - versions: latest (default)\n'
             '  - managers: None\n'
             '  - installers: None\n'
             '  - uninstallers: None\n'

@@ -386,37 +386,17 @@ class Platform:
 
 
 class Files:
-    PATCH_CMD_TOKEN = '{{cmd:'
 
     @staticmethod
     def expand_path(path: str | Path) -> Path:
         return Path(os.path.expanduser(os.path.expandvars(str(path))))
 
     @staticmethod
-    def _expand_patch_placeholder(line: str) -> str:
-        parts: list[str] = []
-        cursor = 0
-        while True:
-            start = line.find(Files.PATCH_CMD_TOKEN, cursor)
-            if start < 0:
-                parts.append(line[cursor:])
-                return ''.join(parts)
-            parts.append(line[cursor:start])
-            end = line.find('}}', start + len(Files.PATCH_CMD_TOKEN))
-            if end < 0:
-                raise ValueError(f"[-] Malformed patch placeholder in line: {line!r}")
-            command = line[start + len(Files.PATCH_CMD_TOKEN):end]
-            if not command.strip() or Files.PATCH_CMD_TOKEN in command:
-                raise ValueError(f"[-] Malformed patch placeholder in line: {line!r}")
-            output = Shell.run(command).stdout.rstrip('\n')
-            if '\n' in output:
-                raise ValueError(f"[-] Patch placeholder command returned multiple lines: {command}")
-            parts.append(output)
-            cursor = end + 2
-
-    @staticmethod
     def _expand_patch_placeholders(lines: list[str]) -> list[str]:
-        return [Files._expand_patch_placeholder(line) for line in lines]
+        """Expand ``{{cmd:...}}`` in each line (see :func:`aplet.placeholders.expand_commands`)."""
+        from .placeholders import expand_commands
+
+        return [expand_commands(line) for line in lines]
 
     @staticmethod
     def _nearest_existing_parent(path: Path) -> Path:

@@ -1,10 +1,11 @@
 from dataclasses import dataclass
 from pathlib import Path
 import platform
-import re
 import shlex
 
+from . import placeholders as ph
 from . import utils as ut
+from .placeholders import PlaceholderError, ScriptContext
 
 
 logger = ut.get_logger(__name__)
@@ -13,12 +14,22 @@ SCRIPT_ERROR = 1
 SCRIPT_INTERRUPTED = 2
 
 ActionPayload = str | list[str] | dict[str, str]
-INSTALL_PLACEHOLDER = re.compile(r'\{\{install:([^{}]*)\}\}')
-INSTALL_PLACEHOLDER_KEYS = ('destination',)
+
+__all__ = ['Action', 'InstallContext', 'PlaceholderError', 'Probe', 'Script', 'VersionContext']
 
 
-class PlaceholderError(ValueError):
-    """An ``{{install:...}}`` placeholder cannot be expanded for this script."""
+@dataclass(frozen=True)
+class VersionContext:
+    """The version a custom installer installs.
+
+    Attributes:
+        name: Version name, such as ``latest`` or ``20``.
+        value: Fixed or resolved value; expands ``{{app:version}}``. ``None``
+            when the version has no value (``latest`` not declared).
+    """
+
+    name: str
+    value: str | None = None
 
 
 @dataclass(frozen=True)
@@ -29,10 +40,15 @@ class InstallContext:
         method: Manager or custom installer that installed the app.
         destination: Directory the method installed the app into, or ``None``
             when the method reports none. Expands ``{{install:destination}}``.
+        version_name: Version that was installed.
+        version_value: Value the method received, or ``None`` when it
+            received none. Expands ``{{app:version}}``.
     """
 
     method: str
     destination: Path | None = None
+    version_name: str | None = None
+    version_value: str | None = None
 
 
 class Action:
@@ -53,11 +69,12 @@ class Action:
     - Package-manager actions as a space-separated string or a list of package
       names; both are normalized to a list.
 
-    In manager post-install scripts, ``{{install:destination}}`` in ``cmd``
-    steps and ``patch_file`` content expands to the directory the installing
-    manager reported (shell-quoted in ``cmd``, verbatim in ``patch_file``).
-    App-level post-install scripts reject it at inventory load time. See
-    :meth:`with_install_context`.
+    ``cmd`` steps and ``patch_file`` content may use placeholders (see
+    :mod:`aplet.placeholders`): ``{{app:name}}`` everywhere,
+    ``{{app:version}}`` in installers and post-install scripts, and
+    ``{{install:destination}}`` in manager post-install scripts. Values are
+    shell-quoted in ``cmd`` when needed and verbatim in ``patch_file``. See
+    :meth:`expanded`.
 
     Args:
         type: Action type, such as ``cmd``, ``patch_file``, or a package-manager
@@ -123,48 +140,38 @@ class Action:
             return [self._payload['content']]
         return []
 
+    def placeholders(self) -> list[ph.Placeholder]:
+        """Return the ``{{install:...}}`` and ``{{app:...}}`` placeholders of this action, in order."""
+        return [placeholder for text in self._placeholder_texts() for placeholder in ph.find(text)]
+
+    def uses_placeholder(self, namespace: str, key: str | None = None) -> bool:
+        """Return whether this action uses a ``namespace`` placeholder (with ``key``, when given)."""
+        return any(
+            placeholder.namespace == namespace and (key is None or placeholder.key == key)
+            for placeholder in self.placeholders()
+        )
+
     def has_install_placeholder(self) -> bool:
         """Return whether a ``cmd`` step or ``patch_file`` content uses ``{{install:...}}``."""
-        return any(INSTALL_PLACEHOLDER.search(text) for text in self._placeholder_texts())
+        return self.uses_placeholder(ph.INSTALL)
 
-    def with_install_context(self, context: 'InstallContext | None', *, app_name: str) -> 'Action':
-        """Return this action with ``{{install:...}}`` placeholders expanded from ``context``.
+    def expanded(self, context: ScriptContext) -> 'Action':
+        """Return this action with its placeholders expanded for ``context``.
 
         Actions without placeholders are returned unchanged.
 
         Raises:
-            PlaceholderError: ``context`` is ``None`` (the script is not a
-                post-install), the key is unknown, or the installing method
-                reported no destination.
+            PlaceholderError: A placeholder is unknown, unavailable in this
+                kind of script, or has no value for this run.
         """
-        if not self.has_install_placeholder():
+        if not self.placeholders():
             return self
-        if context is None:
-            raise PlaceholderError(
-                "[-] '{{install:destination}}' is available only in manager post-install scripts"
-            )
-
-        def value_for(match: re.Match, quote: bool) -> str:
-            key = match.group(1).strip()
-            if key not in INSTALL_PLACEHOLDER_KEYS:
-                raise PlaceholderError(f"[-] Unknown placeholder '{match.group(0)}' in '{app_name}'")
-            if context.destination is None:
-                raise PlaceholderError(
-                    f"[-] '{match.group(0)}' cannot be expanded for '{app_name}': "
-                    f"method '{context.method}' reports no install destination"
-                )
-            path = str(context.destination)
-            return ut.Shell.quote(path) if quote else path
-
-        def expand(text: str, quote: bool) -> str:
-            return INSTALL_PLACEHOLDER.sub(lambda match: value_for(match, quote), text)
-
         if self._type == 'cmd':
             if isinstance(self._payload, str):
-                return Action('cmd', expand(self._payload, True))
-            return Action('cmd', [expand(step, True) for step in self._payload])
+                return Action('cmd', ph.expand(self._payload, context, quote=True))
+            return Action('cmd', [ph.expand(step, context, quote=True) for step in self._payload])
         patch = dict(self._payload)
-        patch['content'] = expand(patch['content'], False)
+        patch['content'] = ph.expand(patch['content'], context, quote=False)
         return Action('patch_file', patch)
 
     def execute(self, **kwargs) -> None:
@@ -265,6 +272,14 @@ class Script:
         """Return whether any action uses an ``{{install:...}}`` placeholder."""
         return any(action.has_install_placeholder() for action in self.actions)
 
+    def placeholders(self) -> list[ph.Placeholder]:
+        """Return the ``{{install:...}}`` and ``{{app:...}}`` placeholders of every action, in order."""
+        return [placeholder for action in self.actions for placeholder in action.placeholders()]
+
+    def uses_placeholder(self, namespace: str, key: str | None = None) -> bool:
+        """Return whether any action uses a ``namespace`` placeholder (with ``key``, when given)."""
+        return any(action.uses_placeholder(namespace, key) for action in self.actions)
+
     def to_data(self) -> list[dict[str, ActionPayload]]:
         return [action.to_dict() for action in self.actions]
 
@@ -276,22 +291,32 @@ class Script:
         operation: str = 'install',
         label: str | None = None,
         context: InstallContext | None = None,
+        version: VersionContext | None = None,
     ) -> int:
         """Run the actions in order and return a ``SCRIPT_*`` status.
 
         A failing action is reported in one line naming the script, the app,
         and the step; the traceback is logged only at debug level (``-v``).
 
-        ``context`` is given only for post-install scripts; it expands
-        ``{{install:...}}`` placeholders before any step runs, so a
-        placeholder that cannot be expanded fails the script without side
-        effects.
+        Placeholders are expanded before any step runs, so one that cannot be
+        expanded fails the script without side effects.
+
+        Args:
+            app_name: App the script belongs to; expands ``{{app:name}}``.
+            manager_map: Package managers by name, for manager actions.
+            operation: ``install`` or ``uninstall``.
+            label: Script kind shown in messages.
+            context: Given only for post-install scripts: the install that
+                just finished, for ``{{install:...}}`` and ``{{app:version}}``.
+            version: Given for custom installers: the version being
+                installed, for ``{{app:version}}``.
         """
         if label is None:
             label = 'uninstaller' if operation == 'uninstall' else 'installer'
+        script_context = self._script_context(app_name, operation, context, version)
         try:
-            actions = [action.with_install_context(context, app_name=app_name) for action in self.actions]
-        except PlaceholderError as exc:
+            actions = [action.expanded(script_context) for action in self.actions]
+        except ValueError as exc:
             logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}")
             return SCRIPT_ERROR
         total = len(actions)
@@ -311,6 +336,32 @@ class Script:
             logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}")
             logger.debug('Traceback of the failed step', exc_info=True)
             return SCRIPT_ERROR
+
+    def _script_context(
+        self,
+        app_name: str,
+        operation: str,
+        context: InstallContext | None,
+        version: VersionContext | None,
+    ) -> ScriptContext:
+        if context is not None:
+            return ScriptContext(
+                app_name=app_name,
+                kind='post_install',
+                method=context.method,
+                destination=context.destination,
+                version_name=context.version_name,
+                version_value=context.version_value,
+            )
+        if operation == 'uninstall':
+            return ScriptContext(app_name=app_name, kind='uninstaller', method=self.name)
+        return ScriptContext(
+            app_name=app_name,
+            kind='installer',
+            method=self.name,
+            version_name=version.name if version is not None else None,
+            version_value=version.value if version is not None else None,
+        )
 
     @classmethod
     def from_data(
@@ -353,12 +404,28 @@ class Probe:
     def to_data(self) -> list[dict[str, ActionPayload]]:
         return [action.to_dict() for action in self.actions]
 
-    def check(self) -> bool:
-        if any(action.has_install_placeholder() for action in self.actions):
-            logger.error(f"Probe '{self.name}': '{{{{install:destination}}}}' is available only in manager post-install scripts")
+    def placeholders(self) -> list[ph.Placeholder]:
+        """Return the ``{{install:...}}`` and ``{{app:...}}`` placeholders of every action, in order."""
+        return [placeholder for action in self.actions for placeholder in action.placeholders()]
+
+    def check(self, app_name: str | None = None) -> bool:
+        """Return whether every command succeeds.
+
+        Args:
+            app_name: App the probe belongs to; expands ``{{app:name}}``.
+                Defaults to the probe name.
+
+        A placeholder that is unavailable in probes (``{{install:...}}``,
+        ``{{app:version}}``) makes the probe fail before running anything.
+        """
+        context = ScriptContext(app_name=app_name or self.name, kind='probe', method=self.name)
+        try:
+            actions = [action.expanded(context) for action in self.actions]
+        except ValueError as exc:
+            logger.error(f"Probe '{self.name}': {ut.error_text(exc)}")
             return False
         try:
-            for action in self.actions:
+            for action in actions:
                 action.execute(app_name=self.name, manager_map={})
         except Exception:
             return False

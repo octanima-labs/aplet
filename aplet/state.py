@@ -8,7 +8,9 @@ inventory itself stays a human-authored document that install and uninstall
 never modify.
 
 Besides the installed flag, a successful install records its provenance: the
-inventory layer whose definition was used and the install method. For
+inventory layer whose definition was used, the install method, the version
+name installed, and the version value the method received (absent when the
+method received none, such as a manager installing its newest version). For
 package-manager methods it also records the package name and the manager
 settings, so the package can be removed even when no layer defines the app
 anymore.
@@ -22,10 +24,13 @@ File format::
         method: apt
         package: htop
         manager: {}
+        version: latest
       mytool:
         installed: true
         source: user
         method: linux
+        version: '2.0'
+        version_value: v2.0.1
 """
 
 from dataclasses import dataclass, field
@@ -42,7 +47,7 @@ from . import utils as ut
 logger = ut.get_logger(__name__)
 
 STATE_FILE_NAME = 'state.yml'
-PROVENANCE_KEYS = ('source', 'method', 'package', 'manager', 'venv')
+PROVENANCE_KEYS = ('source', 'method', 'package', 'manager', 'venv', 'version', 'version_value')
 
 
 def default_state_path() -> Path:
@@ -63,6 +68,9 @@ class InstallRecord:
         manager: Snapshot of the app's manager settings for ``method``.
             ``None`` for custom installers.
         venv: Virtual environment used for pip installs.
+        version: Version name installed, when recorded.
+        version_value: Version value the method received; ``None`` when
+            unknown (not recorded, or the method received none).
     """
 
     name: str
@@ -72,6 +80,8 @@ class InstallRecord:
     package: str | None = None
     manager: dict | None = field(default=None, compare=False)
     venv: str | None = None
+    version: str | None = None
+    version_value: str | None = None
 
     @property
     def via_manager(self) -> bool:
@@ -124,6 +134,8 @@ class StateStore:
                 package=_optional_str(entry.get('package')),
                 manager=dict(manager) if isinstance(manager, dict) else None,
                 venv=_optional_str(entry.get('venv')),
+                version=_optional_str(entry.get('version')),
+                version_value=_optional_str(entry.get('version_value')),
             )
         return records
 
@@ -153,6 +165,8 @@ class StateStore:
         package: str | None = None,
         manager: dict | None = None,
         venv: str | None = None,
+        version: str | None = None,
+        version_value: str | None = None,
     ) -> None:
         """Record a successful install of ``app_name`` with its provenance.
 
@@ -163,6 +177,9 @@ class StateStore:
             package: Package name passed to the package manager.
             manager: Manager settings used; omit for custom installers.
             venv: Virtual environment used for pip installs.
+            version: Version name installed.
+            version_value: Version value the method received; omitted when
+                ``None`` (unknown).
         """
         apps = self._read_apps()
         entry = apps.get(app_name)
@@ -171,7 +188,15 @@ class StateStore:
             if key not in PROVENANCE_KEYS
         }
         entry['installed'] = True
-        provenance = {'source': source, 'method': method, 'package': package, 'manager': manager, 'venv': venv}
+        provenance = {
+            'source': source,
+            'method': method,
+            'package': package,
+            'manager': manager,
+            'venv': venv,
+            'version': version,
+            'version_value': version_value,
+        }
         entry.update({key: value for key, value in provenance.items() if value is not None})
         apps[app_name] = entry
         self._write({'apps': apps})

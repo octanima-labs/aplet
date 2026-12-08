@@ -154,7 +154,8 @@ class TestEntries:
         assert app.managers['gitnest'] == {'candidate': 'github/astral-sh/uv'}
 
     @pytest.mark.parametrize('entry, field', [
-        ({'tag': 'v1.0'}, 'candidate'),
+        ({'asset': '.tar.gz'}, 'candidate'),
+        ({'candidate': 'github/a/b', 'tag': 'v1.0'}, "'tag' is no longer supported"),
         ({'candidate': 'github/uv'}, 'candidate'),
         ({'candidate': 'github/astral-sh/uv', 'links': ['uv']}, 'NAME:PATH'),
         ({'candidate': 'github/astral-sh/uv', 'asset': 'x/y.tar.gz'}, 'asset'),
@@ -187,15 +188,15 @@ class TestEntries:
         assert api.get_app('htop') is not None
         assert "uses the removed manager 'git'" in caplog.text
 
-    @pytest.mark.parametrize('entry, target', [
-        ({'candidate': 'github/astral-sh/uv'}, 'github/astral-sh/uv/-'),
-        ({'candidate': 'gitlab/group/sub/project'}, 'gitlab/group/sub/project/-'),
-        ({'candidate': 'github/o/r', 'tag': 'cli/v1.2.0'}, 'github/o/r/-/cli/v1.2.0'),
-        ({'candidate': 'github/o/r', 'asset': '*musl*.tar.gz'}, 'github/o/r/-/*musl*.tar.gz'),
-        ({'candidate': 'github/o/r', 'tag': 'v1.2.0', 'asset': '.zip'}, 'github/o/r/-/v1.2.0/.zip'),
+    @pytest.mark.parametrize('entry, tag, target', [
+        ({'candidate': 'github/astral-sh/uv'}, None, 'github/astral-sh/uv/-'),
+        ({'candidate': 'gitlab/group/sub/project'}, None, 'gitlab/group/sub/project/-'),
+        ({'candidate': 'github/o/r'}, 'cli/v1.2.0', 'github/o/r/-/cli/v1.2.0'),
+        ({'candidate': 'github/o/r', 'asset': '*musl*.tar.gz'}, None, 'github/o/r/-/*musl*.tar.gz'),
+        ({'candidate': 'github/o/r', 'asset': '.zip'}, 'v1.2.0', 'github/o/r/-/v1.2.0/.zip'),
     ])
-    def test_release_target_uses_the_nested_form(self, modules, entry, target):
-        assert modules.managers.Gitnest.release_target(entry) == target
+    def test_release_target_uses_the_nested_form(self, modules, entry, tag, target):
+        assert modules.managers.Gitnest.release_target(entry, tag=tag) == target
 
     def test_split_candidate_keeps_nested_owners(self, modules):
         assert modules.managers.Gitnest.split_candidate('gitlab/group/sub/project') == ('gitlab', 'group/sub', 'project')

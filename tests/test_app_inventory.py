@@ -442,6 +442,7 @@ class TestAppInventory:
 
         assert app.inventory_details() == (
             'demo\n'
+            '  - versions: latest (default)\n'
             '  - managers: brew\n'
             '  - installers: None\n'
             '  - uninstallers: None\n'
@@ -833,7 +834,7 @@ class TestAppInventory:
         calls = []
         monkeypatch.setattr(modules.managers, 'INSTALLED_MGR', 'brew')
         monkeypatch.setattr(modules.managers.Brew, 'prepare', staticmethod(lambda target_mgr: calls.append(('prepare', target_mgr.copy()))))
-        monkeypatch.setattr(modules.managers.Brew, 'install_target', staticmethod(lambda target_mgr, candidate, force=False: calls.append(('install', target_mgr.copy(), candidate, force))))
+        monkeypatch.setattr(modules.managers.Brew, 'install_target', staticmethod(lambda target_mgr, candidate, force=False, version=None: calls.append(('install', target_mgr.copy(), candidate, force))))
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
@@ -855,7 +856,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('demo')
 
@@ -873,7 +874,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('demo')
 
@@ -890,7 +891,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('demo', needed=True)
 
@@ -908,7 +909,7 @@ class TestAppInventory:
 
         calls = []
 
-        def install_named(app, manager_name, force=False, version_specifier=None, venv=None):
+        def install_named(app, manager_name, force=False, version=None, venv=None):
             calls.append(app.name)
             if app.name == 'git':
                 raise RuntimeError('dependency failed')
@@ -937,7 +938,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('demo', needed=True)
 
@@ -956,7 +957,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('first', needed=True)
 
@@ -981,8 +982,8 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('manager', app.name, manager_name)))
-        monkeypatch.setattr(api, '_run_installer', lambda app, installer_name: calls.append(('installer', app.name, installer_name)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(('manager', app.name, manager_name)))
+        monkeypatch.setattr(api, '_run_installer', lambda app, installer_name, version=None: calls.append(('installer', app.name, installer_name)))
 
         api.install('demo', installer='linux', needed=True)
 
@@ -1017,7 +1018,7 @@ class TestAppInventory:
         monkeypatch.setattr(
             modules.runners.Script,
             'run',
-            lambda self, *, app_name, manager_map: calls.append((self.name, app_name, sorted(manager_map))),
+            lambda self, *, app_name, manager_map, **kwargs: calls.append((self.name, app_name, sorted(manager_map))),
         )
 
         api.install('demo')
@@ -1028,10 +1029,10 @@ class TestAppInventory:
             ('arch', 'demo', sorted(modules.managers.MANAGERS)),
         ]
 
-    def test_install_resolves_inline_pip_specifier_and_cli_venv(self, modules, monkeypatch):
+    def test_install_passes_requested_version_and_cli_venv_to_pip(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
         app = modules.inventory.App('pyyaml', candidate='PyYAML')
-        app.add_manager('pip', candidate='PyYAML', version='1.1.1', venv='/tmp/inventory-venv')
+        app.add_manager('pip', candidate='PyYAML', venv='/tmp/inventory-venv')
         api.add_app(app)
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['pip'])
         monkeypatch.setattr(modules.managers.Pip, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
@@ -1041,19 +1042,19 @@ class TestAppInventory:
             modules.managers.Pip,
             'install_target',
             staticmethod(
-                lambda target_mgr, candidate, force=False, version_specifier=None, venv=None: calls.append(
-                    (target_mgr.copy(), candidate, force, version_specifier, venv)
+                lambda target_mgr, candidate, force=False, version=None, venv=None: calls.append(
+                    (target_mgr.copy(), candidate, force, version, venv)
                 )
             ),
         )
 
-        api.install('pyyaml==6.0.3', venv='/tmp/cli-venv')
+        api.install('pyyaml@6.0.3', venv='/tmp/cli-venv')
 
         assert calls == [
-            ({'candidate': 'PyYAML', 'version': '1.1.1', 'venv': '/tmp/inventory-venv'}, 'PyYAML', False, '==6.0.3', '/tmp/cli-venv')
+            ({'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'}, 'PyYAML', False, '6.0.3', '/tmp/cli-venv')
         ]
 
-    def test_install_non_pip_ignores_inline_specifier_and_warns_once_for_venv(self, modules, monkeypatch, caplog):
+    def test_install_non_pip_warns_once_for_venv(self, modules, monkeypatch, caplog):
         api = modules.inventory.AppInventory()
         first = modules.inventory.App('demo')
         first.add_manager('brew', candidate='--cask demo')
@@ -1068,16 +1069,16 @@ class TestAppInventory:
         monkeypatch.setattr(
             api,
             '_install_via_named_manager',
-            lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(
-                (app.name, manager_name, force, version_specifier, venv)
+            lambda app, manager_name, force=False, version=None, venv=None: calls.append(
+                (app.name, manager_name, force, version, venv)
             ),
         )
 
-        api.install('demo==1.2.3', 'demo-two>=2.0', venv='/tmp/demo')
+        api.install('demo', 'demo-two', venv='/tmp/demo')
 
         assert calls == [
-            ('demo', 'brew', False, '==1.2.3', '/tmp/demo'),
-            ('demo-two', 'brew', False, '>=2.0', '/tmp/demo'),
+            ('demo', 'brew', False, None, '/tmp/demo'),
+            ('demo-two', 'brew', False, None, '/tmp/demo'),
         ]
         assert caplog.text.count("Ignoring '--venv' for non-pip method 'brew'") == 1
 
@@ -1090,7 +1091,7 @@ class TestAppInventory:
         calls = []
         monkeypatch.setattr(modules.managers, 'INSTALLED_MGR', 'flatpak')
         monkeypatch.setattr(modules.managers.Flatpak, 'prepare', staticmethod(lambda target_mgr: calls.append(('prepare', target_mgr.copy()))))
-        monkeypatch.setattr(modules.managers.Flatpak, 'install_target', staticmethod(lambda target_mgr, candidate, force=False: calls.append(('install', target_mgr.copy(), candidate, force))))
+        monkeypatch.setattr(modules.managers.Flatpak, 'install_target', staticmethod(lambda target_mgr, candidate, force=False, version=None: calls.append(('install', target_mgr.copy(), candidate, force))))
         monkeypatch.setattr(modules.managers.Flatpak, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['flatpak'])
 
@@ -1200,7 +1201,7 @@ class TestAppInventory:
         monkeypatch.setattr(
             api,
             '_install_via_named_manager',
-            lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append((app.name, manager_name, force, version_specifier, venv)),
+            lambda app, manager_name, force=False, version=None, venv=None: calls.append((app.name, manager_name, force, version, venv)),
         )
 
         api.install('demo')
@@ -1216,7 +1217,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: True))
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append((app.name, manager_name, force, version_specifier, venv)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append((app.name, manager_name, force, version, venv)))
 
         api.install('demo')
 
@@ -1236,7 +1237,7 @@ class TestAppInventory:
         )
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
 
         api.install('demo')
 
@@ -1252,7 +1253,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: True))
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append((app.name, manager_name, force, version_specifier, venv)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append((app.name, manager_name, force, version, venv)))
 
         api.install('demo', force=True)
 
@@ -1265,7 +1266,7 @@ class TestAppInventory:
         api.add_app(app)
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
 
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
@@ -1301,7 +1302,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name, manager_name)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(('install', app.name, manager_name)))
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: calls.append(('post_install', app.name, post_install_name)))
 
         api.install('demo')
@@ -1326,7 +1327,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
@@ -1379,7 +1380,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         calls = []
 
-        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None):
+        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None, version=None):
             calls.append(app_name)
             return modules.runners.SCRIPT_ERROR if app_name == 'first' else modules.runners.SCRIPT_OK
 
@@ -1409,7 +1410,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         calls = []
 
-        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None):
+        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None, version=None):
             calls.append(app_name)
             return modules.runners.SCRIPT_INTERRUPTED
 
@@ -1434,7 +1435,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         calls = []
 
-        def install_named(app, manager_name, force=False, version_specifier=None, venv=None):
+        def install_named(app, manager_name, force=False, version=None, venv=None):
             calls.append(app.name)
             raise KeyboardInterrupt()
 
@@ -1470,7 +1471,7 @@ class TestAppInventory:
 
         calls = []
 
-        def run_installer(self, *, app_name, manager_map, operation='install', label=None, context=None):
+        def run_installer(self, *, app_name, manager_map, operation='install', label=None, context=None, version=None):
             calls.append((self.name, label, operation, app_name))
 
         monkeypatch.setattr(modules.runners.Script, 'run', run_installer)
@@ -1497,7 +1498,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: modules.runners.SCRIPT_ERROR)
 
         status = api.install('demo')
@@ -1554,7 +1555,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(('install', app.name)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(('install', app.name)))
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: calls.append(('post_install', app.name, post_install_name)))
 
         api.install('demo', needed=True)
@@ -1581,7 +1582,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['pip'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         monkeypatch.setattr(modules.managers.Pip, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: None)
         monkeypatch.setattr(api, '_run_post_install', lambda app, post_install_name, script, context=None: None)
 
         api.install('demo', venv='.venv')
@@ -1630,7 +1631,7 @@ class TestAppInventory:
         calls = []
         saved = []
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(check_installed))
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append(app.name))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append(app.name))
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
         monkeypatch.setattr(api.state, 'record_uninstall', lambda name: saved.append((name, False)))
 
@@ -1653,7 +1654,7 @@ class TestAppInventory:
         monkeypatch.setattr(
             api,
             '_install_via_named_manager',
-            lambda app, manager_name, force=False, version_specifier=None, venv=None: (_ for _ in ()).throw(
+            lambda app, manager_name, force=False, version=None, venv=None: (_ for _ in ()).throw(
                 subprocess.CalledProcessError(1, 'demo install', stderr='manager stderr')
             ),
         )
@@ -1686,7 +1687,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
         calls = []
 
-        def install_named(app, manager_name, force=False, version_specifier=None, venv=None):
+        def install_named(app, manager_name, force=False, version=None, venv=None):
             calls.append(app.name)
             if app.name == 'first':
                 raise RuntimeError('boom')
@@ -1716,7 +1717,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Brew, 'is_installed_target', staticmethod(lambda target_mgr, candidate: None))
 
         calls = []
-        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version_specifier=None, venv=None: calls.append((app.name, manager_name, force, version_specifier, venv)))
+        monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, force=False, version=None, venv=None: calls.append((app.name, manager_name, force, version, venv)))
 
         api.install('demo')
 
@@ -1911,12 +1912,12 @@ class TestAppInventory:
         monkeypatch.setattr(
             api,
             '_uninstall_via_named_manager',
-            lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: calls.append((app.name, manager_name, remove_repo, version_specifier, venv)),
+            lambda app, manager_name, remove_repo=False, venv=None: calls.append((app.name, manager_name, remove_repo, venv)),
         )
 
         api.uninstall('demo', remove_repo=True)
 
-        assert calls == [('demo', 'brew', True, None, None)]
+        assert calls == [('demo', 'brew', True, None)]
 
     def test_uninstall_runs_preferred_custom_uninstaller(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -1934,7 +1935,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
 
         calls = []
-        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: calls.append(('manager', manager_name)))
+        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, venv=None: calls.append(('manager', manager_name)))
         monkeypatch.setattr(api, '_run_uninstaller', lambda app, uninstaller_name: calls.append(('uninstaller', uninstaller_name)))
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
@@ -1961,7 +1962,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         calls = []
 
-        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None):
+        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None, version=None):
             calls.append(app_name)
             return modules.runners.SCRIPT_ERROR if app_name == 'first' else modules.runners.SCRIPT_OK
 
@@ -1991,7 +1992,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
         calls = []
 
-        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None):
+        def run_script(self, *, app_name, manager_map, operation='install', label=None, context=None, version=None):
             calls.append(app_name)
             return modules.runners.SCRIPT_INTERRUPTED
 
@@ -2015,7 +2016,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         calls = []
 
-        def uninstall_named(app, manager_name, remove_repo=False, version_specifier=None, venv=None):
+        def uninstall_named(app, manager_name, remove_repo=False, venv=None):
             calls.append(app.name)
             raise KeyboardInterrupt()
 
@@ -2029,7 +2030,7 @@ class TestAppInventory:
         assert second.installed is True
         assert 'Uninstall interrupted by user' in caplog.text
 
-    def test_uninstall_resolves_inline_pip_specifier_and_cli_venv(self, modules, monkeypatch):
+    def test_uninstall_passes_cli_venv_to_pip(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
         app = modules.inventory.App('pyyaml', candidate='PyYAML')
         app.add_manager('pip', candidate='PyYAML', venv='/tmp/inventory-venv')
@@ -2041,15 +2042,15 @@ class TestAppInventory:
             modules.managers.Pip,
             'uninstall_target',
             staticmethod(
-                lambda target_mgr, candidate, version_specifier=None, venv=None: calls.append(
-                    (target_mgr.copy(), candidate, version_specifier, venv)
+                lambda target_mgr, candidate, venv=None: calls.append(
+                    (target_mgr.copy(), candidate, venv)
                 )
             ),
         )
 
-        api.uninstall('pyyaml==6.0.3', venv='/tmp/cli-venv')
+        api.uninstall('pyyaml', venv='/tmp/cli-venv')
 
-        assert calls == [({'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'}, 'PyYAML', '==6.0.3', '/tmp/cli-venv')]
+        assert calls == [({'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'}, 'PyYAML', '/tmp/cli-venv')]
 
     def test_uninstall_uses_cleanup_with_remove_repo_flag(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -2076,7 +2077,7 @@ class TestAppInventory:
         app.add_manager('brew', candidate='demo')
         api.add_app(app)
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: None)
+        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, venv=None: None)
 
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
@@ -2122,7 +2123,7 @@ class TestAppInventory:
         app.add_manager('brew', candidate='demo')
         api.add_app(app)
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, version_specifier=None, venv=None: (_ for _ in ()).throw(RuntimeError('boom')))
+        monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda app, manager_name, remove_repo=False, venv=None: (_ for _ in ()).throw(RuntimeError('boom')))
 
         saved = []
         monkeypatch.setattr(api.state, 'record_install', lambda name, **provenance: saved.append((name, True)))
@@ -2147,7 +2148,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         calls = []
 
-        def uninstall_named(app, manager_name, remove_repo=False, version_specifier=None, venv=None):
+        def uninstall_named(app, manager_name, remove_repo=False, venv=None):
             calls.append(app.name)
             if app.name == 'first':
                 raise RuntimeError('boom')

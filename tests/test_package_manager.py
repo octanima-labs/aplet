@@ -39,11 +39,14 @@ class TestPackageManger:
             'DummyManager',
             (),
             {
-                'install_target': staticmethod(lambda target_mgr, candidate, force=False: calls.append((target_mgr.copy(), candidate, force))),
+                'install_target': staticmethod(
+                    lambda target_mgr, candidate, force=False, version=None: calls.append((target_mgr.copy(), candidate, force, version))
+                ),
             },
         )
         monkeypatch.setattr(modules.managers.PackageManger, 'MANAGER', dummy)
 
         modules.managers.PackageManger.install_target({'candidate': 'demo'}, 'demo', force=True)
+        modules.managers.PackageManger.install_target({'candidate': 'demo'}, 'demo', version='1.0')
 
-        assert calls == [({'candidate': 'demo'}, 'demo', True)]
+        assert calls == [({'candidate': 'demo'}, 'demo', True, None), ({'candidate': 'demo'}, 'demo', False, '1.0')]
