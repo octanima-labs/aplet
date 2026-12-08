@@ -17,6 +17,10 @@ their own ``managers.<manager>.versions`` value, or the name (see
 A resolver turns a version into a concrete value when a custom installer
 needs it: the newest release tag of a GitHub, GitLab, or Codeberg project, the
 first ``regex`` match in a fetched URL, or the output of a command.
+
+:func:`compare_versions` tells whether a requested version upgrades,
+downgrades, or matches the installed one, so installs can switch installed
+apps safely.
 """
 
 from dataclasses import dataclass
@@ -58,12 +62,80 @@ class VersionRequest:
 
     Attributes:
         name: Version name, such as ``latest``, ``lts``, or ``3.2.4``.
-        explicit: ``True`` when the user typed it (``APP@VERSION``),
-            ``False`` when it is the app's default version.
+        origin: Where the version comes from, in decreasing precedence:
+            ``cli`` (``APP@VERSION``), ``pin`` (the ``VERSIONS`` setting),
+            or ``default`` (the app's ``default_version``, else ``latest``).
     """
 
     name: str
-    explicit: bool = False
+    origin: str = 'default'
+
+    @property
+    def explicit(self) -> bool:
+        """Whether the user asked for this version (on the command line or with a pin).
+
+        Only explicit versions switch an app that is already installed.
+        """
+        return self.origin != 'default'
+
+
+EQUAL = 'equal'
+UPGRADE = 'upgrade'
+DOWNGRADE = 'downgrade'
+UNKNOWN = 'unknown'
+VERSION_SEPARATORS = re.compile(r'[._+-]')
+
+
+def _numeric_parts(value: str) -> tuple[int, ...] | None:
+    """Return the numeric parts of ``value`` (one leading ``v``/``V`` dropped), or ``None`` when a part is not all digits."""
+    text = value[1:] if value[:1] in ('v', 'V') else value
+    parts = VERSION_SEPARATORS.split(text)
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def compare_versions(
+    recorded_value: str | None,
+    requested_value: str | None,
+    *,
+    recorded_name: str | None = None,
+    requested_name: str | None = None,
+) -> str:
+    """Tell how a requested version relates to the installed one.
+
+    Equal texts are equal. Otherwise each value drops one leading ``v`` or
+    ``V``, splits on ``.``, ``-``, ``_``, and ``+``, and compares as numbers
+    from left to right, missing trailing parts counting as ``0``; a part that
+    is not all digits makes the values not comparable. When a value is
+    unknown (``None``), the direction is not comparable, unless both names
+    are the same version other than ``latest``.
+
+    Args:
+        recorded_value: Value recorded at install time, ``None`` when unknown.
+        requested_value: Value the selected method would receive, ``None``
+            when it receives none.
+        recorded_name: Version name recorded at install time.
+        requested_name: Version name requested now.
+
+    Returns:
+        :data:`EQUAL`, :data:`UPGRADE`, :data:`DOWNGRADE`, or :data:`UNKNOWN`.
+    """
+    if recorded_value is None or requested_value is None:
+        if recorded_name is not None and recorded_name == requested_name and requested_name != LATEST:
+            return EQUAL
+        return UNKNOWN
+    if recorded_value == requested_value:
+        return EQUAL
+    recorded, requested = _numeric_parts(recorded_value), _numeric_parts(requested_value)
+    if recorded is None or requested is None:
+        return UNKNOWN
+    width = max(len(recorded), len(requested))
+    recorded += (0,) * (width - len(recorded))
+    requested += (0,) * (width - len(requested))
+    if recorded == requested:
+        return EQUAL
+    return UPGRADE if requested > recorded else DOWNGRADE
 
 
 @dataclass(frozen=True)

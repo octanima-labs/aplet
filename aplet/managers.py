@@ -87,6 +87,9 @@ class _PackageManager:
     UPDATE_BEFORE_INSTALL: Literal['always', 'repo_changed', 'never'] = 'never'
     # Whether install_target() can install an exact version (see versioned_target()).
     SUPPORTS_VERSION: bool = False
+    # Whether install_target(replace=True) moves an installed package to another
+    # version, older ones included, without removing it first.
+    SWITCH_IN_PLACE: bool = False
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
@@ -300,9 +303,33 @@ class _PackageManager:
         raise NotImplementedError(f"{cls.NAME} has no exact-version syntax")
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
-        """Install ``candidate``; exactly ``version`` when given, the newest otherwise."""
-        cls.install(candidate if version is None else cls.versioned_target(candidate, version))
+    def install_replacing(cls, *targets) -> None:
+        """Install ``targets`` over the installed version, older versions included.
+
+        Managers with :attr:`SWITCH_IN_PLACE` override this when a plain
+        install refuses to change an installed package's version.
+        """
+        cls.install(*targets)
+
+    @classmethod
+    def install_target(
+        cls,
+        target_mgr: dict[str, str],
+        candidate: str,
+        force: bool = False,
+        version: str | None = None,
+        replace: bool = False,
+    ) -> None:
+        """Install ``candidate``; exactly ``version`` when given, the newest otherwise.
+
+        ``replace`` moves an installed package to that version, downgrades
+        included (see :meth:`install_replacing`).
+        """
+        target = candidate if version is None else cls.versioned_target(candidate, version)
+        if replace:
+            cls.install_replacing(target)
+        else:
+            cls.install(target)
     
     def uninstall(*targets) -> Never:
         """Runs the package manager command to uninstall target app(s)"""
@@ -320,6 +347,7 @@ class Apt(_PackageManager):
     REQUIRES_ELEVATION: bool = True
     UPDATE_BEFORE_INSTALL = 'always'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
     KEYRING_DIR: Path = Path('/etc/apt/keyrings')
     SOURCES_DIR: Path = Path('/etc/apt/sources.list.d')
 
@@ -419,6 +447,11 @@ class Apt(_PackageManager):
     def versioned_target(cls, candidate: str, version: str) -> str:
         """Return ``PKG=VERSION``, apt's exact-version syntax."""
         return ut.Shell.quote(f"{cls._single_package(candidate)}={version}")
+
+    @classmethod
+    def install_replacing(cls, *targets) -> None:
+        """Install ``targets`` allowing downgrades (``apt-get install --allow-downgrades``)."""
+        cls._run_cmd(f"apt-get install -y --allow-downgrades {' '.join(targets)}", trace=cls._install_trace(targets))
 
     def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
@@ -750,7 +783,9 @@ class Yay(_PackageManager):
         cls._run_cmd(f"yay -S --noconfirm --needed {' '.join(targets)}", trace=cls._install_trace(targets))
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+    def install_target(
+        cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None, replace: bool = False
+    ) -> None:
         cls._reject_version(version)
         cls.install(candidate)
 
@@ -1054,11 +1089,19 @@ class Zypper(_RpmRepoManager):
     NAME: str = 'zypper'
     REPO_DIR: Path = Path('/etc/zypp/repos.d')
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
 
     @classmethod
     def versioned_target(cls, candidate: str, version: str) -> str:
         """Return ``PKG=VERSION``, zypper's exact-version syntax."""
         return ut.Shell.quote(f"{cls._single_package(candidate)}={version}")
+
+    @classmethod
+    def install_replacing(cls, *targets) -> None:
+        """Install ``targets`` allowing older versions (``zypper install --oldpackage``)."""
+        cls._run_cmd(
+            f"zypper --non-interactive install --oldpackage {' '.join(targets)}", trace=cls._install_trace(targets)
+        )
 
     def update():
         """Refresh zypper's repositories (``zypper refresh``); installed packages keep their versions."""
@@ -1195,11 +1238,20 @@ class Choco(_WindowsPackageManager):
 
     NAME: str = 'choco'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
 
     @classmethod
     def versioned_target(cls, candidate: str, version: str) -> str:
         """Return ``PKG --version VERSION``, Chocolatey's exact-version syntax."""
         return f"{ut.Shell.quote(cls._single_package(candidate))} --version {ut.Shell.quote(version)}"
+
+    @classmethod
+    def install_replacing(cls, *targets) -> None:
+        """Move installed packages to the given versions, downgrades included (``choco upgrade --allow-downgrade``).
+
+        ``choco install`` refuses a package that is already installed.
+        """
+        Choco._run_cmd(f"choco upgrade -y {' '.join(targets)} --allow-downgrade", trace=Choco._install_trace(targets))
 
     def _list_sources() -> list[dict[str, str]]:
         entries: list[dict[str, str]] = []
@@ -1413,6 +1465,7 @@ class Winget(_WindowsPackageManager):
     NAME: str = 'winget'
     UPDATE_BEFORE_INSTALL = 'never'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
     ENTRY_KEYS = frozenset({'candidate', 'source', 'scope'})
     SCOPES = frozenset({'user', 'machine'})
     DEFAULT_SOURCE = 'winget'
@@ -1544,19 +1597,22 @@ class Winget(_WindowsPackageManager):
             cls._install_one(target)
 
     @classmethod
-    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None) -> None:
+    def install_target(
+        cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None, replace: bool = False
+    ) -> None:
         """Install the package the ``winget`` entry names; ``force`` reinstalls it when already installed.
 
         ``candidate`` (the app-level candidate) is ignored: the package ID
         comes only from the entry's own ``candidate``. ``version`` installs
-        that exact package version; the newest when ``None``.
+        that exact package version; the newest when ``None``. ``replace``
+        installs over the installed version (``--force``), older ones included.
         """
         cls._install_one(
             target_mgr['candidate'],
             source=target_mgr.get('source'),
             scope=target_mgr.get('scope'),
             version=version,
-            force=force,
+            force=force or replace,
         )
 
     @classmethod
@@ -1845,7 +1901,9 @@ class Flatpak(_PackageManager):
         )
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+    def install_target(
+        cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None, replace: bool = False
+    ) -> None:
         cls._reject_version(version)
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         cls.install(str(config['candidate']), remote_name=str(config['remote_name']), user=bool(config['user']))
@@ -1883,6 +1941,7 @@ class Npm(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'npm'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
 
     @staticmethod
     def _global_flag(global_install: bool) -> str:
@@ -1943,8 +2002,18 @@ class Npm(_PackageManager):
         return ut.Shell.quote(f"{cls._installed_name(cls._single_package(candidate))}@{version}")
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
-        """Install ``candidate`` globally; exactly ``version`` (``NAME@VERSION``) when given."""
+    def install_target(
+        cls,
+        target_mgr: dict[str, str],
+        candidate: str,
+        force: bool = False,
+        version: str | None = None,
+        replace: bool = False,
+    ) -> None:
+        """Install ``candidate`` globally; exactly ``version`` (``NAME@VERSION``) when given.
+
+        npm replaces an installed version, older ones included, so ``replace`` needs nothing more.
+        """
         cls.install(candidate if version is None else cls.versioned_target(candidate, version), global_install=True)
 
     @classmethod
@@ -1997,6 +2066,7 @@ class Pip(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'pip'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
     VERSION_OPERATORS = ('==', '>=', '<=', '~=', '!=', '<', '>')
 
     @classmethod
@@ -2154,10 +2224,13 @@ class Pip(_PackageManager):
         force: bool = False,
         version: str | None = None,
         venv: str | None = None,
+        replace: bool = False,
     ) -> None:
         """Install the entry's package, exactly ``version`` (``PKG==VERSION``) when given.
 
-        ``venv`` (the ``--venv`` option) wins over the entry's ``venv``.
+        ``venv`` (the ``--venv`` option) wins over the entry's ``venv``. pip
+        replaces an installed version, older ones included, so ``replace``
+        needs nothing more.
         """
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         package = str(config['candidate'])
@@ -2268,7 +2341,9 @@ class Snap(_PackageManager):
         cls._run_cmd(f"snap install {flag_prefix}{' '.join(targets)}", trace=cls._install_trace(targets))
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+    def install_target(
+        cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None, replace: bool = False
+    ) -> None:
         cls._reject_version(version)
         cls.install(candidate, channel=target_mgr.get('channel'), classic=bool(target_mgr.get('classic', False)))
 
@@ -2306,6 +2381,7 @@ class Pipx(_PackageManager):
     TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
     NAME: str = 'pipx'
     SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
 
     @classmethod
     def _normalize_target_mgr(
@@ -2482,16 +2558,24 @@ class Pipx(_PackageManager):
         )
 
     @classmethod
-    def install_target(cls, target_mgr: dict[str, str], candidate: str, force: bool = False, version: str | None = None) -> None:
+    def install_target(
+        cls,
+        target_mgr: dict[str, str],
+        candidate: str,
+        force: bool = False,
+        version: str | None = None,
+        replace: bool = False,
+    ) -> None:
         """Install the entry's package; exactly ``version`` (``PKG==VERSION``) when given.
 
         ``force`` reinstalls an installed package; with a version it
-        reinstalls at that version (``pipx install --force``).
+        reinstalls at that version (``pipx install --force``). ``replace``
+        does the same, so a switch keeps a single version.
         """
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         if version is not None:
             flags = cls._install_flags(config)
-            if force:
+            if force or replace:
                 flags = f"{flags} --force".strip()
             cls.install(
                 f"{config['candidate']}=={version}",
@@ -2854,7 +2938,9 @@ class Gitnest(_PackageManager):
             cls.clear_cache()
 
     @classmethod
-    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None) -> InstallResult:
+    def install_target(
+        cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None, replace: bool = False
+    ) -> InstallResult:
         """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``)."""
         return cls._install(cls.release_target(target_mgr, tag=version), target_mgr.get('links'))
 

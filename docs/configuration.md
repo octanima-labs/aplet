@@ -13,6 +13,7 @@ Aplet works without any config file: every setting has a built-in default. Setti
 
 - A setting missing from a file keeps its value from the level below.
 - A list, such as `INVENTORY_SOURCES` or `PREFERENCE`, comes whole from the highest file that defines it; lists are never merged.
+- A mapping, such as `VERSIONS`, combines per key: your file overrides the system file's entries one by one.
 - A malformed system file is skipped with a warning naming it.
 - Your config file is created the first time something saves it: `aplet conf`, or a command that changes a setting such as `aplet inv source add`.
 
@@ -62,7 +63,27 @@ Nested settings use dotted keys. Nothing is created or opened.
 | `INVENTORY_SOURCES` | only `builtin` | Inventories combined with your user inventory; see below. |
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
+| `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
 | `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
+
+## Version Pins
+
+`VERSIONS` pins apps to a version, so every machine that shares the config installs the same versions without typing them:
+
+```yaml
+VERSIONS:
+  nodejs: '20'        # quote numbers so YAML keeps them as text
+  httpie: 3.2.4
+```
+
+- The version Aplet installs is, in order: `APP@VERSION` on the command line, the pin, the app's `default_version`, then `latest`.
+- A pin follows the same [version rules](inventory.md#versions) as `APP@VERSION`: custom installers install only versions the app declares, and package managers with exact-version support accept any version. When no method can install the pinned version, Aplet installs nothing for that app and says the version comes from `VERSIONS`.
+- Pins apply to dependencies installed with `aplet install --needed`, and to apps installed first to provide a missing package manager. Dependencies that are already installed are never switched to their pin.
+- A pin counts as a version you asked for: `aplet install APP` on an app installed at another version switches it, with the same confirmation and `--force` rules as `APP@VERSION` (see [Install](cli.md#install)).
+- Pins combine per app: your file overrides the system file's pin for the same app, and the pins for other apps still apply.
+- A pin for an app that no inventory defines has no effect.
+- `aplet inv search -d` marks the pinned version on the `versions` line, and `aplet conf --read-only` shows each pin with its origin, for example `VERSIONS.nodejs  20  (user)`.
+- A pin that is not a string version (for example an unquoted number), or a `VERSIONS` value that is not a mapping, makes the config file invalid.
 
 ## Inventory Sources
 

@@ -96,7 +96,7 @@ Which methods can install a version:
 
 An installer that never uses `{{app:version}}` installs the same thing whatever you ask for, so Aplet uses it only for the default version. Aplet picks the first method in preference order that can install the requested version, skipping the others. When none can, it installs nothing for that app and reports the declared versions and why each method was skipped. `managers.<manager>.versions` on a manager that cannot install versions accepts only `latest`.
 
-Dependencies installed with `--needed`, and managers installed first through a [provider](#provided-managers), always install their default version.
+Dependencies installed with `--needed`, and managers installed first through a [provider](#provided-managers), install their [pinned](configuration.md#version-pins) version, else their default version, whatever version you request for the app that needs them. An installed app moves to another version only when you ask for one; see [Switching Versions](cli.md#switching-versions).
 
 `aplet inv search -d` and `aplet inv list --details` show the versions on the `versions` line, with the default marked.
 

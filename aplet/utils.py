@@ -632,7 +632,8 @@ class Config:
     macOS, ``%PROGRAMDATA%`` on Windows), and the user ``config.yaml``
     (``~/.config/aplet/config.yaml`` on Linux and macOS,
     ``%LOCALAPPDATA%\\aplet\\config.yaml`` on Windows). Lists are taken whole
-    from the highest-priority file that defines them. The user file holds only
+    from the highest-priority file that defines them; mappings such as
+    ``VERSIONS`` combine per key. The user file holds only
     the user's overrides and is created when first saved. The user inventory
     lives next to it.
 
@@ -684,12 +685,15 @@ class Config:
         """Return the built-in value of every setting.
 
         ``ICON_OVERRIDES`` declares its empty sections so their structure
-        shows in the commented defaults.
+        shows in the commented defaults. ``VERSIONS`` maps app names to the
+        version installed when none is requested (pins); pins from the system
+        and user files combine per app.
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
             'DEFAULT_PACKAGE_MANAGER': None,
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
+            'VERSIONS': {},
             'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
         }
 
@@ -818,8 +822,38 @@ class Config:
             conf['PREFERENCE'] = list(preference)
         else:
             raise TypeError("[-] Config key 'PREFERENCE' must be a list of strings")
+        conf['VERSIONS'] = cls._normalize_versions(conf.get('VERSIONS'))
         conf['ICON_OVERRIDES'] = Icons.normalize_overrides(conf.get('ICON_OVERRIDES'))
         return conf
+
+    @staticmethod
+    def _normalize_versions(value: object) -> dict[str, str]:
+        """Validate ``VERSIONS``: app name to pinned version name.
+
+        Raises:
+            TypeError: The setting is not a mapping of strings to strings.
+            ValueError: An app name is empty, or a version is not a valid
+                version name (non-empty, without spaces or ``@``).
+        """
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise TypeError("[-] Config key 'VERSIONS' must be a mapping from app name to version")
+        pins: dict[str, str] = {}
+        for app_name, version in value.items():
+            if not isinstance(app_name, str) or not app_name.strip():
+                raise TypeError("[-] Config key 'VERSIONS' must use app names as keys")
+            if not isinstance(version, str):
+                raise TypeError(f"[-] Config key 'VERSIONS.{app_name}' must be a string (quote version numbers)")
+            if not re.fullmatch(r'[^\s@]+', version):
+                raise ValueError(f"[-] Config key 'VERSIONS.{app_name}' has invalid version {version!r}")
+            pins[app_name] = version
+        return pins
+
+    @classmethod
+    def version_pin(cls, app_name: str) -> str | None:
+        """Return the version ``VERSIONS`` pins for ``app_name``, or ``None``."""
+        return (cls.data.get('VERSIONS') or {}).get(app_name)
 
     @classmethod
     def _read(cls, conf: Confease, keys) -> dict[str, object]:

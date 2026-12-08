@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from rich.console import Group
@@ -77,6 +78,44 @@ class TargetError(ValueError):
     """An install or uninstall target is written in a form Aplet does not accept."""
 
 
+@dataclass
+class SwitchPlan:
+    """A planned move of an installed app to another version.
+
+    Attributes:
+        app: App to switch.
+        request: Requested version (from the command line or a pin).
+        method: Method that installs the requested version.
+        value: Version value that method receives, or ``None``.
+        record: Install state recorded for the app, when any.
+        direction: :data:`aplet.versions.UPGRADE`, ``DOWNGRADE``, or ``UNKNOWN``.
+    """
+
+    app: 'App'
+    request: VersionRequest
+    method: str
+    value: str | None
+    record: InstallRecord | None
+    direction: str
+
+    @property
+    def recorded_label(self) -> str:
+        """The installed version as recorded, or ``unknown``."""
+        if self.record is None:
+            return 'unknown'
+        return self.record.version_value or self.record.version or 'unknown'
+
+    @property
+    def requested_label(self) -> str:
+        """The requested version: its value when the method receives one, else its name."""
+        return self.value or self.request.name
+
+    def describe(self) -> str:
+        """Return one line such as ``nodejs: 20.18.0 -> 22.11.0 (upgrade)`` for confirmation lists."""
+        direction = 'not comparable' if self.direction == vs.UNKNOWN else self.direction
+        return f"{self.app.name}: {self.recorded_label} -> {self.requested_label} ({direction})"
+
+
 def parse_target(target: str, *, allow_version: bool = True) -> tuple[str, VersionRequest | None]:
     """Split ``APP@VERSION`` into the app name and the requested version.
 
@@ -114,7 +153,7 @@ def parse_target(target: str, *, allow_version: bool = True) -> tuple[str, Versi
         raise TargetError(f"[-] '{target}' has no version after '@'")
     if not vs.is_version_name(version):
         raise TargetError(f"[-] '{target}' has an invalid version '{version}'")
-    return name, VersionRequest(version, explicit=True)
+    return name, VersionRequest(version, origin='cli')
 
 
 def _format_exception_output(exc: Exception) -> str:
@@ -407,14 +446,24 @@ class App:
         )
 
     def versions_label(self) -> str:
-        """Return the declared version names with the default marked, e.g. ``lts (default), 22, 20``.
+        """Return the declared version names with the default and the pin marked.
 
-        The default comes first when it is not declared (``latest``).
+        For example ``lts (default), 22, 20 (pinned)``. The default comes
+        first when it is not declared (``latest``); a pinned version that is
+        not declared comes last. The pin is read from the ``VERSIONS`` setting.
         """
+        pin = ut.Config.version_pin(self.name)
         names = list(self.versions)
         if self.default_version not in names:
             names.insert(0, self.default_version)
-        return ', '.join(f"{name} (default)" if name == self.default_version else name for name in names)
+        if pin is not None and pin not in names:
+            names.append(pin)
+
+        def label(name: str) -> str:
+            marks = [mark for mark, applies in (('default', name == self.default_version), ('pinned', name == pin)) if applies]
+            return f"{name} ({', '.join(marks)})" if marks else name
+
+        return ', '.join(label(name) for name in names)
 
     def declared_version_names(self) -> list[str]:
         """Return ``latest`` followed by every other declared version name."""
@@ -1502,6 +1551,21 @@ class AppInventory:
         lookup_target, request = parse_target(target, allow_version=allow_version)
         return self._resolve_app(lookup_target), request, lookup_target
 
+    @staticmethod
+    def effective_version(app: App, request: VersionRequest | None = None) -> VersionRequest:
+        """Return the version to install for ``app``.
+
+        In decreasing precedence: ``request`` (``APP@VERSION``), the pin in
+        the ``VERSIONS`` setting, then the app's ``default_version``
+        (``latest`` when unset).
+        """
+        if request is not None:
+            return request
+        pin = ut.Config.version_pin(app.name)
+        if pin is not None:
+            return VersionRequest(pin, origin='pin')
+        return VersionRequest(app.default_version)
+
     def method_version_skip_reason(self, app: App, method: str, version_name: str) -> str | None:
         """Return why ``method`` cannot install ``version_name`` of ``app``, or ``None`` when it can.
 
@@ -1803,14 +1867,15 @@ class AppInventory:
             return BootstrapPlan(manager_name, reason='no provider')
         if self.is_app_installed(provider):
             return BootstrapPlan(manager_name, provider, reason='provider installed')
-        # The provider installs at its default version.
-        if self._select_method(provider, include_installers=True, version_name=provider.default_version) is not None:
+        # The provider installs at its pinned or default version.
+        provider_version = self.effective_version(provider).name
+        if self._select_method(provider, include_installers=True, version_name=provider_version) is not None:
             return BootstrapPlan(manager_name, provider, ok=True)
         cycle = None
         for method in self._ordered_defined_methods(provider):
             if method not in provider.managers:
                 continue
-            if self.method_version_skip_reason(provider, method, provider.default_version) is not None:
+            if self.method_version_skip_reason(provider, method, provider_version) is not None:
                 continue
             sub_plan = self._bootstrap_plan(method, (*visiting, manager_name))
             if sub_plan.ok:
@@ -1851,8 +1916,11 @@ class AppInventory:
             return manager_name, self._bootstrap_plan(manager_name)
         return None, None
 
-    def _version_skip_report(self, app: App, version_name: str) -> str:
-        """Explain why no method installs ``version_name``: declared versions and each skipped method."""
+    def _version_skip_report(self, app: App, version_name: str, origin: str = 'default') -> str:
+        """Explain why no method installs ``version_name``: declared versions and each skipped method.
+
+        ``origin`` ``pin`` adds that the version comes from the ``VERSIONS`` setting.
+        """
         candidates = _dedupe_preserve_order([
             *self._ordered_available_methods(app),
             *self._bootstrap_methods(app),
@@ -1864,7 +1932,8 @@ class AppInventory:
                 label = f"x:{method}" if method in app.installers else method
                 skipped.append(f"{label}: {reason}")
         declared = ', '.join(app.declared_version_names())
-        message = f"No method can install '{app.name}' version '{version_name}'. Declared versions: {declared}"
+        pinned = ' (pinned in the VERSIONS setting)' if origin == 'pin' else ''
+        message = f"No method can install '{app.name}' version '{version_name}'{pinned}. Declared versions: {declared}"
         if skipped:
             message += f". Skipped methods: {'; '.join(skipped)}"
         return message
@@ -2001,12 +2070,15 @@ class AppInventory:
         force: bool = False,
         version: str | None = None,
         venv: str | None = None,
+        replace: bool = False,
     ) -> object:
         """Install ``app`` with ``manager_name`` and return what the manager reports.
 
         Args:
             version: Exact version value for the manager; its newest when ``None``.
             venv: Virtual environment, for pip only.
+            replace: Install over the installed version, downgrades included
+                (managers with ``SWITCH_IN_PLACE``).
 
         Managers that know where they installed the app return an object with a
         ``destination`` attribute (see ``managers.InstallResult``); the others
@@ -2017,9 +2089,10 @@ class AppInventory:
         candidate = self._get_manager_candidate(app, target_mgr)
         manager = managers[manager_name]
         manager.prepare(target_mgr)
+        extra = {'replace': True} if replace else {}
         if manager_name == 'pip':
-            return manager.install_target(target_mgr, candidate, force=force, version=version, venv=venv)
-        return manager.install_target(target_mgr, candidate, force=force, version=version)
+            return manager.install_target(target_mgr, candidate, force=force, version=version, venv=venv, **extra)
+        return manager.install_target(target_mgr, candidate, force=force, version=version, **extra)
 
     def _uninstall_via_named_manager(
         self,
@@ -2252,6 +2325,154 @@ class AppInventory:
         logger.error(message)
         return SCRIPT_ERROR
 
+    def _prepare_switch(
+        self,
+        app: App,
+        method: str,
+        record: InstallRecord | None,
+        *,
+        warned_methods: set[str],
+    ) -> tuple[int, bool]:
+        """Get the installed version of ``app`` out of the way before installing another one through ``method``.
+
+        - Same manager, and it switches in place: nothing to remove; install with ``replace``.
+        - Otherwise a manager install is removed through the recorded manager.
+        - A custom-installer install is removed with the uninstaller of the
+          same name, while the same layer defines the app; without one, the
+          new install goes over it with a warning.
+        - Without a recorded method, a manager that switches in place
+          replaces it; otherwise the new install goes over it with a warning.
+
+        Returns:
+            ``(status, replace)``: ``SCRIPT_OK`` to go on, and whether the
+            manager install must replace the installed version. A removal is
+            recorded as an uninstall, so a failed install afterwards leaves
+            the app recorded as not installed.
+        """
+        managers = _get_managers()
+        selected_manager = managers.get(method) if method in app.managers else None
+        install_over = (
+            f"'{app.name}': installing over the installed version; the previous version may remain on the system"
+        )
+        if record is None or record.method is None:
+            if selected_manager is not None and selected_manager.SWITCH_IN_PLACE:
+                return SCRIPT_OK, True
+            logger.warning(f"{install_over} (no install method was recorded)")
+            return SCRIPT_OK, False
+        if record.method in managers:
+            if record.method == method and selected_manager is not None and selected_manager.SWITCH_IN_PLACE:
+                return SCRIPT_OK, True
+            logger.info(f"Removing '{app.name}' installed through '{record.method}' before switching versions")
+            if record.via_manager:
+                status = self._uninstall_recorded_package(
+                    app.name, record, remove_repo=False, venv=None, warned_methods=warned_methods
+                )
+            elif record.method in app.managers:
+                status, _ = self._run_manager_operation(
+                    'uninstall', app, record.method, lambda: self._uninstall_via_named_manager(app, record.method)
+                )
+            else:
+                logger.warning(f"{install_over} ('{record.method}' settings were not recorded)")
+                return SCRIPT_OK, False
+        elif record.method in app.uninstallers and (record.source is None or record.source == app.source):
+            logger.info(f"Removing '{app.name}' with the uninstaller '{record.method}' before switching versions")
+            status = self._normalize_script_status(self._run_uninstaller(app, record.method))
+        else:
+            logger.warning(f"{install_over} (the custom installer '{record.method}' has no uninstaller)")
+            return SCRIPT_OK, False
+        if status != SCRIPT_OK:
+            if status == SCRIPT_ERROR:
+                logger.error(f"'{app.name}' was not switched: removing the installed version failed")
+            return status, False
+        self._record_uninstall(app)
+        return SCRIPT_OK, False
+
+    def _plan_target(
+        self,
+        app: App,
+        request: VersionRequest,
+        *,
+        installer: str | None,
+        force: bool,
+    ) -> tuple[str, SwitchPlan | None]:
+        """Decide what installing ``request`` of ``app`` means, before anything is installed.
+
+        Returns:
+            ``(kind, plan)`` where ``kind`` is ``install`` (the usual install
+            flow, which also reports an app already installed), ``noop`` (the
+            requested version is installed), ``switch`` (move to another
+            version, pending confirmation), ``refused`` (a downgrade or an
+            unknown direction without ``force``), or ``error`` (the version
+            could not be resolved). ``plan`` describes the switch, when any.
+        """
+        if not request.explicit or not self.is_app_installed(app):
+            return 'install', None
+        if installer is not None:
+            if installer not in app.installers or self.method_version_skip_reason(app, installer, request.name):
+                return 'install', None
+            method = installer
+        else:
+            method, _ = self._select_install_plan(app, version_name=request.name)
+            if method is None:
+                return 'install', None
+        if method in app.managers:
+            value = self.version_value_for(app, method, request.name)
+        else:
+            try:
+                value = self._installer_version_value(app, request.name)
+            except ResolutionError as exc:
+                logger.error(ut.error_text(exc))
+                return 'error', None
+        record = self._state.record(app.name)
+        direction = vs.compare_versions(
+            record.version_value if record is not None else None,
+            value,
+            recorded_name=record.version if record is not None else None,
+            requested_name=request.name,
+        )
+        plan = SwitchPlan(app, request, method, value, record, direction)
+        if direction == vs.EQUAL:
+            return ('install' if force else 'noop'), plan
+        if direction == vs.UPGRADE or force:
+            return 'switch', plan
+        pinned = ' (pinned in the VERSIONS setting)' if request.origin == 'pin' else ''
+        if direction == vs.DOWNGRADE:
+            reason = f"it would downgrade it from {plan.recorded_label} to {plan.requested_label}"
+        elif record is None or record.version_value is None:
+            reason = f"the installed version is unknown ({plan.recorded_label} -> {plan.requested_label})"
+        else:
+            reason = f"versions {plan.recorded_label} and {plan.requested_label} cannot be compared"
+        logger.error(
+            f"Not switching '{app.name}' to version '{request.name}'{pinned}: {reason}; rerun with --force to switch"
+        )
+        return 'refused', plan
+
+    @staticmethod
+    def _confirm_switches(
+        switches: list[SwitchPlan],
+        *,
+        yes: bool,
+        confirm: Callable[[list[SwitchPlan]], bool] | None,
+    ) -> bool:
+        """Ask once whether every planned switch may run.
+
+        ``yes`` approves without asking. Without ``confirm`` (no interactive
+        terminal), nothing is approved and Aplet says how to proceed.
+        """
+        if not switches or yes:
+            return True
+        listed = '; '.join(plan.describe() for plan in switches)
+        if confirm is None:
+            logger.error(
+                f"Switching versions needs confirmation: rerun in an interactive terminal or with --yes. "
+                f"Not switched: {listed}"
+            )
+            return False
+        if confirm(switches):
+            return True
+        logger.warning(f"Version switches declined; nothing was switched: {listed}")
+        return False
+
     @staticmethod
     def _version_suffix(version_name: str, version_value: str | None) -> str:
         """Return `` version NAME (VALUE)`` for messages, or nothing for a plain ``latest``."""
@@ -2284,12 +2505,17 @@ class AppInventory:
         needed: bool = False,
         warned_methods: set[str] | None = None,
         installing: set[str] | None = None,
+        switch: SwitchPlan | None = None,
     ) -> int:
         """Install one app and, with ``needed``, what it is missing.
 
         Args:
-            version: Requested version; the app's default version when ``None``.
-                Dependencies and manager providers always install their default.
+            version: Requested version; when ``None``, the app's pinned or
+                default version (see :meth:`effective_version`). Dependencies
+                and manager providers always install that version.
+            switch: A confirmed switch of the installed app to ``version``:
+                the installed check is skipped and the installed version is
+                removed or replaced first (see :meth:`_prepare_switch`).
         """
         if warned_methods is None:
             warned_methods = set()
@@ -2299,7 +2525,8 @@ class AppInventory:
             logger.warning(f"Dependency cycle detected: {app.name}")
             return SCRIPT_ERROR
 
-        version_name = version.name if version is not None else app.default_version
+        request = self.effective_version(app, version)
+        version_name = request.name
         installing.add(app.name)
         try:
             if installer is not None:
@@ -2313,7 +2540,7 @@ class AppInventory:
             else:
                 selected_method, plan = self._select_install_plan(app, version_name=version_name)
                 if selected_method is None and self._select_install_plan(app)[0] is not None:
-                    logger.error(self._version_skip_report(app, version_name))
+                    logger.error(self._version_skip_report(app, version_name, request.origin))
                     return SCRIPT_ERROR
                 if selected_method is None:
                     logger.warning(f"No installation method available for '{app.name}' on this host")
@@ -2327,20 +2554,21 @@ class AppInventory:
                     if status is not None:
                         return status
 
-            if selected_method in app.managers:
-                status, installed = self._run_manager_operation(
-                    'install',
-                    app,
-                    selected_method,
-                    lambda: self._installed_state_for_method(app, selected_method),
-                )
-                if status != SCRIPT_OK:
-                    return status
-            else:
-                installed = self._installed_state_for_method(app, selected_method)
-            if installed is True and not force:
-                logger.warning(f"'{app.name}' is already installed via '{selected_method}'")
-                return SCRIPT_OK
+            if switch is None:
+                if selected_method in app.managers:
+                    status, installed = self._run_manager_operation(
+                        'install',
+                        app,
+                        selected_method,
+                        lambda: self._installed_state_for_method(app, selected_method),
+                    )
+                    if status != SCRIPT_OK:
+                        return status
+                else:
+                    installed = self._installed_state_for_method(app, selected_method)
+                if installed is True and not force:
+                    logger.warning(f"'{app.name}' is already installed via '{selected_method}'")
+                    return SCRIPT_OK
 
             if selected_method in app.managers:
                 version_value = self.version_value_for(app, selected_method, version_name)
@@ -2374,6 +2602,14 @@ class AppInventory:
                     if status != SCRIPT_OK:
                         return status
 
+            replace = False
+            if switch is not None:
+                status, replace = self._prepare_switch(
+                    app, selected_method, switch.record, warned_methods=warned_methods
+                )
+                if status != SCRIPT_OK:
+                    return status
+
             if selected_method in app.managers:
                 if venv is not None and selected_method != 'pip':
                     self._warn_ignored_venv(selected_method, warned_methods)
@@ -2387,6 +2623,7 @@ class AppInventory:
                         force=force,
                         version=version_value,
                         venv=venv,
+                        **({'replace': True} if replace else {}),
                     ),
                 )
                 if status != SCRIPT_OK:
@@ -2428,6 +2665,8 @@ class AppInventory:
         force: bool = False,
         venv: str | None = None,
         needed: bool = False,
+        yes: bool = False,
+        confirm: Callable[[list[SwitchPlan]], bool] | None = None,
     ) -> int:
         """Install each target with the best method available on this host.
 
@@ -2436,23 +2675,37 @@ class AppInventory:
         app has none, a missing manager that an inventory app provides is
         used instead (see :meth:`manager_provider`).
 
+        Every target is planned before anything is installed. An installed
+        app whose requested version comes from ``APP@VERSION`` or a pin is
+        compared with the recorded version (see
+        :func:`aplet.versions.compare_versions`): the same version changes
+        nothing, an upgrade is a switch, and a downgrade or an unknown
+        direction is a switch only with ``force``. All switches are confirmed
+        once, through ``confirm``, before the targets run in order.
+
         Args:
             targets: App names, optionally as ``APP@VERSION``, or
                 :class:`App` objects, possibly nested in lists. Without a
-                version, each app installs its default version. A target in
-                an unsupported form (such as ``APP==1.0``) fails on its own.
+                version, each app installs its pinned or default version. A
+                target in an unsupported form (such as ``APP==1.0``) fails on
+                its own.
             installer: Custom installer to use instead of choosing a method.
-            force: Reinstall apps that are already installed.
+            force: Reinstall apps that are already installed, and allow
+                downgrades and switches whose direction is unknown.
             venv: Virtual environment for pip-managed targets.
             needed: Install missing dependencies first, and install the
                 provider of a missing manager before the app that needs it.
                 Without it, Aplet installs nothing for such an app and tells
                 the user what is missing.
+            yes: Approve every version switch without asking.
+            confirm: Called once with the planned switches; returns whether
+                they may run. ``None`` means no one can be asked: switches
+                run only with ``yes``.
 
         Returns:
             ``SCRIPT_OK`` when every target succeeded or was skipped,
-            ``SCRIPT_ERROR`` when any failed, ``SCRIPT_INTERRUPTED`` when
-            the user interrupted.
+            ``SCRIPT_ERROR`` when any failed or a switch was refused or not
+            approved, ``SCRIPT_INTERRUPTED`` when the user interrupted.
         """
         flattened = self._flatten_targets(targets)
         if len(flattened) == 0:
@@ -2462,6 +2715,7 @@ class AppInventory:
         installing: set[str] = set()
         self._resolutions = ResolutionCache()
         final_status = SCRIPT_OK
+        planned: list[tuple[App, VersionRequest, str, SwitchPlan | None]] = []
         for target in flattened:
             try:
                 app, version, _lookup_target = self._resolve_target_request(target)
@@ -2472,15 +2726,31 @@ class AppInventory:
             if app is None:
                 logger.warning(f"No match for '{target}'")
                 continue
+            request = self.effective_version(app, version)
+            kind, plan = self._plan_target(app, request, installer=installer, force=force)
+            if kind in ('refused', 'error'):
+                final_status = SCRIPT_ERROR
+            planned.append((app, request, kind, plan))
+        switches = [plan for _, _, kind, plan in planned if kind == 'switch']
+        approved = self._confirm_switches(switches, yes=yes, confirm=confirm)
+        if not approved:
+            final_status = SCRIPT_ERROR
+        for app, request, kind, plan in planned:
+            if kind in ('refused', 'error') or (kind == 'switch' and not approved):
+                continue
+            if kind == 'noop':
+                logger.warning(f"'{app.name}' is already installed at version '{plan.requested_label}'")
+                continue
             status = self._install_app(
                 app,
-                version=version,
+                version=request,
                 installer=installer,
                 force=force,
                 venv=venv,
                 needed=needed,
                 warned_methods=warned_methods,
                 installing=installing,
+                switch=plan if kind == 'switch' else None,
             )
             if status == SCRIPT_INTERRUPTED:
                 return SCRIPT_INTERRUPTED

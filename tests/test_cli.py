@@ -1,3 +1,4 @@
+import pytest
 import json
 import sys
 import yaml
@@ -103,7 +104,7 @@ class TestCLI:
         calls = []
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False):
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
                 calls.append((targets, installer, force, venv, needed))
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'install', '--installer', 'linux', '-f', '--needed', '--venv', '/tmp/demo', 'one', 'two'])
@@ -113,11 +114,39 @@ class TestCLI:
 
         assert calls == [(('one', 'two'), 'linux', True, '/tmp/demo', True)]
 
+    @pytest.mark.parametrize('tty', [True, False])
+    def test_main_install_passes_yes_and_a_prompt_only_on_a_terminal(self, modules, monkeypatch, tty):
+        calls = []
+
+        class FakeInventory:
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
+                calls.append((targets, yes, confirm))
+
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: tty, raising=False)
+        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
+
+        modules.main.main(['install', '-y', 'nodejs@22'])
+
+        assert calls[0][:2] == (('nodejs@22',), True)
+        assert (calls[0][2] is modules.main._confirm_version_switches) is tty
+
+    def test_switch_prompt_lists_every_switch_and_accepts_yes(self, modules, monkeypatch):
+        prompts = []
+        monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: prompts.append(message) or 'y')
+        app = modules.inventory.App('nodejs')
+        plan = modules.inventory.SwitchPlan(
+            app, modules.versions.VersionRequest('22', 'cli'), 'linux', '22.11.0', None, modules.versions.UPGRADE
+        )
+
+        assert modules.main._confirm_version_switches([plan]) is True
+        assert plan.describe() == 'nodejs: unknown -> 22.11.0 (upgrade)'
+        assert prompts == ['Switch these apps to the requested versions? [y/N]:']
+
     def test_main_configures_logging_from_verbosity(self, modules, monkeypatch):
         levels = []
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False):
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
                 return 0
 
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
@@ -134,7 +163,7 @@ class TestCLI:
 
     def test_main_install_returns_inventory_status(self, modules, monkeypatch):
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False):
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
                 return 1
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'install', 'demo'])
@@ -144,7 +173,7 @@ class TestCLI:
 
     def test_main_keyboard_interrupt_returns_interrupted(self, modules, monkeypatch, caplog):
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False):
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
                 raise KeyboardInterrupt()
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'install', 'demo'])

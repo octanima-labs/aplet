@@ -79,6 +79,19 @@ def _require_terminal() -> bool:
     return False
 
 
+def _confirm_version_switches(switches) -> bool:
+    """Ask once whether the listed installed apps may switch versions."""
+    listed = '\n'.join(f"  - {plan.describe()}" for plan in switches)
+    logger.info(f"Version switches:\n{listed}")
+    answer = logger.prompt('Switch these apps to the requested versions? [y/N]:').strip().lower()
+    return answer in {'y', 'yes'}
+
+
+def _switch_confirmation():
+    """Return the prompt for version switches, or ``None`` when no one can answer it (stdin is not a terminal)."""
+    return _confirm_version_switches if sys.stdin.isatty() else None
+
+
 def _report_not_saved() -> int:
     logger.warning('Edit cancelled; no changes were saved')
     return EDIT_CANCELLED
@@ -180,6 +193,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet install firefox\n'
             '  aplet install firefox neovim\n'
             '  aplet install nodejs@20 httpie@3.2.4\n'
+            '  aplet install --force --yes nodejs@20     # downgrade without asking\n'
             '  aplet install poetry --installer pip\n'
             '  aplet install black --venv .venv'
         ),
@@ -195,7 +209,11 @@ def cli_parser() -> ArgumentParser:
         '-i', '--installer', help='use a specific installer backend'
     )
     install_parser.add_argument(
-        '-f', '--force', action='store_true', help='skip prompts or overwrite safeguards'
+        '-f', '--force', action='store_true',
+        help='reinstall installed apps, and allow version downgrades and switches whose direction is unknown',
+    )
+    install_parser.add_argument(
+        '-y', '--yes', action='store_true', help='switch installed apps to other versions without asking'
     )
     install_parser.add_argument(
         '-n', '--needed', action='store_true', help='install missing dependencies and missing package managers before installing targets'
@@ -1067,7 +1085,15 @@ def _main(argv: list[str] | None = None) -> int:
             orphans=orphans,
         )
     elif ARGS.cmd == 'install':
-        return INVENTORY.install(*ARGS.targets, installer=ARGS.installer, force=ARGS.force, venv=ARGS.venv, needed=ARGS.needed)
+        return INVENTORY.install(
+            *ARGS.targets,
+            installer=ARGS.installer,
+            force=ARGS.force,
+            venv=ARGS.venv,
+            needed=ARGS.needed,
+            yes=ARGS.yes,
+            confirm=_switch_confirmation(),
+        )
     elif ARGS.cmd == 'uninstall':
         return INVENTORY.uninstall(*ARGS.targets, remove_repo=ARGS.remove_repo, venv=ARGS.venv)
     return 0
