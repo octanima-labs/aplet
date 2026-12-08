@@ -56,6 +56,7 @@ Aplet currently has adapters for:
 - `brew`
 - `choco`
 - `scoop`
+- `winget`
 - `gitnest` (release assets from GitHub, GitLab, and other forges)
 - `flatpak`
 - `snap`

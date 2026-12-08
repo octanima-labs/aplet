@@ -13,7 +13,7 @@ class TestPackageManagerBase:
         assert selected == 'scoop'
 
     def test_select_installed_manager_falls_back_when_default_missing(self, modules, caplog):
-        selected = modules.managers._select_installed_manager(['choco', 'scoop'], 'winget')
+        selected = modules.managers._select_installed_manager(['choco', 'scoop'], 'nix')
 
         assert selected == 'choco'
         assert "using 'choco'" in caplog.text

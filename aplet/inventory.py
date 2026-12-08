@@ -412,7 +412,7 @@ class App:
     
     def add_manager(self, name: str, force: bool = False, **manager_data):
         """
-        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, flatpak, snap, npm, pip, pipx, gitnest
+        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, brew, choco, scoop, winget, flatpak, snap, npm, pip, pipx, gitnest
         :param manager_data: manager-specific configuration
         :param force: overwrite existing manager configuration
         """

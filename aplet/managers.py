@@ -28,6 +28,7 @@ IMPLEMENTED = {
     'brew',
     'choco',
     'scoop',
+    'winget',
     'gitnest',
     'flatpak',
     'snap',
@@ -1301,6 +1302,261 @@ class Scoop(_WindowsPackageManager):
         return cls._run_cmd(f'scoop list {candidate}', check=False).returncode == 0
 
 
+class WingetError(subprocess.CalledProcessError):
+    """A winget command that ended with a failure exit code.
+
+    Behaves like :class:`subprocess.CalledProcessError`, so the inventory's
+    install and uninstall reporting applies, and adds the HRESULT in hex plus
+    a readable reason (and, for a refused elevation, what to do about it).
+    """
+
+    def __init__(self, returncode: int, cmd: str, reason: str, output: str | None = None, stderr: str | None = None):
+        super().__init__(returncode, cmd, output=output, stderr=stderr)
+        self.reason = reason
+
+    def __str__(self) -> str:
+        return f"winget failed with 0x{self.returncode:08X}: {self.reason}"
+
+
+class Winget(_WindowsPackageManager):
+    """Install Windows apps through WinGet, the package manager that ships with Windows 10 and 11.
+
+    An inventory entry names the exact WinGet package ID as ``candidate``
+    (for example ``Git.Git``) with optional ``source`` (``winget`` when
+    absent), ``scope`` (``user`` or ``machine``), and ``version``. The app-level
+    candidate is never used. Every call matches the ID exactly, runs silently
+    without prompts, and accepts the package and source agreements.
+
+    WinGet reports outcomes as HRESULT exit codes. Commands run through
+    PowerShell, which reduces a native exit code to ``1``, so each command ends
+    with ``exit $LASTEXITCODE``; the code is masked to unsigned 32 bits and
+    mapped to an outcome:
+
+    - ``0``, :attr:`PACKAGE_ALREADY_INSTALLED`, and :attr:`UPDATE_NOT_APPLICABLE`
+      mean the package is installed (install and upgrade succeed).
+    - :attr:`REBOOT_REQUIRED_TO_FINISH` succeeds with a warning that Windows
+      must restart.
+    - :attr:`NO_APPLICATIONS_FOUND` from ``winget list`` means not installed.
+    - Anything else raises :class:`WingetError`; :attr:`ERROR_CANCELLED` (the
+      elevation prompt was declined or could not be shown) carries a hint.
+
+    Installs run no separate source refresh: WinGet refreshes its own source
+    cache. :meth:`update` refreshes it on request and :meth:`upgrade` installs
+    newer versions. WinGet sources are not managed: the repo methods are
+    no-ops.
+    """
+
+    NAME: str = 'winget'
+    UPDATE_BEFORE_INSTALL = 'never'
+    ENTRY_KEYS = frozenset({'candidate', 'source', 'scope', 'version'})
+    SCOPES = frozenset({'user', 'machine'})
+    DEFAULT_SOURCE = 'winget'
+    NON_INTERACTIVE = '--silent --disable-interactivity --accept-package-agreements --accept-source-agreements'
+
+    NO_APPLICATIONS_FOUND = 0x8A150014
+    UPDATE_NOT_APPLICABLE = 0x8A15002B
+    PACKAGE_ALREADY_INSTALLED = 0x8A150061
+    REBOOT_REQUIRED_TO_FINISH = 0x8A150109
+    ERROR_CANCELLED = 0x800704C7
+    INSTALLED_CODES = frozenset({0, PACKAGE_ALREADY_INSTALLED, UPDATE_NOT_APPLICABLE})
+    REASONS = {
+        NO_APPLICATIONS_FOUND: 'no package found with this ID',
+        ERROR_CANCELLED: (
+            'the installer needed administrator rights and the elevation prompt was declined or could not be shown; '
+            "run Aplet from an elevated terminal, or set 'scope: user' when the package supports it"
+        ),
+    }
+
+    # Entry validation
+
+    @classmethod
+    def validate_entry(cls, entry: dict) -> None:
+        """Check a ``winget`` inventory entry.
+
+        Raises:
+            TypeError: ``source`` or ``version`` is not a string.
+            ValueError: ``candidate`` is missing or empty, ``scope`` is not
+                ``user`` or ``machine``, or the entry has unknown keys.
+        """
+        unknown = sorted(set(entry) - cls.ENTRY_KEYS)
+        if unknown:
+            raise ValueError(f"[-] Unknown key(s): {', '.join(unknown)}; allowed: {', '.join(sorted(cls.ENTRY_KEYS))}")
+        candidate = entry.get('candidate')
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise ValueError("[-] 'candidate' is required and names the exact WinGet package ID (for example Git.Git)")
+        for key in ('source', 'version'):
+            value = entry.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise TypeError(f"[-] '{key}' must be a non-empty string (quote version numbers)")
+        scope = entry.get('scope')
+        if scope is not None and scope not in cls.SCOPES:
+            raise ValueError(f"[-] 'scope' must be one of: {', '.join(sorted(cls.SCOPES))}; got '{scope}'")
+
+    # Command execution
+
+    @classmethod
+    def _run_winget(cls, cmd: str, *, trace=None, read: bool = False) -> tuple[int, subprocess.CompletedProcess]:
+        """Run a winget command; return its exit code as an unsigned 32-bit value and the result.
+
+        ``exit $LASTEXITCODE`` makes PowerShell pass winget's own code through.
+        ``trace`` sees the command without that suffix.
+        """
+        full_cmd = f"{cmd}; exit $LASTEXITCODE"
+        if read:
+            result = cls._run_read_cmd(full_cmd, check=False)
+        else:
+            message = trace(cmd) if callable(trace) else trace
+            result = cls._run_cmd(full_cmd, trace=message, check=False)
+        return result.returncode & 0xFFFFFFFF, result
+
+    @classmethod
+    def _raise(cls, code: int, cmd: str, result: subprocess.CompletedProcess) -> Never:
+        raise WingetError(
+            code,
+            cmd,
+            cls.REASONS.get(code, 'see the winget output'),
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+
+    @classmethod
+    def _run_install_like(cls, cmd: str, package_id: str, trace) -> None:
+        """Run an install or upgrade; accept every exit code that leaves ``package_id`` installed."""
+        code, result = cls._run_winget(cmd, trace=trace)
+        if code in cls.INSTALLED_CODES:
+            return
+        if code == cls.REBOOT_REQUIRED_TO_FINISH:
+            logger.warning(f"Windows must restart to finish installing '{package_id}'")
+            return
+        cls._raise(code, cmd, result)
+
+    @classmethod
+    def _run_checked(cls, cmd: str, trace) -> None:
+        """Run a winget command that succeeds only with exit code ``0``."""
+        code, result = cls._run_winget(cmd, trace=trace)
+        if code != 0:
+            cls._raise(code, cmd, result)
+
+    @staticmethod
+    def _id_args(package_id: str) -> str:
+        return f"--id {ut.Shell.quote(package_id)} --exact"
+
+    @classmethod
+    def _install_one(
+        cls,
+        package_id: str,
+        *,
+        source: str | None = None,
+        scope: str | None = None,
+        version: str | None = None,
+        force: bool = False,
+    ) -> None:
+        parts = [
+            'winget install',
+            cls._id_args(package_id),
+            f"--source {ut.Shell.quote(source or cls.DEFAULT_SOURCE)}",
+            cls.NON_INTERACTIVE,
+        ]
+        if scope:
+            parts.append(f"--scope {scope}")
+        if version:
+            parts.append(f"--version {ut.Shell.quote(version)}")
+        if force:
+            parts.append('--force')
+        cls._run_install_like(' '.join(parts), package_id, cls._install_trace([package_id]))
+
+    # Install, uninstall, and installed state
+
+    @classmethod
+    def install(cls, *targets: str) -> None:
+        """Install each exact WinGet package ID from the default source, one command per ID (used by actions)."""
+        for target in targets:
+            cls._install_one(target)
+
+    @classmethod
+    def install_target(cls, target_mgr: dict, candidate: str, force: bool = False) -> None:
+        """Install the package the ``winget`` entry names; ``force`` reinstalls it when already installed.
+
+        ``candidate`` (the app-level candidate) is ignored: the package ID
+        comes only from the entry's own ``candidate``.
+        """
+        cls._install_one(
+            target_mgr['candidate'],
+            source=target_mgr.get('source'),
+            scope=target_mgr.get('scope'),
+            version=target_mgr.get('version'),
+            force=force,
+        )
+
+    @classmethod
+    def uninstall(cls, *targets: str) -> None:
+        """Remove each exact WinGet package ID silently, one command per ID."""
+        for target in targets:
+            cls._run_checked(
+                f"winget uninstall {cls._id_args(target)} --silent --disable-interactivity --accept-source-agreements",
+                cls._uninstall_trace([target]),
+            )
+
+    @classmethod
+    def uninstall_target(cls, target_mgr: dict, candidate: str) -> None:
+        """Remove the package the ``winget`` entry names (the app-level candidate is ignored)."""
+        cls.uninstall(target_mgr['candidate'])
+
+    @classmethod
+    def is_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
+        """Return whether WinGet reports the entry's exact package ID as installed.
+
+        Packages installed outside WinGet count when WinGet recognizes them.
+        Returns ``None`` when WinGet fails for another reason.
+        """
+        package_id = target_mgr['candidate']
+        cmd = f"winget list {cls._id_args(package_id)} --disable-interactivity --accept-source-agreements"
+        code, _ = cls._run_winget(cmd, read=True)
+        if code == 0:
+            return True
+        if code == cls.NO_APPLICATIONS_FOUND:
+            return False
+        logger.debug(f"Unable to query winget for '{package_id}': exit code 0x{code:08X}")
+        return None
+
+    # Sources, upgrades, and repos
+
+    @classmethod
+    def update(cls) -> None:
+        """Refresh WinGet's source data (``winget source update``); installed packages keep their versions."""
+        cls._run_checked('winget source update --disable-interactivity', cls._update_trace)
+
+    @classmethod
+    def upgrade(cls, *targets: str) -> None:
+        """Upgrade each exact WinGet package ID, or every package when no targets are given.
+
+        A package with no newer version counts as upgraded.
+        """
+        if not targets:
+            cls._run_install_like(f"winget upgrade --all {cls.NON_INTERACTIVE}", 'all packages', cls._upgrade_trace)
+            return
+        for target in targets:
+            cls._run_install_like(f"winget upgrade {cls._id_args(target)} {cls.NON_INTERACTIVE}", target, cls._upgrade_trace)
+
+    @classmethod
+    def cleanup(cls, target_mgr: dict, remove_repo: bool = False) -> None:
+        """Do nothing: WinGet sources are not managed by Aplet."""
+
+    @classmethod
+    def list_repos(cls) -> list[str]:
+        """Return no repos: WinGet sources are not managed by Aplet."""
+        ut.Display.print_list()
+        return []
+
+    @classmethod
+    def add_repo(cls, repo: str) -> None:
+        """Do nothing: WinGet sources are not managed by Aplet."""
+
+    @classmethod
+    def remove_repo(cls, target: str | int) -> None:
+        """Do nothing: WinGet sources are not managed by Aplet."""
+
+
 class Flatpak(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['Linux']
@@ -2541,6 +2797,7 @@ MANAGERS = {
     'brew': Brew,
     'choco': Choco,
     'scoop': Scoop,
+    'winget': Winget,
     'flatpak': Flatpak,
     'snap': Snap,
     'npm': Npm,

@@ -129,6 +129,7 @@ PREFERENCE:
 - brew
 - choco
 - scoop
+- winget
 - gitnest
 - npm
 - pip

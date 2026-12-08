@@ -8,7 +8,7 @@ Installing an app never upgrades other installed software or the package manager
 
 - **apt** refreshes its sources (`apt-get update`) before every install.
 - **pacman** syncs its databases (`pacman -Sy`) only when the install has just added a repo or changed an existing one; otherwise it installs against the databases already on the host. Syncing without upgrading is a partial upgrade, which Arch does not support, so the sync is limited to the case where a repo has no usable local database yet; packages from that repo may still pull newer dependencies. When the local databases are stale and a mirror no longer serves a package, the install fails with pacman's error and the host is left as it was: run `pacman -Syu` yourself when you are ready to upgrade.
-- **Every other manager** runs no separate refresh: dnf, yum, and zypper refresh expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
+- **Every other manager** runs no separate refresh: dnf, yum, zypper, and winget refresh expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
 
 In the library API (`aplet.managers`), every adapter separates two operations:
 
@@ -30,6 +30,7 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | pip | nothing | `pip install --upgrade TARGETS`, or pip itself |
 | pipx | nothing | `pipx upgrade TARGETS`, or `pipx upgrade-all` |
 | snap | nothing | `snap refresh [TARGETS]` |
+| winget | `winget source update` | `winget upgrade --id ID --exact` for each target, or `winget upgrade --all` |
 | choco, gitnest | nothing | not supported |
 
 ## Manager bootstrap
@@ -167,6 +168,43 @@ npm notes:
 - Inventory-driven npm installs always use global npm installs.
 - `Npm.prepare()` is intentionally a no-op, so npm installs never upgrade other packages.
 - Local npm install, uninstall, upgrade, and list-installed behavior remain available only through the direct `Npm` wrapper API using `global_install=False`.
+
+## winget
+
+`winget` installs Windows apps through [WinGet](https://learn.microsoft.com/windows/package-manager/winget/), the package manager that ships with Windows 10 (1809 and later) and Windows 11.
+
+```yaml
+apps:
+  git:
+    managers:
+      winget:
+        candidate: Git.Git      # exact WinGet package ID, required
+        # source: winget        # winget (default), msstore, or another configured source
+        # scope: user           # user or machine; WinGet's default when absent
+        # version: '2.47.1'     # exact version, quoted; latest when absent
+```
+
+winget fields:
+
+- `candidate` is required and is the exact package ID (`winget search NAME` shows it). The app-level `candidate` is not used for winget.
+- `source`, `scope`, and `version` are optional. Quote `version` so YAML keeps it as text.
+
+### Behavior
+
+- Every command matches the ID exactly, runs the installer silently without prompts, and accepts the package and source agreements on your behalf.
+- Installing a package that is already installed counts as installed. An install that needs a restart counts as installed, and Aplet warns that Windows must restart to finish it.
+- `aplet install -f APP` reinstalls the package (`winget install --force`).
+- An app counts as installed when WinGet reports its ID as installed (`winget list --id ID --exact`), also when it was installed by hand or by another tool that WinGet recognizes. Uninstalling removes it the same way.
+- Installs run no separate source refresh; WinGet refreshes its own sources.
+- WinGet sources are not managed by Aplet: add custom sources with `winget source add` yourself (it needs administrator rights).
+- Aplet does not elevate winget. Installers that need administrator rights show the Windows elevation prompt; when it is declined or cannot be shown, the install fails with a hint to run Aplet from an elevated terminal or to set `scope: user` when the package supports it.
+- In custom installer and uninstaller actions, a `winget` key takes a list of exact package IDs.
+
+### Order and availability
+
+`winget` ranks after `choco` and `scoop`, both in the default `PREFERENCE` and when Aplet picks the default package manager. A host where you installed Chocolatey or Scoop keeps using them; put `winget` first in `PREFERENCE` to prefer it.
+
+The manager is available when `winget` is on `PATH`. WinGet is missing on Windows Server 2019 and 2022, on some LTSC images, in Windows Sandbox, and for services running as SYSTEM, and a new user profile gets it only a few minutes after the first sign-in. Aplet does not install WinGet.
 
 ## yay
 

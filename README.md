@@ -40,6 +40,7 @@ Important local pages:
 - `brew`
 - `choco`
 - `scoop`
+- `winget`
 - `gitnest` (release assets from GitHub, GitLab, and other forges)
 - `flatpak`
 - `snap`

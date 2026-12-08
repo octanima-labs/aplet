@@ -125,7 +125,7 @@ class TestBundledChain:
         assert pyenv.dependencies == []
         assert all('git' in installer.to_data()[0].get(manager, [])
                    for installer, manager in [(pyenv.installers['arch'], 'pacman'), (pyenv.installers['ubuntu_debian'], 'apt')])
-        assert 'win' in api.get_app('git').installers
+        assert 'winget' in api.get_app('git').managers
         assert list(api.get_app('gitnest').managers) == ['pipx']
         assert api.get_app('nodejs').provides == ['npm']
         assert 'gitnest' in api.get_app('joplin').managers

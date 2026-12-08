@@ -23,7 +23,7 @@ Custom installer actions currently support:
 
 - `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
 - `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
-- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
+- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `winget`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `winget` action takes exact WinGet package IDs and installs each from the `winget` source. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
 
 Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
 
@@ -34,7 +34,7 @@ Package-manager actions accept either a space-separated string or a list of pack
   - openssl
 ```
 
-Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, and `zypper` are automatically executed with `sudo`. `brew`, `scoop`, and `choco` are not auto-elevated.
+Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, and `zypper` are automatically executed with `sudo`. `brew`, `scoop`, `choco`, and `winget` are not auto-elevated.
 
 Actions run in order, and an installer stops at the first action that fails. The failure is reported in one line naming the script, the app, and the step, for example `Installer 'ubuntu' for 'docker' failed at step 6/7 (apt): ...`. Run with `-v` to also log the traceback.
 

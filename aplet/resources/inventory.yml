@@ -10,10 +10,8 @@ apps:
       zypper:
       brew:
       choco:
-    installers:
-      win:
-      - cmd:
-        - 'winget install --id Git.Git --exact --source winget --silent --accept-source-agreements --accept-package-agreements'
+      winget:
+        candidate: Git.Git
   pyenv:
     candidate: pyenv
     category: [development, python, runtimes]
@@ -263,6 +261,8 @@ apps:
       zypper:
       brew:
       scoop:
+      winget:
+        candidate: Flameshot.Flameshot
   sublime-text:
     # wiki: https://www.sublimetext.com/docs/linux_repositories.html
     candidate: sublime-text
@@ -293,6 +293,8 @@ apps:
       scoop:
         bucket_name: "extras"
         candidate: "extras/sublime-text"
+      winget:
+        candidate: SublimeHQ.SublimeText.4
     installers:
   docker:
     candidate: docker
@@ -433,6 +435,8 @@ apps:
       gitnest:
         candidate: github/laurent22/joplin
       choco:
+      winget:
+        candidate: Joplin.Joplin
       flatpak:
         candidate: org.joplinapp.joplin
     installers:
@@ -465,6 +469,8 @@ apps:
         candidate: visual-studio-code-bin
       choco: 
         candidate: vscode
+      winget:
+        candidate: Microsoft.VisualStudioCode
       snap:
         classic: true
     installers:
@@ -503,6 +509,8 @@ apps:
       flatpak:
         candidate: org.keepassxc.KeePassXC
       choco:
+      winget:
+        candidate: KeePassXCTeam.KeePassXC
       brew:
     installers:
   krita:
@@ -551,6 +559,8 @@ apps:
         candidate: org.mozilla.firefox
       brew:
       choco:
+      winget:
+        candidate: Mozilla.Firefox
     installers:
   obs:
     candidate: obs-studio
@@ -561,6 +571,8 @@ apps:
       pacman:
       dnf:
       choco:
+      winget:
+        candidate: OBSProject.OBSStudio
       flatpak:
         candidate: com.obsproject.Studio
       brew:
