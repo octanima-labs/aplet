@@ -557,9 +557,14 @@ apps:
     managers:
       gitnest:
         candidate: github/laurent22/joplin
-        # Windows: the setup executable, not JoplinPortable.exe.
-        asset_name: ['^portable']
         links: [joplin]
+        # Windows: the setup, run per user without questions. The portable build
+        # keeps its notes next to the executable, so an update would leave them
+        # in the old version's directory.
+        windows_installer:
+          asset: '*Setup*.exe'
+          args: /S /currentuser
+          program: Joplin
       brew:
         candidate: --cask joplin
       choco:

@@ -91,17 +91,34 @@ def handoff_document(package_path, manager='apt'):
 
 
 class FakeGitnest:
-    """Answer gitnest invocations from a list of ``(predicate, returncode, document)`` rules, recording argv."""
+    """Answer gitnest invocations from a list of ``(predicate, returncode, document, record)`` rules, recording argv.
+
+    Like gitnest, a successful ``install -D`` that is not a handoff, and a
+    successful ``install --confirm``, record the repository of the last
+    ``install -D`` target, unless the rule says ``record=False``.
+    """
 
     def __init__(self):
         self.calls: list[list[str]] = []
         self.stdin: list[object] = []
         self.rules: list = []
         self.records = list_document()
+        self.target_repo: tuple[str, str, str] | None = None
 
-    def on(self, *words, returncode=0, document=None):
-        self.rules.append((words, returncode, document))
+    def on(self, *words, returncode=0, document=None, record=True):
+        self.rules.append((words, returncode, document, record))
         return self
+
+    def _record(self):
+        if self.target_repo is None:
+            return
+        provider, owner, repo = self.target_repo
+        existing = [
+            (p['name'], o['name'], r['name'], tag['name'], item)
+            for p in self.records['providers'] for o in p['owners'] for r in o['repos']
+            for tag in r['tags'] for item in tag['items']
+        ]
+        self.records = list_document(*existing, (provider, owner, repo, 'v1', {'kind': 'archive'}))
 
     def __call__(self, cmd, **kwargs):
         args = list(cmd[1:])
@@ -109,8 +126,15 @@ class FakeGitnest:
         self.stdin.append(kwargs.get('stdin'))
         if args[:2] == ['list', '--installed']:
             return SimpleNamespace(returncode=0, stdout=yaml.safe_dump(self.records))
-        for words, returncode, document in self.rules:
+        if args[:2] == ['install', '-D']:
+            parts = args[2].split('/-', 1)[0].strip('/').split('/')
+            self.target_repo = (parts[0], '/'.join(parts[1:-1]), parts[-1])
+        for words, returncode, document, record in self.rules:
             if all(word in args for word in words):
+                if returncode == 0 and record and args[0] == 'install':
+                    handoff = isinstance(document, dict) and 'handoff' in document
+                    if '--confirm' in args or not handoff:
+                        self._record()
                 stdout = '' if document is None else yaml.safe_dump(document)
                 return SimpleNamespace(returncode=returncode, stdout=stdout)
         raise AssertionError(f'unexpected gitnest call: {args}')
@@ -121,9 +145,9 @@ class FakeGitnest:
 
 @pytest.fixture
 def gitnest(modules, monkeypatch):
-    """Make gitnest 0.6.0 usable and route every gitnest call to a :class:`FakeGitnest`."""
+    """Make gitnest 0.7.0 usable and route every gitnest call to a :class:`FakeGitnest`."""
     managers = modules.managers
-    managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.6.0', schema=2)
+    managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.7.0', schema=2)
     managers.Gitnest._records = None
     fake = FakeGitnest()
     monkeypatch.setattr(managers.subprocess, 'run', fake)
@@ -228,7 +252,7 @@ class TestAvailability:
         """Let ``Gitnest.status`` run against a fake ``gitnest --yaml --version``."""
         managers = modules.managers
         managers.Gitnest._status = None
-        state = SimpleNamespace(path=GITNEST_PATH, document={'version': '0.6.0', 'yaml_schema': 2}, calls=0)
+        state = SimpleNamespace(path=GITNEST_PATH, document={'version': '0.7.0', 'yaml_schema': 2}, calls=0)
         monkeypatch.setattr(managers.shutil, 'which', lambda name: state.path if name == 'gitnest' else None)
 
         def run(cmd, **kwargs):
@@ -256,7 +280,7 @@ class TestAvailability:
 
     def test_supported_gitnest_is_available_and_queried_once(self, modules, probe):
         assert modules.managers.Gitnest.available_on_host() is True
-        assert modules.managers.Gitnest.version() == '0.6.0'
+        assert modules.managers.Gitnest.version() == '0.7.0'
         assert modules.managers.Gitnest.available_on_host() is True
         assert probe.calls == 1
 
@@ -271,13 +295,13 @@ class TestAvailability:
         probe.document = {'version': '0.3.0', 'yaml_schema': 1}
 
         assert modules.managers.Gitnest.available_on_host() is False
-        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
+        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.3.0 is too old; gitnest 0.7.0 or later is required'
 
-    def test_gitnest_before_name_only_links_is_too_old(self, modules, probe):
-        probe.document = {'version': '0.5.1', 'yaml_schema': 2}
+    def test_gitnest_before_installer_handoffs_is_too_old(self, modules, probe):
+        probe.document = {'version': '0.6.0', 'yaml_schema': 2}
 
         assert modules.managers.Gitnest.available_on_host() is False
-        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.5.1 is too old; gitnest 0.6.0 or later is required'
+        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.6.0 is too old; gitnest 0.7.0 or later is required'
 
     def test_unknown_schema(self, modules, probe):
         probe.document = {'version': '1.0.0', 'yaml_schema': 3}
@@ -291,7 +315,7 @@ class TestAvailability:
         )
 
         assert modules.managers.Gitnest.available_on_host() is False
-        assert '0.6.0 or later is required' in modules.managers.Gitnest.unavailable_reason()
+        assert '0.7.0 or later is required' in modules.managers.Gitnest.unavailable_reason()
 
     def test_other_methods_still_work_without_gitnest(self, modules, monkeypatch):
         api = load_inventory(modules, {
@@ -365,7 +389,7 @@ class TestInstall:
 
         result = modules.managers.Gitnest.install_target({'candidate': 'github/astral-sh/uv'}, 'uv')
 
-        assert gitnest.calls[-1] == ['install', '-D', 'github/astral-sh/uv/-', '--no-links', '--yaml', '-q']
+        assert gitnest.commands("install")[-1] == ['install', '-D', 'github/astral-sh/uv/-', '--no-links', '--yaml', '-q']
         assert gitnest.stdin[-1] is subprocess.DEVNULL
         assert result.destination == tmp_path
 
@@ -374,8 +398,8 @@ class TestInstall:
 
         modules.managers.Gitnest.install_target({'candidate': 'github/astral-sh/uv', 'links': ['uv:uv', 'uvx:uvx']}, 'uv')
 
-        assert gitnest.calls[-1][3:7] == ['-l', 'uv:uv', '-l', 'uvx:uvx']
-        assert '--no-links' not in gitnest.calls[-1]
+        assert gitnest.commands("install")[-1][3:7] == ['-l', 'uv:uv', '-l', 'uvx:uvx']
+        assert '--no-links' not in gitnest.commands("install")[-1]
 
     def test_asset_name_filters_and_name_only_links_are_passed(self, modules, gitnest, tmp_path):
         gitnest.on('install', '-D', document=install_document(tmp_path))
@@ -383,7 +407,7 @@ class TestInstall:
 
         modules.managers.Gitnest.install_target(entry, 'opencode')
 
-        assert gitnest.calls[-1] == [
+        assert gitnest.commands("install")[-1] == [
             'install', '-D', 'github/anomalyco/opencode/-',
             '--asset-name', '^desktop', '--asset-name', '^baseline',
             '-l', 'opencode', '--yaml', '-q',
@@ -395,7 +419,7 @@ class TestInstall:
 
         modules.managers.Gitnest.install_target(entry, 'joplin', version='v3.7.24')
 
-        assert gitnest.calls[-1] == [
+        assert gitnest.commands("install")[-1] == [
             'install', '-D', 'github/laurent22/joplin/-/v3.7.24/*.exe',
             '--asset-name', '^portable', '--no-links', '--yaml', '-q',
         ]
@@ -564,7 +588,7 @@ class TestInfo:
         sysinfo = importlib.import_module('aplet.sysinfo')
         managers = modules.managers
         managers.Gitnest._status = managers.GitnestStatus(
-            path=GITNEST_PATH, version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
+            path=GITNEST_PATH, version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.7.0 or later is required'
         )
         monkeypatch.setattr('shutil.which', lambda name: GITNEST_PATH if name == 'gitnest' else None)
 
@@ -573,7 +597,7 @@ class TestInfo:
         entry = next(item for item in report['package_managers']['managers'] if item['name'] == 'gitnest')
         assert entry['available'] is False
         assert entry['path'] == GITNEST_PATH
-        assert entry['unavailable_reason'] == 'gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
+        assert entry['unavailable_reason'] == 'gitnest 0.3.0 is too old; gitnest 0.7.0 or later is required'
         names = [item['name'] for item in report['package_managers']['managers']]
         assert 'gitnest' in names
         assert 'git' not in names
@@ -589,7 +613,7 @@ class TestInfo:
 
         def run(cmd, **kwargs):
             runs.append(cmd)
-            return SimpleNamespace(returncode=0, stdout='version: 0.6.0\nyaml_schema: 2\n')
+            return SimpleNamespace(returncode=0, stdout='version: 0.7.0\nyaml_schema: 2\n')
 
         monkeypatch.setattr(managers.subprocess, 'run', run)
         monkeypatch.setattr(managers.ut.Shell, 'run', lambda *a, **k: pytest.fail('no manager command expected'))
@@ -636,6 +660,10 @@ class TestBundledInventory:
 
         # yay's release assets name no OS, so gitnest would pick the Linux build on macOS.
         assert 'gitnest' not in api.get_app('yay').managers
+        # joplin's Windows fallback is its setup, run per user; the portable build keeps data in the version.
+        joplin = api.get_app('joplin').managers['gitnest']
+        assert joplin['windows_installer'] == {'asset': '*Setup*.exe', 'args': '/S /currentuser', 'program': 'Joplin'}
+        assert 'asset_name' not in joplin
         # neovim's Windows zip needs the VC++ runtime: a native package everywhere instead.
         assert 'gitnest' not in api.get_app('neovim').managers
         assert {'apt', 'pacman', 'dnf', 'zypper', 'brew', 'winget'} <= set(api.get_app('neovim').managers)
@@ -662,3 +690,253 @@ class TestBundledInventory:
         api = self.bundled(modules)
 
         assert api._select_method(api.get_app('joplin')) == 'brew'
+
+
+def installer_handoff_document(path, url='https://example.com/App-Setup-1.0.exe'):
+    """A gitnest 0.7 ``install -D`` document for a Windows installer handoff."""
+    confirm = f"gitnest install --confirm '{path}' --origin '{url}'"
+    return {
+        'download': {'path': path, 'source_url': url},
+        'handoff': {
+            'kind': 'windows_installer',
+            'package_manager': None,
+            'package_name': None,
+            'installer_command': f"Start-Process -Wait -FilePath '{path}'",
+            'confirm_command': confirm,
+            'command': f"Start-Process -Wait -FilePath '{path}'; {confirm}",
+        },
+    }
+
+
+class FakeInstallerProcess:
+    """Stand-in for the ``Popen`` of a Windows installer: records the command line, exits with ``code`` or hangs."""
+
+    def __init__(self, code=0, hangs=False):
+        self.code, self.hangs = code, hangs
+        self.commands: list[object] = []
+        self.killed = False
+        self.pid = 4242
+
+    def __call__(self, command, **kwargs):
+        assert kwargs.get('stdin') is subprocess.DEVNULL
+        assert not kwargs.get('shell')
+        self.commands.append(command)
+        return self
+
+    def wait(self, timeout=None):
+        if self.hangs and not self.killed:
+            raise subprocess.TimeoutExpired('installer', timeout)
+        return self.code
+
+    def poll(self):
+        return None if self.hangs and not self.killed else self.code
+
+    def kill(self):
+        self.killed = True
+
+
+class TestWindowsInstallerEntries:
+    @pytest.mark.parametrize('installer, field', [
+        ('*Setup*.exe', 'windows_installer'),
+        ({'args': '/S'}, "needs 'asset'"),
+        ({'asset': 'dir/*Setup*.exe'}, 'without'),
+        ({'asset': '.msi', 'args': ''}, "'args'"),
+        ({'asset': '.msi', 'program': 3}, "'program'"),
+        ({'asset': '.msi', 'silent': True}, 'silent'),
+    ])
+    def test_invalid_windows_installer(self, modules, installer, field):
+        with pytest.raises((ValueError, TypeError)) as exc:
+            modules.inventory.AppInventory().parse_app_item(
+                'tool', {'managers': {'gitnest': {'candidate': 'github/o/tool', 'windows_installer': installer}}}
+            )
+
+        assert "'tool'" in str(exc.value)
+        assert field in str(exc.value)
+
+    def test_valid_windows_installer_loads(self, modules):
+        entry = {'candidate': 'github/laurent22/joplin', 'links': ['joplin'],
+                 'windows_installer': {'asset': '*Setup*.exe', 'args': '/S /currentuser', 'program': 'Joplin'}}
+        app = modules.inventory.AppInventory().parse_app_item('joplin', {'managers': {'gitnest': dict(entry)}})
+
+        assert app.managers['gitnest'] == entry
+
+    def test_installer_asset_replaces_asset_on_windows_only(self, modules):
+        gitnest = modules.managers.Gitnest
+        entry = {'candidate': 'github/o/app', 'asset': '.AppImage', 'windows_installer': {'asset': '*Setup*.exe'}}
+
+        assert gitnest.release_target(entry, 'v1', windows=True) == 'github/o/app/-/v1/*Setup*.exe'
+        assert gitnest.release_target(entry, 'v1', windows=False) == 'github/o/app/-/v1/.AppImage'
+        assert gitnest.release_target({'candidate': 'github/o/app'}, windows=True) == 'github/o/app/-'
+
+    def test_install_target_requests_the_installer_on_windows(self, modules, gitnest, monkeypatch, tmp_path):
+        monkeypatch.setattr(modules.managers.Gitnest, '_on_windows', staticmethod(lambda: True))
+        gitnest.on('install', '-D', document=install_document(tmp_path))
+        entry = {'candidate': 'github/laurent22/joplin', 'links': ['joplin'], 'asset_name': ['x64'],
+                 'windows_installer': {'asset': '*Setup*.exe'}}
+
+        modules.managers.Gitnest.install_target(entry, 'joplin')
+
+        assert gitnest.commands('install')[-1][:7] == [
+            'install', '-D', 'github/laurent22/joplin/-/*Setup*.exe', '--asset-name', 'x64', '-l', 'joplin',
+        ]
+
+
+class TestWindowsInstallerHandoff:
+    ENTRY = {'candidate': 'github/laurent22/joplin', 'links': ['joplin'],
+             'windows_installer': {'asset': '*Setup*.exe', 'args': '/S /currentuser', 'program': 'Joplin'}}
+    SETUP = r'C:\Users\u\.gitnest\github\laurent22\joplin\v3.7.24\Joplin-Setup-3.7.24.exe'
+
+    @pytest.fixture
+    def installer(self, modules, monkeypatch):
+        fake = FakeInstallerProcess()
+        monkeypatch.setattr(modules.managers.subprocess, 'Popen', fake)
+        return fake
+
+    def test_setup_runs_with_args_then_is_confirmed_with_program(self, modules, gitnest, installer):
+        url = 'https://github.com/laurent22/joplin/releases/download/v3.7.24/Joplin-Setup-3.7.24.exe'
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP, url))
+        gitnest.on('install', '--confirm', document={'install': {'kind': 'windows_installer'}})
+
+        modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
+
+        assert installer.commands == [f'{self.SETUP} /S /currentuser']
+        assert gitnest.commands('install')[-1] == [
+            'install', '--confirm', self.SETUP, '--origin', url, '--program', 'Joplin', '--yaml', '-q',
+        ]
+
+    def test_msi_runs_through_msiexec_with_args_verbatim(self, modules, gitnest, installer):
+        msi = r'C:\Apps\My Tool\tool-1.0.msi'
+        gitnest.on('install', '-D', document=installer_handoff_document(msi))
+        gitnest.on('install', '--confirm', document={'install': {'kind': 'windows_installer'}})
+        entry = {'candidate': 'github/o/tool', 'windows_installer': {'asset': '.msi', 'args': '/qn INSTALLDIR="C:\\T x"'}}
+
+        modules.managers.Gitnest.install_target(entry, 'tool')
+
+        assert installer.commands == [r'msiexec /i "C:\Apps\My Tool\tool-1.0.msi" /qn INSTALLDIR="C:\T x"']
+        assert '--program' not in gitnest.commands('install')[-1]
+
+    def test_installer_error_is_not_confirmed(self, modules, gitnest, installer):
+        installer.code = 1603
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+
+        with pytest.raises(modules.managers.ManagerError, match='exit code 1603'):
+            modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
+
+        assert not [call for call in gitnest.commands('install') if '--confirm' in call]
+
+    def test_killed_installer_shows_the_hex_code(self, modules, gitnest, installer):
+        installer.code = 4294967295
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+
+        with pytest.raises(modules.managers.ManagerError, match=r'exit code 4294967295 \(0xFFFFFFFF\)'):
+            modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
+
+    def test_installer_that_does_not_finish_is_stopped(self, modules, gitnest, installer):
+        installer.hangs = True
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+
+        with pytest.raises(modules.managers.ManagerError, match='did not finish within 30 minutes'):
+            modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
+
+        assert installer.killed
+        assert not [call for call in gitnest.commands('install') if '--confirm' in call]
+
+    def test_program_not_found_fails(self, modules, gitnest, installer):
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+        gitnest.on('install', '--confirm', returncode=1)
+
+        with pytest.raises(subprocess.CalledProcessError):
+            modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
+
+    def test_without_args_the_install_is_a_manual_step(self, modules, gitnest, installer):
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+        entry = {'candidate': 'github/laurent22/joplin', 'windows_installer': {'asset': '*Setup*.exe'}}
+
+        with pytest.raises(modules.managers.ManualStepRequired) as exc:
+            modules.managers.Gitnest.install_target(entry, 'joplin')
+
+        assert f"Start-Process -Wait -FilePath '{self.SETUP}'" in str(exc.value)
+        assert installer.commands == []
+
+    def test_failures_record_nothing_and_explain_without_traceback(self, modules, gitnest, installer, caplog):
+        installer.code = 1603
+        gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
+        api = load_inventory(modules, {'joplin': {'managers': {'gitnest': dict(self.ENTRY)}}})
+
+        assert api.install('joplin') == modules.runners.SCRIPT_ERROR
+
+        assert 'exit code 1603' in caplog.text
+        assert 'Traceback' not in caplog.text
+        assert modules.state.StateStore().record('joplin') is None
+
+
+class TestRecordCheck:
+    def test_success_without_a_record_fails_and_skips_post_install(self, modules, gitnest, monkeypatch, caplog):
+        gitnest.on('install', '-D', document=install_document('/home/u/.gitnest/github/o/tool/v1'), record=False)
+        commands = []
+        monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: commands.append(command))
+        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
+        api = load_inventory(modules, {'tool': {'managers': {'gitnest': {
+            'candidate': 'github/o/tool', 'post_install': {'linux': [{'cmd': ['echo done']}]},
+        }}}})
+
+        assert api.install('tool') == modules.runners.SCRIPT_ERROR
+
+        assert "no install record for 'github/o/tool'" in caplog.text
+        assert commands == []
+        assert modules.state.StateStore().record('tool') is None
+
+    def test_script_action_target_is_checked_too(self, modules, gitnest):
+        gitnest.on('install', '-D', document=install_document('/tmp/x'), record=False)
+
+        with pytest.raises(modules.managers.ManagerError, match="'github/o/tool'"):
+            modules.managers.Gitnest.install('github/o/tool/-/v1.0/.zip')
+
+
+class TestBatchScripts:
+    @pytest.fixture
+    def windows(self, modules, monkeypatch):
+        managers = modules.managers
+        managers.Gitnest._status = None
+        monkeypatch.setattr(managers.Gitnest, '_on_windows', staticmethod(lambda: True))
+        paths = {'gitnest': r'C:\Users\u\.pyenv\pyenv-win\shims\gitnest.bat'}
+        monkeypatch.setattr(managers.shutil, 'which', lambda name: paths.get(name))
+        queried = []
+
+        def run(cmd, **kwargs):
+            queried.append(cmd[0])
+            return SimpleNamespace(returncode=0, stdout='version: 0.7.0\nyaml_schema: 2\n')
+
+        monkeypatch.setattr(managers.subprocess, 'run', run)
+        return SimpleNamespace(paths=paths, queried=queried)
+
+    def test_batch_script_gives_way_to_the_executable(self, modules, windows):
+        windows.paths['gitnest.exe'] = r'C:\Users\u\.local\bin\gitnest.exe'
+
+        assert modules.managers.Gitnest.available_on_host() is True
+        assert modules.managers.Gitnest.status().path == r'C:\Users\u\.local\bin\gitnest.exe'
+        assert windows.queried == [r'C:\Users\u\.local\bin\gitnest.exe']
+
+    def test_info_shows_the_executable_in_use(self, modules, windows, monkeypatch):
+        windows.paths['gitnest.exe'] = r'C:\Users\u\.local\bin\gitnest.exe'
+        sysinfo = importlib.import_module('aplet.sysinfo')
+        monkeypatch.setattr(sysinfo, '_mask_path', lambda path: path)
+
+        assert sysinfo._manager_path('gitnest', windows.paths['gitnest']) == r'C:\Users\u\.local\bin\gitnest.exe'
+        assert sysinfo._manager_path('apt', '/usr/bin/apt') == '/usr/bin/apt'
+
+    def test_only_a_batch_script_is_unavailable(self, modules, windows):
+        assert modules.managers.Gitnest.available_on_host() is False
+        reason = modules.managers.Gitnest.unavailable_reason()
+        assert 'gitnest.bat' in reason and 'batch script' in reason and 'aplet install gitnest' in reason
+        assert windows.queried == []
+
+    def test_scripts_are_used_elsewhere(self, modules, monkeypatch):
+        managers = modules.managers
+        managers.Gitnest._status = None
+        monkeypatch.setattr(managers.shutil, 'which', lambda name: '/usr/local/bin/gitnest' if name == 'gitnest' else None)
+        monkeypatch.setattr(
+            managers.subprocess, 'run', lambda cmd, **kwargs: SimpleNamespace(returncode=0, stdout='version: 0.7.0\nyaml_schema: 2\n')
+        )
+
+        assert managers.Gitnest.status().path == '/usr/local/bin/gitnest'

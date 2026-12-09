@@ -145,6 +145,15 @@ def _manager_unavailable_reason(name: str) -> str | None:
     return reason_for() if reason_for is not None else None
 
 
+def _manager_path(name: str, located: str | None) -> str | None:
+    """Return the executable a manager runs: its own choice when it makes one (gitnest), else ``located``."""
+    from .managers import MANAGERS
+
+    executable_for = getattr(MANAGERS.get(name), 'executable_path', None)
+    chosen = executable_for() if located is not None and executable_for is not None else None
+    return chosen or located
+
+
 def _package_managers_section(include_versions: bool) -> dict:
     located = ut.Platform.locate_package_managers()
     preference = list(ut.Config.get('PREFERENCE') or ut.Config.DEFAULT_PREFERENCE)
@@ -155,8 +164,8 @@ def _package_managers_section(include_versions: bool) -> dict:
     in_venv = _in_virtualenv()
     managers = []
     for name in ordered:
-        path = located[name]
-        reason = _manager_unavailable_reason(name) if path is not None else None
+        reason = _manager_unavailable_reason(name) if located[name] is not None else None
+        path = _manager_path(name, located[name])
         entry = {
             'name': name,
             'available': path is not None and reason is None,

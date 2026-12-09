@@ -2645,6 +2645,14 @@ class InstallResult:
     destination: Path | None = None
 
 
+class ManagerError(RuntimeError):
+    """A manager operation failed for a known reason; the message explains it without a traceback."""
+
+
+class ManualStepRequired(ManagerError):
+    """The install needs a step the user runs by hand, such as a Windows installer without declared arguments."""
+
+
 @dataclass(frozen=True)
 class GitnestStatus:
     """Whether the gitnest CLI on this host is usable by Aplet.
@@ -2686,10 +2694,21 @@ class Gitnest(_PackageManager):
 
     ``.deb``/``.rpm`` assets come back as a handoff: Aplet installs or removes
     the package with its own apt, dnf, or zypper manager and then confirms the
-    step with gitnest. gitnest keeps several installed versions per app; an app counts
-    as installed with any of them, active or inactive, and uninstalling removes
-    all of them in one ``gitnest uninstall -y`` call. Versions installed by Windows
-    installers leave the program on the system, which is reported as a warning.
+    step with gitnest. gitnest never runs Windows installers either: on Windows,
+    an entry's ``windows_installer`` mapping requests the installer asset
+    (``asset``), and Aplet runs the handed-off installer with its declared
+    ``args`` (within :attr:`WINDOWS_INSTALLER_TIMEOUT`), then confirms it with
+    gitnest (``--program`` when declared). Without ``args`` the install stops at
+    a manual step that shows gitnest's command. After every reported success,
+    Aplet checks that gitnest recorded the repository. gitnest keeps several
+    installed versions per app; an app counts as installed with any of them,
+    active or inactive, and uninstalling removes all of them in one
+    ``gitnest uninstall -y`` call. Programs installed by Windows installers stay
+    on the system, which is reported as a warning.
+
+    On Windows, a ``gitnest`` batch script (``.bat``/``.cmd``, such as a
+    pyenv-win shim) is skipped in favor of a ``gitnest.exe`` later on ``PATH``,
+    because arguments cannot pass through ``cmd.exe`` unchanged.
 
     gitnest is published on PyPI; when it is missing, an inventory app named
     ``gitnest`` (the bundled one installs it through pipx) lets Aplet install
@@ -2698,14 +2717,17 @@ class Gitnest(_PackageManager):
     """
 
     NAME = 'gitnest'
-    # 0.6.0 adds name-only links (``-l NAME``).
-    MIN_VERSION = (0, 6, 0)
+    # 0.7.0 hands Windows installers off and fails installs that record nothing.
+    MIN_VERSION = (0, 7, 0)
     SUPPORTED_SCHEMAS = frozenset({2})
     # The first launch of a freshly installed gitnest can be slow (on Windows the
     # new executable is scanned before it runs); later queries take under a second.
     VERSION_TIMEOUT = 30
     SUPPORTS_VERSION = True
-    ENTRY_KEYS = frozenset({'candidate', 'asset', 'asset_name', 'links'})
+    ENTRY_KEYS = frozenset({'candidate', 'asset', 'asset_name', 'links', 'windows_installer'})
+    WINDOWS_INSTALLER_KEYS = frozenset({'asset', 'args', 'program'})
+    # Seconds Aplet waits for a Windows installer before stopping it.
+    WINDOWS_INSTALLER_TIMEOUT = 1800
     SYSTEM_PACKAGE_MANAGERS = ('apt', 'dnf', 'zypper')
     WINDOWS_INSTALLER_KIND = 'windows_installer'
     _status: GitnestStatus | None = None
@@ -2719,12 +2741,14 @@ class Gitnest(_PackageManager):
 
         ``asset_name`` must be a list of non-empty strings without ``/``, none
         of them a bare ``^``. Each link is ``NAME`` (no path separator) or
-        ``NAME:PATH`` (both parts non-empty).
+        ``NAME:PATH`` (both parts non-empty). ``windows_installer`` is a mapping
+        with a required ``asset`` (without ``/``) and optional non-empty string
+        ``args`` and ``program``.
 
         Raises:
             TypeError: A field has the wrong type.
             ValueError: ``candidate`` is missing or not ``PROVIDER/OWNER/REPO``,
-                an ``asset_name`` item or a link is malformed, the entry uses
+                an ``asset_name`` item, a link, or ``windows_installer`` is malformed, the entry uses
                 the removed ``tag`` key, or it has unknown keys.
         """
         if 'tag' in entry:
@@ -2761,6 +2785,29 @@ class Gitnest(_PackageManager):
             invalid = [repr(link) for link in links if not cls._valid_link(link)]
             if invalid:
                 raise ValueError(f"[-] Invalid link(s): {', '.join(invalid)}; a link is NAME or NAME:PATH")
+        installer = entry.get('windows_installer')
+        if installer is not None:
+            cls._validate_windows_installer(installer)
+
+    @classmethod
+    def _validate_windows_installer(cls, installer: object) -> None:
+        if not isinstance(installer, dict):
+            raise TypeError("[-] 'windows_installer' must be a mapping with 'asset' and optional 'args' and 'program'")
+        unknown = sorted(set(installer) - cls.WINDOWS_INSTALLER_KEYS)
+        if unknown:
+            raise ValueError(
+                f"[-] Unknown key(s) in 'windows_installer': {', '.join(unknown)}; "
+                f"allowed: {', '.join(sorted(cls.WINDOWS_INSTALLER_KEYS))}"
+            )
+        asset = installer.get('asset')
+        if not isinstance(asset, str) or not asset.strip():
+            raise ValueError("[-] 'windows_installer' needs 'asset', the installer's extension or pattern such as '*Setup*.exe'")
+        if '/' in asset:
+            raise ValueError("[-] 'windows_installer' 'asset' is an extension or a file name pattern, without '/'")
+        for key in ('args', 'program'):
+            value = installer.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise TypeError(f"[-] 'windows_installer' '{key}' must be a non-empty string")
 
     @staticmethod
     def _valid_link(link: str) -> bool:
@@ -2782,21 +2829,34 @@ class Gitnest(_PackageManager):
         return parts[0], '/'.join(parts[1:-1]), parts[-1]
 
     @classmethod
-    def release_target(cls, target_mgr: dict, tag: str | None = None) -> str:
+    def release_target(cls, target_mgr: dict, tag: str | None = None, *, windows: bool | None = None) -> str:
         """Return the gitnest release target for an entry, always in the nested ``REPO/-`` form.
 
         Args:
-            target_mgr: The ``gitnest`` entry (``candidate`` and optional ``asset``).
+            target_mgr: The ``gitnest`` entry (``candidate`` and optional ``asset``
+                and ``windows_installer``).
             tag: Release tag; the latest stable release when ``None``.
+            windows: Whether the host is Windows; detected when ``None``. On
+                Windows, ``windows_installer.asset`` replaces ``asset``, which
+                requests the installer from gitnest.
 
         The ``-`` separator keeps nested groups and tags containing ``/``
         unambiguous; gitnest reads ``github/o/r/-`` like ``github/o/r``.
         """
+        if windows is None:
+            windows = cls._on_windows()
+        installer = target_mgr.get('windows_installer') if windows else None
+        selector = installer.get('asset') if isinstance(installer, dict) else target_mgr.get('asset')
         target = f"{str(target_mgr['candidate']).strip().strip('/')}/-"
-        for part in (tag, target_mgr.get('asset')):
+        for part in (tag, selector):
             if part:
                 target += f"/{part}"
         return target
+
+    @staticmethod
+    def _on_windows() -> bool:
+        """Return whether Aplet runs on Windows (a method, so tests can stand in for another host)."""
+        return os.name == 'nt'
 
     @staticmethod
     def _link_args(links: list[str] | None) -> list[str]:
@@ -2844,6 +2904,20 @@ class Gitnest(_PackageManager):
         if path is None:
             cls._status = GitnestStatus(path=None, reason='gitnest is not installed')
             return cls._status
+        if cls._on_windows() and Path(path).suffix.lower() in {'.bat', '.cmd'}:
+            # cmd.exe rewrites arguments (^, %, &) on the way through a batch script.
+            executable = shutil.which('gitnest.exe')
+            if executable is None:
+                cls._status = GitnestStatus(
+                    path=None,
+                    reason=(
+                        f"'{path}' is a batch script, and arguments cannot reach gitnest through it unchanged; "
+                        "install gitnest with 'aplet install gitnest' (pipx)"
+                    ),
+                )
+                return cls._status
+            logger.debug(f"Using {executable} instead of the batch script {path}")
+            path = executable
         try:
             result = subprocess.run(
                 [path, '--yaml', '--version'],
@@ -2892,6 +2966,11 @@ class Gitnest(_PackageManager):
     @classmethod
     def version(cls) -> str | None:
         return cls.status().version
+
+    @classmethod
+    def executable_path(cls) -> str | None:
+        """Return the gitnest executable Aplet runs, which on Windows may differ from the first ``gitnest`` on ``PATH``."""
+        return cls.status().path
 
     # Install records
 
@@ -2946,24 +3025,137 @@ class Gitnest(_PackageManager):
             raise RuntimeError(f"[-] gitnest handed off a system package for '{name}', which is not available on this host")
         return manager
 
+    @staticmethod
+    def _repo_key_of_target(target: str) -> tuple[str, str, str] | None:
+        """Return ``(provider, owner, repo)`` of a release target, or ``None`` when it cannot be told."""
+        text = target.strip().strip('/')
+        head = text.split('/-/', 1)[0] if '/-/' in text else text[:-2] if text.endswith('/-') else '/'.join(text.split('/')[:3])
+        try:
+            return Gitnest.split_candidate(head)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _exit_code_text(code: int) -> str:
+        """Return ``exit code N``, with its 32-bit hexadecimal form for Windows status codes."""
+        text = f"exit code {code}"
+        if code < 0 or code >= 0x80000000:
+            text += f" (0x{code & 0xFFFFFFFF:08X})"
+        return text
+
+    @staticmethod
+    def _stop_process_tree(process: subprocess.Popen) -> None:
+        """Stop ``process`` and the processes it started (``taskkill /T`` on Windows)."""
+        if Gitnest._on_windows():
+            subprocess.run(
+                ['taskkill', '/T', '/F', '/PID', str(process.pid)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
     @classmethod
-    def _install(cls, target: str, links: list[str] | None = None, asset_names: list[str] | None = None) -> InstallResult:
-        """Run ``gitnest install -D TARGET`` and complete a ``.deb``/``.rpm`` handoff.
+    def _run_windows_installer(cls, path: str, args: str) -> None:
+        """Run a downloaded Windows installer with ``args``, waiting at most :attr:`WINDOWS_INSTALLER_TIMEOUT`.
+
+        ``args`` is passed exactly as written, after the quoted file
+        (``msiexec /i FILE ARGS`` for ``.msi``), without a shell, because
+        installers parse their own command lines.
+
+        Raises:
+            ManagerError: The installer exited with an error or did not finish in time.
+        """
+        name = Path(path).name
+        quoted = subprocess.list2cmdline([path])
+        command = f"msiexec /i {quoted} {args}" if path.lower().endswith('.msi') else f"{quoted} {args}"
+        logger.info(f"Running the installer {name} ({command})")
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        try:
+            code = process.wait(timeout=cls.WINDOWS_INSTALLER_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            cls._stop_process_tree(process)
+            minutes = cls.WINDOWS_INSTALLER_TIMEOUT // 60
+            raise ManagerError(
+                f"[-] The installer {name} did not finish within {minutes} minutes and was stopped; "
+                "the program may be partly installed"
+            ) from None
+        except KeyboardInterrupt:
+            cls._stop_process_tree(process)
+            raise
+        if code != 0:
+            raise ManagerError(f"[-] The installer {name} failed with {cls._exit_code_text(code)}")
+
+    @classmethod
+    def _complete_installer_handoff(cls, document: dict, windows_installer: dict | None) -> None:
+        """Run a handed-off Windows installer with the entry's ``args``, then confirm it with gitnest.
+
+        Raises:
+            ManualStepRequired: The entry declares no ``args``; the message shows gitnest's command.
+            ManagerError: The installer failed or did not finish in time.
+        """
+        download = document['download']
+        path = str(download['path'])
+        installer = windows_installer or {}
+        args = installer.get('args')
+        if not args:
+            command = (document.get('handoff') or {}).get('command') or path
+            raise ManualStepRequired(
+                f"[-] gitnest downloaded the Windows installer {Path(path).name}, and the entry declares no "
+                f"'windows_installer' 'args' to run it unattended. Run it by hand; once confirmed, the app counts "
+                f"as installed:\n    {command}"
+            )
+        cls._run_windows_installer(path, str(args))
+        confirm = ['install', '--confirm', path]
+        if download.get('source_url'):
+            confirm += ['--origin', str(download['source_url'])]
+        if installer.get('program'):
+            confirm += ['--program', str(installer['program'])]
+        cls._run(*confirm, trace=f"Recording {Path(path).name} with gitnest")
+
+    @classmethod
+    def _install(
+        cls,
+        target: str,
+        links: list[str] | None = None,
+        asset_names: list[str] | None = None,
+        *,
+        repo_key: tuple[str, str, str] | None = None,
+        windows_installer: dict | None = None,
+    ) -> InstallResult:
+        """Run ``gitnest install -D TARGET`` and complete a handoff.
+
+        A ``.deb``/``.rpm`` handoff is installed with Aplet's own package
+        manager and a Windows installer handoff is run with
+        ``windows_installer['args']``; both are then confirmed with gitnest.
+        Every success is checked against gitnest's install records.
 
         Args:
             target: Release target from :meth:`release_target`.
             links: Launchers, each ``NAME`` or ``NAME:PATH``; ``--no-links`` when empty.
             asset_names: Asset name filters, each passed as ``--asset-name``.
+            repo_key: ``(provider, owner, repo)`` that gitnest must record; taken
+                from ``target`` when ``None``.
+            windows_installer: The entry's ``windows_installer`` mapping, if any.
+
+        Raises:
+            subprocess.CalledProcessError: A gitnest or package manager command failed.
+            ManagerError: An installer failed, a manual step is needed, or
+                gitnest reported success without recording the repository.
         """
         filters: list[str] = []
         for item in asset_names or ():
             filters += ['--asset-name', item]
+        key = repo_key or cls._repo_key_of_target(target)
         try:
             document = cls._run(
                 'install', '-D', target, *filters, *cls._link_args(links), trace=f"Installing {target}"
             )
             handoff = document.get('handoff')
-            if handoff:
+            result = InstallResult()
+            if handoff and handoff.get('kind', 'system_package') == cls.WINDOWS_INSTALLER_KIND:
+                cls._complete_installer_handoff(document, windows_installer)
+            elif handoff:
                 download = document['download']
                 package = str(download['path'])
                 manager = cls._system_manager(str(handoff['package_manager']))
@@ -2972,10 +3164,16 @@ class Gitnest(_PackageManager):
                 if download.get('source_url'):
                     confirm += ['--origin', str(download['source_url'])]
                 cls._run(*confirm, trace=f"Recording {Path(package).name} with gitnest")
-                return InstallResult()
-            result = document.get('install') or (document.get('update') or {}).get('install') or {}
-            destination = result.get('destination')
-            return InstallResult(Path(destination) if destination else None)
+            else:
+                installed = document.get('install') or (document.get('update') or {}).get('install') or {}
+                destination = installed.get('destination')
+                result = InstallResult(Path(destination) if destination else None)
+            cls.clear_cache()
+            if key is not None and not cls._load_records().get(key):
+                raise ManagerError(
+                    f"[-] gitnest reported success for '{target}' but has no install record for '{'/'.join(key)}'"
+                )
+            return result
         finally:
             cls.clear_cache()
 
@@ -2985,15 +3183,24 @@ class Gitnest(_PackageManager):
     ) -> InstallResult:
         """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``).
 
-        The entry's ``asset_name`` filters and ``links`` are passed to gitnest unchanged.
+        The entry's ``asset_name`` filters and ``links`` are passed to gitnest
+        unchanged; on Windows, ``windows_installer`` requests and runs the installer.
         """
         return cls._install(
-            cls.release_target(target_mgr, tag=version), target_mgr.get('links'), target_mgr.get('asset_name')
+            cls.release_target(target_mgr, tag=version),
+            target_mgr.get('links'),
+            target_mgr.get('asset_name'),
+            repo_key=cls.split_candidate(str(target_mgr['candidate'])),
+            windows_installer=target_mgr.get('windows_installer'),
         )
 
     @classmethod
     def install(cls, *targets: str) -> None:
-        """Install each gitnest release target without launchers (used by script actions)."""
+        """Install each gitnest release target without launchers (used by script actions).
+
+        A Windows installer handed off here stops at the manual step, since
+        script actions declare no installer arguments.
+        """
         for target in targets:
             cls._install(target)
 

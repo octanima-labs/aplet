@@ -2058,9 +2058,15 @@ class AppInventory:
             logger.error(_manager_failure_message(operation, app.name, manager_name, exc))
             return SCRIPT_ERROR, None
         except Exception as exc:
+            from .managers import ManagerError
+
             action_label = 'install' if operation == 'install' else 'remove'
             logger.error(f"Failed to {action_label} '{app.name}'")
-            logger.exception(_manager_failure_message(operation, app.name, manager_name, exc))
+            if isinstance(exc, ManagerError):
+                # A known failure whose message explains it; a traceback adds nothing.
+                logger.error(_manager_failure_message(operation, app.name, manager_name, exc))
+            else:
+                logger.exception(_manager_failure_message(operation, app.name, manager_name, exc))
             return SCRIPT_ERROR, None
 
     def _install_via_named_manager(
