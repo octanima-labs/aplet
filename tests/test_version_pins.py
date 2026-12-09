@@ -91,7 +91,7 @@ class TestRules:
         pin(modules, pyenv='1.0')
         api = load(modules, {'pyenv': {'installers': {'linux': [{'cmd': ['install pyenv']}]}}})
 
-        assert api.install('pyenv') == modules.runners.SCRIPT_ERROR
+        assert api.install('pyenv').exit_code == 1
 
         assert host.commands == []
         assert "version '1.0' (pinned in the VERSIONS setting)" in caplog.text

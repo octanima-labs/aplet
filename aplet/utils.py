@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import json
+import platformdirs
 import os
 import platform
 import re
@@ -10,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tuning
 import warnings
 import yaml
@@ -18,20 +20,37 @@ from confease import DEF, SYS, USR, Confease, ConfeaseWarning
 
 PACKAGE_DIR: Path = Path(__file__).parent
 RESOURCE_DIR: Path = PACKAGE_DIR / 'resources'
-LOG_FILE: Path = Path.home() / '.local' / 'state' / 'aplet' / 'aplet.log'
+LOG_FILE_NAME = 'aplet.log'
+
+
+def log_dir() -> Path:
+    """Return the user log directory, which holds ``aplet.log`` and the ``sessions`` directory.
+
+    It is the platform's user log directory for ``aplet`` (``platformdirs``),
+    such as ``~/.local/state/aplet/log`` on Linux.
+    """
+    return platformdirs.user_log_path('aplet')
+
+
+def log_file() -> Path:
+    """Return the diagnostic log file that every command writes."""
+    return log_dir().joinpath(LOG_FILE_NAME)
 
 
 def configure_logging(level: str = 'INFO', stream=None) -> None:
     """Configure file and console logging.
+
+    The diagnostic log goes to :func:`log_file`.
 
     Args:
         level: Root log level name.
         stream: Console stream; ``None`` keeps the default (stdout). Pass
             ``sys.stderr`` when stdout must carry only machine-readable output.
     """
-    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    path = log_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
     tuning.basicConfig(
-        filename=str(LOG_FILE),
+        filename=str(path),
         console=True,
         level=level,
         max_bytes='10 MB',
@@ -127,6 +146,104 @@ class Yaml:
             return yaml.safe_load(file)
 
 
+class CommandError(subprocess.CalledProcessError):
+    """A command exited with a non-zero status.
+
+    Its text names the command, the exit status, and the last non-empty line
+    the command printed (stderr first, then stdout), so a failure explains
+    itself without the full output, which the session log keeps.
+
+    Attributes:
+        last_line: Last non-empty output line, or ``None`` when the command
+            printed nothing.
+    """
+
+    def __init__(self, returncode: int, cmd, output=None, stderr=None, display: str | None = None):
+        super().__init__(returncode, cmd, output=output, stderr=stderr)
+        self.display = display if display is not None else (cmd if isinstance(cmd, str) else shlex.join(cmd))
+        self.last_line = self._last_line(stderr) or self._last_line(output)
+
+    @staticmethod
+    def _last_line(text) -> str | None:
+        if not text:
+            return None
+        if isinstance(text, bytes):
+            text = text.decode(errors='replace')
+        lines = [line.strip() for line in str(text).splitlines() if line.strip()]
+        return lines[-1] if lines else None
+
+    def __str__(self) -> str:
+        command = ' '.join(self.display.split()) if '\n' in self.display else self.display
+        if len(command) > 200:
+            command = command[:197] + '...'
+        text = f"$ {command} exited with status {self.returncode}"
+        if self.last_line:
+            text += f": {self.last_line}"
+        return text
+
+
+class _OutputReader:
+    """Reads one pipe of a running command, line by line, and reports each line to the run.
+
+    A carriage return without a line break (a progress bar redrawing itself)
+    replaces the pending line instead of ending it, so only the final state of
+    a redrawn line is reported.
+    """
+
+    def __init__(self, pipe, stream: str, encoding: str, run, command_id: int):
+        import codecs
+
+        self._pipe = pipe
+        self._stream = stream
+        self._run = run
+        self._id = command_id
+        self._decoder = codecs.getincrementaldecoder(encoding)(errors='replace')
+        self.chunks: list[str] = []
+        self._pending = ''
+        self.thread = threading.Thread(target=self._read, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def _read(self) -> None:
+        try:
+            while True:
+                data = self._pipe.read1(65536) if hasattr(self._pipe, 'read1') else self._pipe.read(65536)
+                if not data:
+                    break
+                self._feed(self._decoder.decode(data))
+            self._feed(self._decoder.decode(b'', final=True))
+        except (OSError, ValueError):
+            pass
+        finally:
+            if self._pending:
+                self._line(self._pending)
+                self._pending = ''
+
+    def _feed(self, text: str) -> None:
+        if not text:
+            return
+        text = text.replace('\r\n', '\n')
+        self.chunks.append(text)
+        buffer = self._pending + text
+        *complete, self._pending = buffer.split('\n')
+        for line in complete:
+            self._line(line)
+        if '\r' in self._pending:
+            self._pending = self._pending.rsplit('\r', 1)[-1]
+
+    def _line(self, line: str) -> None:
+        if '\r' in line:
+            line = line.rstrip('\r').rsplit('\r', 1)[-1]
+        if self._run is not None:
+            from . import session
+
+            self._run.emit(session.OutputLine(id=self._id, stream=self._stream, text=line))
+
+    def text(self) -> str:
+        return ''.join(self.chunks)
+
+
 class Shell:
     @staticmethod
     def quote(value: str) -> str:
@@ -136,34 +253,103 @@ class Shell:
         return shlex.quote(value)
 
     @staticmethod
+    def console_encoding() -> str | None:
+        """Return the encoding of command output: ``oem`` on Windows, ``None`` (the locale's) elsewhere.
+
+        Windows PowerShell writes in the console's OEM code page (cp850 on a
+        Spanish system), not UTF-8.
+        """
+        return 'oem' if platform.system() == 'Windows' else None
+
+    @staticmethod
     def run(cmd: str, **kwargs) -> subprocess.CompletedProcess:
+        """Run ``cmd`` in bash (PowerShell on Windows) and return its result.
+
+        The command is detached from the user's standard input (``input=``
+        data is still delivered through a pipe), and both output streams are
+        read line by line: each line is reported to the active run (see
+        :mod:`aplet.session`) and also returned, stdout and stderr apart, so
+        callers can parse them. Commands started inside
+        :func:`aplet.session.read_only` are reported as read-only checks.
+
+        Args:
+            cmd: Command or multi-line script.
+            check: Raise :class:`CommandError` on a non-zero exit status (default).
+            timeout: Seconds to wait before killing the command.
+            input: Text written to the command's standard input.
+            capture_output: ``False`` leaves the output on the terminal,
+                unread and unreported.
+            start_new_session: Run the command in its own process group,
+                which an interrupt stops as a whole.
+
+        Raises:
+            CommandError: The command failed and ``check`` is true.
+            subprocess.TimeoutExpired: The command outlived ``timeout``.
+            KeyboardInterrupt: The user interrupted; the command was stopped.
+        """
+        if platform.system() == 'Windows':
+            popen_args = ['powershell.exe', '-NoProfile', '-Command', cmd]
+        else:
+            popen_args = cmd
+            kwargs.setdefault('shell', True)
+            kwargs.setdefault('executable', 'bash')
+        return Shell.execute(popen_args, display=cmd, **kwargs)
+
+    @staticmethod
+    def run_args(args: list[str], *, display: str | None = None, **kwargs) -> subprocess.CompletedProcess:
+        """Run the program ``args`` without a shell, with the same reporting and options as :meth:`run`.
+
+        Args:
+            display: How the command appears in logs and errors; defaults to
+                ``args`` joined as a shell command.
+        """
+        return Shell.execute(list(args), display=display or shlex.join(args), **kwargs)
+
+    @staticmethod
+    def start(popen_args, *, display: str, input=None, **kwargs) -> '_StartedCommand':
+        """Start a command whose output is read and reported as :meth:`run` does; the caller waits for it.
+
+        Use it when the caller manages the wait itself (custom timeouts or
+        process-tree shutdown); :meth:`execute` covers the usual case.
+        """
+        from . import session
+
+        kwargs.pop('text', None)
+        kwargs.pop('encoding', None)
+        kwargs.pop('errors', None)
+        kwargs.setdefault('stdin', subprocess.PIPE if input is not None else subprocess.DEVNULL)
+        kwargs['stdout'] = subprocess.PIPE
+        kwargs['stderr'] = subprocess.PIPE
+        run = session.current()
+        command_id = run.next_command_id() if run is not None else 0
+        if run is not None:
+            run.emit(session.CommandStarted(id=command_id, command=display, kind=session.command_kind()))
+        process = subprocess.Popen(popen_args, **kwargs)
+        return _StartedCommand(process, display, input, run, command_id)
+
+    @staticmethod
+    def execute(popen_args, *, display: str, **kwargs) -> subprocess.CompletedProcess:
+        """Run ``popen_args`` (``subprocess.Popen`` arguments), report it, and return its result.
+
+        See :meth:`run` for the options and exceptions.
+        """
         capture_output = kwargs.pop('capture_output', True)
         check = kwargs.pop('check', True)
         timeout = kwargs.pop('timeout', None)
         input_data = kwargs.pop('input', None)
-        kwargs.setdefault('text', True)
-        if kwargs['text']:
-            # Windows PowerShell writes in the console's OEM code page (cp850 on a
-            # Spanish system), not UTF-8; never let an odd byte crash the reader.
-            if platform.system() == 'Windows':
-                kwargs.setdefault('encoding', 'oem')
-            kwargs.setdefault('errors', 'replace')
-        if capture_output:
-            kwargs.setdefault('stdout', subprocess.PIPE)
-            kwargs.setdefault('stderr', subprocess.PIPE)
-        if input_data is not None:
-            kwargs.setdefault('stdin', subprocess.PIPE)
-        if platform.system() == 'Windows':
-            popen_args = (['powershell.exe', '-NoProfile', '-Command', cmd],)
-            use_process_group = False
-        else:
-            popen_args = (cmd,)
-            kwargs.setdefault('shell', True)
-            kwargs.setdefault('executable', 'bash')
-            use_process_group = kwargs.get('start_new_session') is True
-        process = subprocess.Popen(*popen_args, **kwargs)
+        if not capture_output:
+            kwargs.setdefault('stdin', subprocess.DEVNULL)
+            kwargs.pop('text', None)
+            process = subprocess.Popen(popen_args, text=True, **kwargs)
+            returncode = process.wait(timeout=timeout)
+            if check and returncode != 0:
+                raise CommandError(returncode, process.args, display=display)
+            return subprocess.CompletedProcess(process.args, returncode, None, None)
+        use_process_group = kwargs.get('start_new_session') is True
+        started = Shell.start(popen_args, display=display, input=input_data, **kwargs)
+        process = started.process
         try:
-            stdout, stderr = process.communicate(input=input_data, timeout=timeout)
+            started.wait(timeout=timeout)
         except KeyboardInterrupt:
             if use_process_group:
                 try:
@@ -183,23 +369,84 @@ class Shell:
                 else:
                     process.kill()
                 process.wait()
+            started.finish()
             raise
         except subprocess.TimeoutExpired as exc:
             process.kill()
-            stdout, stderr = process.communicate()
-            exc.output = stdout
-            exc.stderr = stderr
+            process.wait()
+            result = started.finish()
+            exc.output = result.stdout
+            exc.stderr = result.stderr
             raise
-
-        result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+        result = started.finish()
         if check and result.returncode != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode,
-                result.args,
-                output=result.stdout,
-                stderr=result.stderr,
+            raise CommandError(
+                result.returncode, result.args, output=result.stdout, stderr=result.stderr, display=display
             )
         return result
+
+
+class _StartedCommand:
+    """A command started by :meth:`Shell.start` whose output is being read."""
+
+    def __init__(self, process: subprocess.Popen, display: str, input_data, run, command_id: int):
+        import time
+
+        self.process = process
+        self.display = display
+        self._run = run
+        self._id = command_id
+        self._started = time.monotonic()
+        self._finished: subprocess.CompletedProcess | None = None
+        encoding = Shell.console_encoding() or _locale_encoding()
+        self._readers = [
+            _OutputReader(process.stdout, 'stdout', encoding, run, command_id),
+            _OutputReader(process.stderr, 'stderr', encoding, run, command_id),
+        ]
+        for reader in self._readers:
+            reader.start()
+        if input_data is not None and process.stdin is not None:
+            writer = threading.Thread(target=self._write_input, args=(input_data,), daemon=True)
+            writer.start()
+
+    def _write_input(self, data) -> None:
+        try:
+            if isinstance(data, str):
+                data = data.encode(Shell.console_encoding() or _locale_encoding(), errors='replace')
+            self.process.stdin.write(data)
+            self.process.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the command to exit; see ``subprocess.Popen.wait``."""
+        return self.process.wait(timeout=timeout)
+
+    def finish(self) -> subprocess.CompletedProcess:
+        """Collect the output once the process has exited, report the end, and return the result."""
+        import time
+
+        if self._finished is not None:
+            return self._finished
+        for reader in self._readers:
+            reader.thread.join(timeout=5)
+        returncode = self.process.poll()
+        if self._run is not None:
+            from . import session
+
+            self._run.emit(session.CommandFinished(
+                id=self._id, returncode=returncode, duration=time.monotonic() - self._started
+            ))
+        self._finished = subprocess.CompletedProcess(
+            self.process.args, returncode, self._readers[0].text(), self._readers[1].text()
+        )
+        return self._finished
+
+
+def _locale_encoding() -> str:
+    import locale
+
+    return locale.getpreferredencoding(False) or 'utf-8'
 
 
 class Platform:
@@ -438,7 +685,7 @@ class Files:
         helper_cmd = [sys.executable, '-m', 'aplet.file_helper']
         if not hasattr(os, 'geteuid') or os.geteuid() != 0:
             helper_cmd.insert(0, 'sudo')
-        subprocess.run(helper_cmd, input=json.dumps(payload), text=True, check=True)
+        Shell.run_args(helper_cmd, input=json.dumps(payload), display=f"{shlex.join(helper_cmd)} ({payload['action']} {payload.get('path', '')})")
 
     @staticmethod
     def write_text(path: str | Path, content: str, create_parents: bool = False) -> None:
@@ -673,6 +920,7 @@ class Config:
     ]
     VALID_PREFERENCE_TOKENS = set(DEFAULT_PREFERENCE)
     ORIGIN_LABELS = {DEF: 'default', SYS: 'system', USR: 'user'}
+    DEFAULT_LOG_RETENTION_DAYS = 30
     data: dict[str, object] = {}
     obsolete_inventory_path: str | None = None
     obsolete_repo_dir: bool = False
@@ -694,6 +942,7 @@ class Config:
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
             'VERSIONS': {},
             'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
+            'LOG_RETENTION_DAYS': cls.DEFAULT_LOG_RETENTION_DAYS,
         }
 
     @classmethod
@@ -824,7 +1073,26 @@ class Config:
             raise TypeError("[-] Config key 'PREFERENCE' must be a list of strings")
         conf['VERSIONS'] = cls._normalize_versions(conf.get('VERSIONS'))
         conf['ICON_OVERRIDES'] = Icons.normalize_overrides(conf.get('ICON_OVERRIDES'))
+        conf['LOG_RETENTION_DAYS'] = cls._normalize_retention(
+            conf.get('LOG_RETENTION_DAYS', cls.DEFAULT_LOG_RETENTION_DAYS)
+        )
         return conf
+
+    @staticmethod
+    def _normalize_retention(value: object) -> int | None:
+        """Validate ``LOG_RETENTION_DAYS``: a positive number of days, or ``None`` to keep every session log.
+
+        Raises:
+            TypeError: The value is not an integer or ``null``.
+            ValueError: The value is zero or negative.
+        """
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError("[-] Config key 'LOG_RETENTION_DAYS' must be a whole number of days or null")
+        if value < 1:
+            raise ValueError("[-] Config key 'LOG_RETENTION_DAYS' must be at least 1 (use null to keep every log)")
+        return value
 
     @staticmethod
     def _normalize_versions(value: object) -> dict[str, str]:

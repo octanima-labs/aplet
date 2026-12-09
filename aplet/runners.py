@@ -4,6 +4,7 @@ import platform
 import shlex
 
 from . import placeholders as ph
+from . import session
 from . import utils as ut
 from .placeholders import PlaceholderError, ScriptContext
 
@@ -15,7 +16,40 @@ SCRIPT_INTERRUPTED = 2
 
 ActionPayload = str | list[str] | dict[str, str]
 
-__all__ = ['Action', 'InstallContext', 'PlaceholderError', 'Probe', 'Script', 'VersionContext']
+__all__ = ['Action', 'InstallContext', 'PlaceholderError', 'Probe', 'Script', 'Status', 'VersionContext']
+
+
+class Status(int):
+    """A ``SCRIPT_*`` status that can carry a one-line reason and an outcome.
+
+    It compares and behaves as the plain integer status, so code that checks
+    ``status != SCRIPT_OK`` keeps working, while the reason travels with the
+    status to the place that reports it.
+
+    Attributes:
+        reason: Why the step ended this way, or ``None``.
+        outcome: Outcome the status stands for when it is not implied by the
+            code (``skipped`` or ``incomplete``), else ``None``.
+    """
+
+    reason: str | None
+    outcome: str | None
+
+    def __new__(cls, code: int, reason: str | None = None, outcome: str | None = None) -> 'Status':
+        status = super().__new__(cls, int(code))
+        status.reason = reason
+        status.outcome = outcome
+        return status
+
+    def __repr__(self) -> str:
+        return f"Status({int(self)}, reason={self.reason!r}, outcome={self.outcome!r})"
+
+    @classmethod
+    def of(cls, value) -> 'Status':
+        """Return ``value`` as a :class:`Status`; ``None`` means ``SCRIPT_OK``."""
+        if isinstance(value, Status):
+            return value
+        return cls(SCRIPT_OK if value is None else value)
 
 
 @dataclass(frozen=True)
@@ -189,6 +223,7 @@ class Action:
         if self._type == 'patch_file':
             patch = self._payload
             logger.trace(f"patch_file: {patch['path']} {patch['id']}")
+            session.emit(session.ActionApplied(action='patch_file', params=dict(patch)))
             ut.Files.patch_file(patch['path'], patch['id'], patch['content'].splitlines(), app_name=kwargs['app_name'])
             return
         if operation == 'uninstall':
@@ -293,10 +328,11 @@ class Script:
         context: InstallContext | None = None,
         version: VersionContext | None = None,
     ) -> int:
-        """Run the actions in order and return a ``SCRIPT_*`` status.
+        """Run the actions in order and return a :class:`Status`.
 
         A failing action is reported in one line naming the script, the app,
-        and the step; the traceback is logged only at debug level (``-v``).
+        and the step; the same line is the status's ``reason``. The traceback
+        is logged only at debug level (``-v``).
 
         Placeholders are expanded before any step runs, so one that cannot be
         expanded fails the script without side effects.
@@ -317,8 +353,9 @@ class Script:
         try:
             actions = [action.expanded(script_context) for action in self.actions]
         except ValueError as exc:
-            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}")
-            return SCRIPT_ERROR
+            reason = f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}"
+            logger.error(reason)
+            return Status(SCRIPT_ERROR, reason)
         total = len(actions)
         index, action = 0, None
         try:
@@ -327,15 +364,17 @@ class Script:
                 logger.debug(f"({index}/{total}) {action.type}")
                 action.execute(app_name=app_name, manager_map=manager_map, operation=operation)
             logger.success(f"{label.capitalize()} completed")
-            return SCRIPT_OK
+            return Status(SCRIPT_OK)
         except KeyboardInterrupt:
-            logger.warning(f"{label.capitalize()} '{self.name}' interrupted by user")
-            return SCRIPT_INTERRUPTED
+            reason = f"{label.capitalize()} '{self.name}' interrupted by user"
+            logger.warning(reason)
+            return Status(SCRIPT_INTERRUPTED, reason)
         except Exception as exc:
             step = f" at step {index}/{total} ({action.type})" if action is not None else ''
-            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}")
+            reason = f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}"
+            logger.error(reason)
             logger.debug('Traceback of the failed step', exc_info=True)
-            return SCRIPT_ERROR
+            return Status(SCRIPT_ERROR, reason)
 
     def _script_context(
         self,
@@ -425,8 +464,9 @@ class Probe:
             logger.error(f"Probe '{self.name}': {ut.error_text(exc)}")
             return False
         try:
-            for action in actions:
-                action.execute(app_name=self.name, manager_map={})
+            with session.read_only():
+                for action in actions:
+                    action.execute(app_name=self.name, manager_map={})
         except Exception:
             return False
         return True

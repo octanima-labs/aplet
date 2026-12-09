@@ -17,7 +17,7 @@ Verbosity levels:
 ## Install
 
 ```bash
-aplet install [--installer NAME] [--force] [--yes] [--needed] [--venv PATH] TARGET[@VERSION] [TARGET[@VERSION] ...]
+aplet install [--installer NAME] [--force] [--yes] [--needed] [--fail-fast] [--json] [--venv PATH] TARGET[@VERSION] [TARGET[@VERSION] ...]
 ```
 
 Examples:
@@ -30,9 +30,76 @@ aplet install --force --yes nodejs@20     # downgrade without asking
 aplet install poetry --installer pip
 aplet install black --venv .venv
 aplet install --needed pyenv
+aplet install --yes --json tmux           # for scripts and agents
 ```
 
+Aplet first plans the whole run, then asks once, and only then installs anything (see [Plan and confirmation](#plan-and-confirmation)).
+
 `APP@VERSION` installs that version; without `@VERSION`, the app's default version is installed (`latest` unless the inventory sets `default_version`). Custom installers install only the versions the app [declares](inventory.md#versions). Package managers that support exact versions also accept any other version, passed to them unchanged. Aplet uses the first method in preference order that can install the version. When none can, it installs nothing for that target and reports the declared versions and why each method was skipped. Pip-style specifiers such as `pyyaml==6.0.3` or `requests>=2.31` are rejected with a hint to write `pyyaml@6.0.3`; version ranges are not supported. A rejected target does not stop the other targets, and the command exits with an error status.
+
+### Plan and confirmation
+
+Before changing anything, Aplet resolves every target into a plan:
+
+- Targets that need no work are reported first and left out of the plan, each with its reason: already installed, no installation method on this host, or missing dependencies or a missing package manager without `--needed`.
+- Targets that cannot be installed are reported as failed: an app no inventory defines, a target such as `pyyaml==6.0.3`, a refused version switch, or a dependency cycle.
+- With `--needed`, each missing dependency and each provider of a missing package manager joins the plan before the app that needs it, once even when several targets need it.
+
+Aplet then lists the plan and asks once, with yes as the default answer:
+
+```text
+[*] Targets (4):
+  - pyenv [bootstrap] via arch
+  - python@3.13 via pyenv
+  - pipx [dep] via macos_linux
+  - httpie via pipx
+<<< Confirm 4 install? [Y/n]:
+```
+
+- `[dep]` marks a dependency, `[bootstrap]` the provider of a missing package manager, and `[upgrade 20.18.0 -> 22]` a [version switch](#switching-versions).
+- Answering no installs nothing; the command exits with status 130.
+- `--yes` approves the plan without asking.
+- Without an interactive terminal (CI, redirected input) or with `--json`, nobody can answer: without `--yes`, Aplet installs nothing, says that `--yes` is needed, and exits with status 1.
+- The approved plan is followed as shown: each app installs with the method listed, even if another one becomes available during the run.
+
+### Results and exit status
+
+Apps install in plan order. Each one ends with one outcome:
+
+| Outcome | Meaning |
+|---|---|
+| `success` | Installed, post-install scripts included. |
+| `incomplete` | Installed and recorded, but a post-install script failed. |
+| `failed` | Could not be installed; the reason names the failed step, the command, its exit status, and its last output line. |
+| `skipped` | Not installed on purpose, with the reason. |
+| `not run` | Planned but not started: an app it needs failed or did not run, `--fail-fast` stopped the run, or the run was cancelled. |
+
+- When an app fails, Aplet goes on with the apps that do not need it. `--fail-fast` stops at the first failed app instead.
+- Ctrl+C stops the running command; that app fails as interrupted and the rest is not run.
+- The command exits with status 0 when every app succeeded or was skipped, 130 when the plan was declined or the run interrupted, and 1 otherwise.
+
+Commands that Aplet runs never read your keyboard: a command that asks a question gets no answer and fails at once instead of waiting. `sudo` still asks for your password on the terminal.
+
+### Session logs
+
+Every `aplet install` and `aplet uninstall` writes one log file, named after its start time and command, such as `~/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log` on Linux (see [](configuration.md) for other platforms). Aplet shows its path when the run ends. The log holds the whole run, whatever the verbosity: the plan and the answer, every command with its full output, exit status and duration, read-only checks included, the parameters of each `patch_file`, Aplet's messages, and each app's outcome.
+
+```text
+2026-12-09T10:22:31.104+01:00 RUN    aplet 0.2.0 | argv: install tmux | platform: arch linux | admin: no
+2026-12-09T10:22:31.400+01:00 PLAN   tmux via pacman
+2026-12-09T10:22:33.120+01:00 ANSWER approved (confirmed)
+2026-12-09T10:22:33.121+01:00 APP    tmux (requested) via pacman
+2026-12-09T10:22:33.130+01:00 EXEC   $ sudo pacman -S --noconfirm --needed tmux
+2026-12-09T10:22:35.002+01:00 OUT    resolving dependencies...
+2026-12-09T10:22:36.700+01:00 EXIT   0 (3.57s)
+2026-12-09T10:22:36.710+01:00 RESULT tmux success
+2026-12-09T10:22:36.711+01:00 END    completed
+```
+
+- Tags: `RUN`, `PLAN`, `ANSWER`, `APP`, `EXEC` (changes the system), `READ` (read-only check), `OUT`/`ERR` (stdout/stderr lines), `EXIT`, `ACTION`, `LOG`, `RESULT`, `END`.
+- A line that a command redraws, such as a progress bar, is logged once, in its final state. Colors are removed.
+- On Linux and macOS only you can read the file. The values of `GH_TOKEN`, `GITHUB_TOKEN`, and `GITLAB_TOKEN` are written as `***`; other secrets that a command prints stay in the log.
+- Logs older than [`LOG_RETENTION_DAYS`](configuration.md#settings) (30 by default) are deleted when a new run starts.
 
 ### Switching Versions
 
@@ -47,18 +114,17 @@ aplet install --needed pyenv
 
 - Aplet compares the version value the selected method would receive with the value recorded at install time. Equal texts are equal. Otherwise both values drop one leading `v`, split on `.`, `-`, `_`, and `+`, and compare as numbers, so `v1.2` equals `1.2.0` and `22.1` is newer than `v20.18.0`. Any part that is not a number (`1.3.0-rc1`, `lts/*`, distribution epochs such as `1:2.3-1`) makes the versions not comparable.
 - The installed version is unknown for apps installed before Aplet recorded versions, or when a manager installed its newest version without one. A refused switch names both versions and suggests `--force`, counts as a failed target, and leaves the other targets alone.
-- Aplet plans every target before installing anything and asks once, listing each switch with its app, installed version, requested version, and direction. Declining switches nothing; the other targets still install, and the command exits with an error status.
-- Without an interactive terminal (in CI or with redirected input), Aplet cannot ask: without `--yes` it switches nothing, says that `--yes` or an interactive terminal is needed, still installs the targets that need no confirmation, and exits with an error status.
+- Switches are part of the [plan confirmation](#plan-and-confirmation): each one is listed with its installed version, requested version, and direction. Declining installs and switches nothing.
 - A switch leaves one version installed. A manager that can move a package between versions in place does so: apt (`--allow-downgrades`), zypper (`--oldpackage`), choco (`upgrade --allow-downgrade`), winget (`--force`), pipx (`--force`), pip, and npm. Otherwise, and when the new version installs through another method, Aplet first removes the installed version through the recorded method. A custom installer's install is removed with the uninstaller of the same name. Without one, the new version installs over it and Aplet warns that the previous version may remain on the system.
 - When the removal fails, the app stays installed at the old version. When the new install fails after the removal, the app is recorded as not installed.
 - Dependencies that are already installed are never switched.
 
-`--needed` installs, before each target, the missing dependencies it declares and the missing package manager it needs when an inventory app provides that manager. For example, on a host without gitnest or pipx, `aplet install --needed APP` for an app that installs only through gitnest installs `pyenv`, `pipx`, and `gitnest` first. Without `--needed`, Aplet installs nothing for such a target and names what is missing. See [Manager bootstrap](package-managers.md#manager-bootstrap).
+`--needed` plans, before each target, the missing dependencies it declares and the missing package manager it needs when an inventory app provides that manager. For example, on a host without gitnest or pipx, `aplet install --needed APP` for an app that installs only through gitnest installs `pyenv`, `pipx`, and `gitnest` first. Without `--needed`, Aplet installs nothing for such a target and names what is missing. See [Manager bootstrap](package-managers.md#manager-bootstrap).
 
 ## Uninstall
 
 ```bash
-aplet uninstall [--remove-repo] [--venv PATH] TARGET [TARGET ...]
+aplet uninstall [--remove-repo] [--yes] [--json] [--venv PATH] TARGET [TARGET ...]
 ```
 
 Examples:
@@ -71,6 +137,8 @@ aplet uninstall vscode --remove-repo
 ```
 
 Targets are app names only: `aplet uninstall nodejs@20` is rejected, because uninstall removes the app whatever version is installed.
+
+Uninstall plans and confirms like install: it lists the apps it will remove and asks once (`--yes` skips the question, and runs without an interactive terminal need it). Apps that are not installed are skipped. Outcomes, exit status, `--json`, and the session log work as for [install](#results-and-exit-status).
 
 Uninstall follows the method recorded at install time. An app installed through a package manager is removed with the recorded package, even when its current definition lists other methods or no inventory defines it anymore. An app installed through a custom installer is uninstalled only while the same inventory still defines it.
 
@@ -146,7 +214,7 @@ aplet info --json
 - **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet, and whether you run as root/administrator and have `sudo`.
 - **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot.
 - **Package managers**: every supported manager in your `PREFERENCE` order, whether it is available and where it was found, and the one Aplet uses by default. Managers found inside a virtual environment, or Windows binaries reached through WSL interop, are flagged.
-- **Aplet**: version, the config, user inventory, and install state locations, and the number of registered inventory sources.
+- **Aplet**: version, the config, user inventory, install state, and log locations, and the number of registered inventory sources.
 
 The report leaves out your hostname and user name and shows paths under your home directory with `~`, so you can paste it into a bug report. It never loads the inventory and always exits with status 0. Values that cannot be determined are shown as `unknown`.
 
@@ -175,24 +243,28 @@ Aplet
   Config          ~/.config/aplet/config.yaml
   User inventory  ~/.config/aplet/inventory.yml (not created yet)
   State           ~/.local/state/aplet/state.yml
+  Logs            ~/.local/state/aplet/log
   Sources         1
 ```
 
 `--versions` adds each available manager's version. It is off by default because it runs one command per manager.
 
-`--json` prints the same report as a JSON document on standard output; log messages go to standard error. The document has a top-level `schema_version` and the sections `system`, `platform`, `package_managers`, and `aplet`; unknown values are `null`, and manager `version` keys appear only with `--versions`.
+`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; unknown values are `null`, and manager `version` keys appear only with `--versions`.
 
 ```json
 {
-  "schema_version": 1,
-  "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
-  "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
-  "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
-  "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "sources": 1}
+  "schema_version": 2,
+  "command": "info",
+  "status": "completed",
+  "log": null,
+  "result": {
+    "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
+    "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
+    "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
+    "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "logs": {"path": "~/.local/state/aplet/log", "exists": true}, "sources": 1}
+  }
 }
 ```
-
-New fields can appear without notice and keep the same `schema_version`. Renaming or removing a field, or changing its meaning, increases `schema_version`.
 
 ## Config
 

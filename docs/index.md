@@ -20,6 +20,7 @@ probes
 package-managers
 taxonomies
 cli
+json-output
 ```
 
 ```{toctree}

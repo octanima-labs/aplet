@@ -153,7 +153,7 @@ class TestTargets:
         host.use('pip')
         api = load(modules, {'pyyaml': {'managers': {'pip': {'candidate': 'PyYAML'}}}})
 
-        assert api.install('pyyaml==6.0.3') == modules.runners.SCRIPT_ERROR
+        assert api.install('pyyaml==6.0.3').exit_code == 1
 
         assert host.installs == []
         assert "use 'pyyaml@6.0.3'" in caplog.text
@@ -162,7 +162,7 @@ class TestTargets:
         host.use('npm')
         api = load(modules, {'nodejs': {'managers': {'npm': None}}})
 
-        assert api.install('nodejs@') == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs@').exit_code == 1
 
         assert host.installs == []
         assert "'nodejs@' has no version" in caplog.text
@@ -171,7 +171,7 @@ class TestTargets:
         host.use('npm')
         api = load(modules, {'tool': {'managers': {'npm': None}}})
 
-        assert api.install('tool==1', 'tool') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool==1', 'tool').exit_code == 1
 
         assert host.installs == [('npm', 'tool', None)]
 
@@ -183,7 +183,7 @@ class TestTargets:
         removed = []
         monkeypatch.setattr(api, '_uninstall_via_named_manager', lambda *args, **kwargs: removed.append(args))
 
-        assert api.uninstall('nodejs@20') == modules.runners.SCRIPT_ERROR
+        assert api.uninstall('nodejs@20').exit_code == 1
 
         assert removed == []
         assert 'uninstall takes app names without a version' in caplog.text
@@ -255,7 +255,7 @@ class TestMethodsAndValues:
         host.use('pacman', 'flatpak')
         api = load(modules, {'tool': {'managers': {'pacman': None, 'flatpak': {'candidate': 'org.tool'}}}})
 
-        assert api.install('tool@1.0') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool@1.0').exit_code == 1
 
         assert host.installs == []
         assert "No method can install 'tool' version '1.0'" in caplog.text
@@ -268,7 +268,7 @@ class TestMethodsAndValues:
             'installers': {'linux': [{'cmd': ['echo {{app:version}}']}]},
         }})
 
-        assert api.install('pyenv@2.3.0') == modules.runners.SCRIPT_ERROR
+        assert api.install('pyenv@2.3.0').exit_code == 1
 
         assert host.commands == []
         assert "'2.3.0' is not declared for 'pyenv'" in caplog.text
@@ -299,7 +299,7 @@ class TestMethodsAndValues:
             'default_version': '1.0',
         }})
 
-        assert api.install('tool@2.0', installer='linux') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool@2.0', installer='linux').exit_code == 1
 
         assert host.commands == []
         assert "'2.0' is not declared for 'tool'" in caplog.text
@@ -316,7 +316,7 @@ class TestMethodsAndValues:
         host.use(tokens=('win',))
         api = load(modules, self.NODEJS)
 
-        assert api.install('nodejs@22') == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs@22').exit_code == 1
 
         assert host.commands == []
         assert "installs only the default version 'latest'" in caplog.text
@@ -336,7 +336,7 @@ class TestMethodsAndValues:
             'installers': {'linux': [{'cmd': ['install-tool']}]},
         }})
 
-        assert api.install('tool@latest') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool@latest').exit_code == 1
         assert host.commands == []
         api.install('tool')
         assert host.commands == ['install-tool']
@@ -406,7 +406,7 @@ class TestRecordedVersions:
             'installers': {'linux': [{'cmd': ['echo {{app:version}}']}]},
         }})
 
-        assert api.install('nodejs') == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs').exit_code == 1
 
         assert host.commands == []
         assert modules.state.StateStore().record('nodejs') is None

@@ -25,7 +25,6 @@ from . import utils as ut
 
 logger = ut.get_logger(__name__)
 
-SCHEMA_VERSION = 1
 WSL_DRIVE_PATTERN = re.compile(r'^/mnt/[a-zA-Z]/')
 UNKNOWN = 'unknown'
 
@@ -217,6 +216,7 @@ def _aplet_section(config_status: str) -> dict:
         'config': {'path': _mask_path(ut.Config.FILE), 'status': config_status},
         'user_inventory': _file_entry(ut.Config.user_inventory_path()),
         'state': _file_entry(state.default_state_path()),
+        'logs': _file_entry(ut.log_dir()),
         'sources': len(ut.Config.sources()) if config_status != 'invalid' else None,
     }
 
@@ -238,13 +238,13 @@ def collect_info(include_versions: bool = False) -> dict:
             is ``gitnest --yaml --version``, once, to decide whether gitnest is usable.
 
     Returns:
-        A JSON-compatible mapping with ``schema_version`` and the sections
-        ``system``, ``platform``, ``package_managers``, and ``aplet``. Values
+        A JSON-compatible mapping with the sections ``system``, ``platform``,
+        ``package_managers``, and ``aplet`` (the ``result`` of the
+        ``aplet info --json`` envelope, see :mod:`aplet.jsonout`). Values
         that cannot be determined are ``None``. The inventory is never loaded.
     """
     config_status = _safe('config', lambda: {'status': _config_status()}, {'status': 'invalid'})['status']
     return {
-        'schema_version': SCHEMA_VERSION,
         'system': _safe('system', _system_section, {
             'os': None, 'distribution': None, 'version': None, 'kernel': None,
             'architecture': None, 'wsl': None,
@@ -263,6 +263,7 @@ def collect_info(include_versions: bool = False) -> dict:
             'config': {'path': None, 'status': config_status},
             'user_inventory': {'path': None, 'exists': None},
             'state': {'path': None, 'exists': None},
+            'logs': {'path': None, 'exists': None},
             'sources': None,
         }, config_status),
     }
@@ -361,6 +362,7 @@ def _aplet_rows(aplet: dict) -> list[tuple[str, str]]:
         ('Config', config_label),
         ('User inventory', file_label(aplet['user_inventory'])),
         ('State', file_label(aplet['state'])),
+        ('Logs', file_label(aplet['logs'])),
         ('Sources', _value(aplet['sources'])),
     ]
 

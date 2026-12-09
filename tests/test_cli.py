@@ -100,27 +100,34 @@ class TestCLI:
 
         assert 'PREFERENCE' in capsys.readouterr().out
 
+    def run_result(self, modules, command='install', *apps, **kwargs):
+        outcomes = modules.inventory
+        return outcomes.RunResult(command, [outcomes.AppResult(name, outcome) for name, outcome in apps], **kwargs)
+
     def test_main_install_calls_inventory_with_all_targets_and_installer(self, modules, monkeypatch):
         calls = []
+        result = self.run_result(modules)
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
-                calls.append((targets, installer, force, venv, needed))
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None, fail_fast=False):
+                calls.append((targets, installer, force, venv, needed, fail_fast))
+                return result
 
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'install', '--installer', 'linux', '-f', '--needed', '--venv', '/tmp/demo', 'one', 'two'])
+        monkeypatch.setattr(sys, 'argv', ['aplet', 'install', '--installer', 'linux', '-f', '--needed', '--fail-fast', '--venv', '/tmp/demo', 'one', 'two'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 
         modules.main.main()
 
-        assert calls == [(('one', 'two'), 'linux', True, '/tmp/demo', True)]
+        assert calls == [(('one', 'two'), 'linux', True, '/tmp/demo', True, True)]
 
     @pytest.mark.parametrize('tty', [True, False])
-    def test_main_install_passes_yes_and_a_prompt_only_on_a_terminal(self, modules, monkeypatch, tty):
+    def test_main_install_passes_yes_and_a_plan_confirmation(self, modules, monkeypatch, tty):
         calls = []
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
+            def install(inner, *targets, yes=False, confirm=None, **kwargs):
                 calls.append((targets, yes, confirm))
+                return self.run_result(modules)
 
         monkeypatch.setattr(sys.stdin, 'isatty', lambda: tty, raising=False)
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
@@ -128,26 +135,51 @@ class TestCLI:
         modules.main.main(['install', '-y', 'nodejs@22'])
 
         assert calls[0][:2] == (('nodejs@22',), True)
-        assert (calls[0][2] is modules.main._confirm_version_switches) is tty
+        assert callable(calls[0][2])
 
-    def test_switch_prompt_lists_every_switch_and_accepts_yes(self, modules, monkeypatch):
+    def plan(self, modules):
+        inventory = modules.inventory
+        plan = inventory.InstallPlan()
+        plan.add(inventory.PlanEntry(app=inventory.App('pyenv'), role='bootstrap', method='linux'))
+        plan.add(inventory.PlanEntry(
+            app=inventory.App('python'), request=modules.versions.VersionRequest('3.13', 'cli'), method='pyenv'
+        ))
+        return plan
+
+    def test_plan_prompt_lists_every_app_and_defaults_to_yes(self, modules, monkeypatch, caplog):
         prompts = []
-        monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: prompts.append(message) or 'y')
-        app = modules.inventory.App('nodejs')
-        plan = modules.inventory.SwitchPlan(
-            app, modules.versions.VersionRequest('22', 'cli'), 'linux', '22.11.0', None, modules.versions.UPGRADE
-        )
+        monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: prompts.append(message) or '')
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+        args = modules.main.cli_parser().parse_args(['install', 'python@3.13'])
 
-        assert modules.main._confirm_version_switches([plan]) is True
-        assert plan.describe() == 'nodejs: unknown -> 22.11.0 (upgrade)'
-        assert prompts == ['Switch these apps to the requested versions? [y/N]:']
+        assert modules.main._plan_confirmation(args, 'install')(self.plan(modules)) is True
+        assert prompts == ['Confirm 2 install? [Y/n]:']
+        assert 'Targets (2):' in caplog.text
+        assert 'pyenv [bootstrap] via linux' in caplog.text
+        assert 'python@3.13 via pyenv' in caplog.text
+
+    def test_plan_prompt_declined(self, modules, monkeypatch):
+        monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: 'n')
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+        args = modules.main.cli_parser().parse_args(['uninstall', 'tmux'])
+
+        assert modules.main._plan_confirmation(args, 'uninstall')(self.plan(modules)) is False
+
+    @pytest.mark.parametrize('argv, tty', [(['install', 'tmux'], False), (['install', '--json', 'tmux'], True)])
+    def test_plan_prompt_without_a_terminal_needs_yes(self, modules, monkeypatch, argv, tty):
+        monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: pytest.fail('no prompt expected'))
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: tty, raising=False)
+        args = modules.main.cli_parser().parse_args(argv)
+
+        with pytest.raises(modules.inventory.ConfirmationUnavailable, match='--yes'):
+            modules.main._plan_confirmation(args, 'install')(self.plan(modules))
 
     def test_main_configures_logging_from_verbosity(self, modules, monkeypatch):
         levels = []
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
-                return 0
+            def install(inner, *targets, **kwargs):
+                return self.run_result(modules)
 
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
         monkeypatch.setattr(
@@ -161,50 +193,115 @@ class TestCLI:
 
         assert levels == ['INFO', 'DEBUG', 'TRACE', 'TRACE']
 
-    def test_main_install_returns_inventory_status(self, modules, monkeypatch):
-        class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
-                return 1
+    @pytest.mark.parametrize('outcome, cancelled, code', [
+        ('success', False, 0), ('skipped', False, 0), ('incomplete', False, 1), ('failed', False, 1), ('failed', True, 130),
+    ])
+    def test_main_install_exit_status_follows_the_run(self, modules, monkeypatch, outcome, cancelled, code):
+        result = self.run_result(modules, 'install', ('demo', modules.inventory.Outcome(outcome)), cancelled=cancelled)
 
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'install', 'demo'])
+        class FakeInventory:
+            def install(self, *targets, **kwargs):
+                return result
+
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 
-        assert modules.main.main() == 1
+        assert modules.main.main(['install', 'demo']) == code
 
-    def test_main_keyboard_interrupt_returns_interrupted(self, modules, monkeypatch, caplog):
+    def test_main_keyboard_interrupt_returns_cancelled(self, modules, monkeypatch, caplog):
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None):
+            def install(self, *targets, **kwargs):
                 raise KeyboardInterrupt()
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'install', 'demo'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 
-        assert modules.main.main() == modules.runners.SCRIPT_INTERRUPTED
+        assert modules.main.main() == 130
         assert 'Execution interrupted by user' in caplog.text
 
-    def test_main_uninstall_passes_remove_repo_flag(self, modules, monkeypatch):
+    def test_main_uninstall_passes_flags(self, modules, monkeypatch):
         calls = []
 
         class FakeInventory:
-            def uninstall(self, *targets, remove_repo=False, venv=None):
-                calls.append((targets, remove_repo, venv))
+            def uninstall(inner, *targets, remove_repo=False, venv=None, yes=False, confirm=None):
+                calls.append((targets, remove_repo, venv, yes))
+                return self.run_result(modules, 'uninstall')
 
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'uninstall', '-r', '--venv', '/tmp/demo', 'demo'])
+        monkeypatch.setattr(sys, 'argv', ['aplet', 'uninstall', '-r', '-y', '--venv', '/tmp/demo', 'demo'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 
-        modules.main.main()
+        assert modules.main.main() == 0
+        assert calls == [(('demo',), True, '/tmp/demo', True)]
 
-        assert calls == [(('demo',), True, '/tmp/demo')]
-
-    def test_main_uninstall_returns_inventory_status(self, modules, monkeypatch):
+    def test_main_uninstall_returns_the_run_status(self, modules, monkeypatch):
         class FakeInventory:
-            def uninstall(self, *targets, remove_repo=False, venv=None):
-                return 2
+            def uninstall(inner, *targets, **kwargs):
+                return self.run_result(modules, 'uninstall', ('demo', modules.inventory.Outcome.FAILED))
 
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'uninstall', 'demo'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 
-        assert modules.main.main() == 2
+        assert modules.main.main(['uninstall', '-y', 'demo']) == 1
+
+    def test_install_json_prints_only_the_envelope(self, modules, monkeypatch, capsys):
+        write_inventory(modules, '### APLET INVENTORY ###\napps:\n  tmux:\n    managers:\n      pacman:\n')
+        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda announce=True: ['pacman'])
+        monkeypatch.setattr(modules.managers.Pacman, 'is_installed_target', classmethod(lambda cls, target, candidate: False))
+        monkeypatch.setattr(modules.managers.Pacman, 'install_target', classmethod(lambda cls, *a, **k: None))
+
+        assert modules.main.main(['install', '--yes', '--json', 'tmux']) == 0
+
+        document = json.loads(capsys.readouterr().out)
+        assert document['schema_version'] == modules.main.jsonout.SCHEMA_VERSION
+        assert document['command'] == 'install'
+        assert document['status'] == 'completed'
+        assert Path(document['log']).is_file()
+        assert document['result']['apps'] == [{
+            'name': 'tmux', 'outcome': 'success', 'reason': None, 'role': 'requested', 'method': 'pacman',
+            'version': {'name': 'latest', 'value': None}, 'commands': ['tmux'],
+        }]
+
+    def test_install_json_without_yes_changes_nothing(self, modules, monkeypatch, capsys):
+        write_inventory(modules, '### APLET INVENTORY ###\napps:\n  tmux:\n    managers:\n      pacman:\n')
+        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda announce=True: ['pacman'])
+        monkeypatch.setattr(modules.managers.Pacman, 'is_installed_target', classmethod(lambda cls, target, candidate: False))
+        monkeypatch.setattr(modules.managers.Pacman, 'install_target', classmethod(lambda cls, *a, **k: pytest.fail('installed')))
+
+        assert modules.main.main(['install', '--json', 'tmux']) == 1
+
+        document = json.loads(capsys.readouterr().out)
+        assert document['status'] == 'failed'
+        assert document['result']['reason'] == modules.main.NEEDS_YES
+        assert document['result']['apps'][0]['outcome'] == 'not run'
+
+    def test_install_json_keeps_warnings_out_of_stdout(self, modules, monkeypatch, capsys):
+        config = modules.utils.Config.FILE
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('DEFAULT_INVENTORY_PATH: ~/old.yml\n')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        failed = self.run_result(modules, 'install', ('a', modules.inventory.Outcome.FAILED))
+
+        class FakeInventory:
+            def install(inner, *targets, **kwargs):
+                return failed
+
+        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
+
+        assert modules.main.main(['install', '--yes', '--json', 'a']) == 1
+
+        document = json.loads(capsys.readouterr().out)
+        assert document['status'] == 'failed'
+
+    def test_install_reports_the_session_log(self, modules, monkeypatch, caplog):
+        class FakeInventory:
+            def install(inner, *targets, **kwargs):
+                return self.run_result(modules)
+
+        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
+
+        modules.main.main(['install', 'demo'])
+
+        logs = list(modules.main.session_log.sessions_dir().glob('*_install.log'))
+        assert len(logs) == 1
+        assert f"Session log: {logs[0]}" in caplog.text
 
     def test_main_inventory_default_list_uses_availability_labels(self, modules, monkeypatch):
         printed = []
@@ -805,10 +902,13 @@ class TestCLI:
 
         assert modules.main.main(['info', '--json']) == 0
 
-        report = json.loads(capsys.readouterr().out)
+        document = json.loads(capsys.readouterr().out)
         assert modules.main.INVENTORY is None
-        assert report['schema_version'] == 1
-        assert {'system', 'platform', 'package_managers', 'aplet'} <= set(report)
+        assert document['schema_version'] == 2
+        assert document['command'] == 'info'
+        assert document['log'] is None
+        assert {'system', 'platform', 'package_managers', 'aplet'} <= set(document['result'])
+        assert 'logs' in document['result']['aplet']
 
     def test_info_json_keeps_warnings_out_of_stdout(self, modules, monkeypatch, capsys):
         config = modules.utils.Config.FILE
@@ -843,7 +943,7 @@ class TestCLI:
 
         assert modules.main.main(['info', '--json']) == 0
 
-        report = json.loads(capsys.readouterr().out)
+        report = json.loads(capsys.readouterr().out)['result']
         assert report['aplet']['config']['status'] == 'invalid'
         assert report['aplet']['sources'] is None
 

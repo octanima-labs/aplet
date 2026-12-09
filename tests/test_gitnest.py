@@ -1,3 +1,4 @@
+import io
 """Tests for the gitnest manager. gitnest itself is never run: its CLI is replaced by canned schema-2 YAML."""
 
 import importlib
@@ -123,7 +124,8 @@ class FakeGitnest:
     def __call__(self, cmd, **kwargs):
         args = list(cmd[1:])
         self.calls.append(args)
-        self.stdin.append(kwargs.get('stdin'))
+        # Shell.run_args detaches stdin unless the caller passes its own.
+        self.stdin.append(kwargs.get('stdin', subprocess.DEVNULL))
         if args[:2] == ['list', '--installed']:
             return SimpleNamespace(returncode=0, stdout=yaml.safe_dump(self.records))
         if args[:2] == ['install', '-D']:
@@ -150,7 +152,7 @@ def gitnest(modules, monkeypatch):
     managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.7.0', schema=2)
     managers.Gitnest._records = None
     fake = FakeGitnest()
-    monkeypatch.setattr(managers.subprocess, 'run', fake)
+    monkeypatch.setattr(managers.ut.Shell, 'run_args', staticmethod(fake))
     return fake
 
 
@@ -328,7 +330,7 @@ class TestAvailability:
     def test_no_method_reports_the_reason(self, modules, caplog):
         api = load_inventory(modules, {'tool': {'managers': {'gitnest': {'candidate': 'github/o/tool'}}}})
 
-        assert api.install('tool') == modules.runners.SCRIPT_OK
+        assert api.install('tool').exit_code == 0
 
         assert "No installation method available for 'tool'" in caplog.text
         assert "Manager 'gitnest' is unavailable: gitnest is not installed" in caplog.text
@@ -346,7 +348,7 @@ class TestAvailability:
         monkeypatch.setattr(pipx, 'is_installed_target', classmethod(lambda cls, target_mgr, candidate: False))
         monkeypatch.setattr(pipx, 'install_target', classmethod(lambda cls, *a, **k: pytest.fail('nothing may be installed')))
 
-        assert api.install('tool') == modules.runners.SCRIPT_OK
+        assert api.install('tool').exit_code == 0
 
         assert "run 'aplet install --needed tool' or 'aplet install gitnest'" in caplog.text
         assert api.get_app('tool').installed is None
@@ -440,7 +442,7 @@ class TestInstall:
             },
         })
 
-        assert api.install('tool') == modules.runners.SCRIPT_OK
+        assert api.install('tool').exit_code == 0
 
         assert commands == ["make -C '/home/u/My Apps/github/o/tool/v1.0'"]
         record = modules.state.StateStore().record('tool')
@@ -451,7 +453,7 @@ class TestInstall:
         gitnest.on('install', '-D', returncode=1)
         api = load_inventory(modules, {'tool': {'managers': {'gitnest': {'candidate': 'github/o/tool'}}}})
 
-        assert api.install('tool') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool').exit_code == 1
 
         assert "Failed to install 'tool'" in caplog.text
         assert modules.state.StateStore().record('tool') is None
@@ -571,7 +573,7 @@ class TestUninstall:
             'tool', source='user', method='gitnest', package='github/o/tool', manager={'candidate': 'github/o/tool'}
         )
 
-        assert api.uninstall('tool') == modules.runners.SCRIPT_OK
+        assert api.uninstall('tool').exit_code == 0
 
         assert caplog.text.count('Windows Settings') == 1
         assert len(gitnest.commands('uninstall')) == 1
@@ -721,6 +723,9 @@ class FakeInstallerProcess:
         assert kwargs.get('stdin') is subprocess.DEVNULL
         assert not kwargs.get('shell')
         self.commands.append(command)
+        self.args = command
+        self.stdout = io.BytesIO(b'')
+        self.stderr = io.BytesIO(b'')
         return self
 
     def wait(self, timeout=None):
@@ -863,7 +868,7 @@ class TestWindowsInstallerHandoff:
         gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
         api = load_inventory(modules, {'joplin': {'managers': {'gitnest': dict(self.ENTRY)}}})
 
-        assert api.install('joplin') == modules.runners.SCRIPT_ERROR
+        assert api.install('joplin').exit_code == 1
 
         assert 'exit code 1603' in caplog.text
         assert 'Traceback' not in caplog.text
@@ -880,7 +885,7 @@ class TestRecordCheck:
             'candidate': 'github/o/tool', 'post_install': {'linux': [{'cmd': ['echo done']}]},
         }}}})
 
-        assert api.install('tool') == modules.runners.SCRIPT_ERROR
+        assert api.install('tool').exit_code == 1
 
         assert "no install record for 'github/o/tool'" in caplog.text
         assert commands == []

@@ -281,7 +281,8 @@ class TestBootstrapPlan:
 
         status = api.install('tool', needed=True)
 
-        assert status == modules.runners.SCRIPT_OK
+        assert status.exit_code == 1
+        assert status.get('tool').outcome == 'failed'
         assert host.installs == []
         assert api._bootstrap_plan('gitnest').cycle == ('gitnest', 'pipx', 'gitnest')
         assert 'provider cycle gitnest -> pipx -> gitnest' in caplog.text
@@ -295,7 +296,7 @@ class TestBootstrapPlan:
             'joplin': {'managers': {'gitnest': {'candidate': 'github/laurent22/joplin'}, 'flatpak': None}},
         })
 
-        assert api.install('joplin', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('joplin', needed=True).exit_code == 0
 
         assert host.installs == [('joplin', 'flatpak')]
 
@@ -372,7 +373,7 @@ class TestBootstrapInstall:
         host.installs_to('gitnest', 'gitnest')
         api = load_inventory(modules, {'gitnest': {'managers': {'pipx': None}}, 'tool': gitnest_entry()})
 
-        assert api.install('tool', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('tool', needed=True).exit_code == 0
 
         assert host.installs == [('gitnest', 'pipx'), ('tool', 'gitnest')]
         assert api.state.record('gitnest').installed and api.state.record('tool').installed
@@ -387,7 +388,7 @@ class TestBootstrapInstall:
         host.installs_to('pipx', 'pipx', host.local_bin())
         host.installs_to('gitnest', 'gitnest', host.local_bin())
 
-        assert api.install('tool', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('tool', needed=True).exit_code == 0
 
         assert host.installs == [
             ('pyenv', 'arch'), ('pipx', 'macos_linux'), ('gitnest', 'pipx'), ('tool', 'gitnest'),
@@ -402,7 +403,7 @@ class TestBootstrapInstall:
             'tool2': {'managers': {'pipx': None}},
         })
 
-        assert api.install('tool1', 'tool2', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('tool1', 'tool2', needed=True).exit_code == 0
 
         assert host.installs == [('pipx', 'linux'), ('tool1', 'pipx'), ('tool2', 'pipx')]
         assert caplog.text.count(f"Added '{host.local_bin()}' to Aplet's PATH for this run") == 1
@@ -414,7 +415,7 @@ class TestBootstrapInstall:
         host.installs_to('pipx', 'pipx', host.local_bin())
         api = load_inventory(modules, {'pipx': {'installers': LINUX_INSTALLER}, 'tool': {'managers': {'pipx': None}}})
 
-        assert api.install('tool', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('tool', needed=True).exit_code == 0
 
         assert "to Aplet's PATH" not in caplog.text
 
@@ -428,7 +429,7 @@ class TestBootstrapInstall:
             'htop': {'managers': {'pacman': None}},
         })
 
-        assert api.install('tool', 'htop', needed=True) == modules.runners.SCRIPT_ERROR
+        assert api.install('tool', 'htop', needed=True).exit_code == 1
 
         assert "'tool' was not installed because the 'gitnest' manager could not be installed" in caplog.text
         assert ('htop', 'pacman') in host.installs
@@ -440,7 +441,7 @@ class TestBootstrapInstall:
             'eslint': {'managers': {'npm': None}},
         })
 
-        assert api.install('eslint', needed=True) == modules.runners.SCRIPT_ERROR
+        assert api.install('eslint', needed=True).exit_code == 1
 
         assert api.state.record('nodejs').installed
         assert api.state.record('eslint') is None
@@ -453,7 +454,7 @@ class TestBootstrapInstall:
             'eslint': {'managers': {'npm': None}},
         })
 
-        assert api.install('eslint') == modules.runners.SCRIPT_OK
+        assert api.install('eslint').exit_code == 0
 
         assert host.installs == []
         assert "'eslint' needs the 'npm' manager, which the 'nodejs' app provides" in caplog.text
@@ -532,7 +533,7 @@ class TestUninstallWithoutManager:
         )
         api.reload()
 
-        assert api.uninstall('fzf') == modules.runners.SCRIPT_ERROR
+        assert api.uninstall('fzf').exit_code == 1
 
         assert "'fzf' was installed through 'gitnest', which is unavailable (gitnest is not installed)" in caplog.text
         assert 'open a new shell or add its directory to PATH' in caplog.text

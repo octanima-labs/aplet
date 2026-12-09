@@ -24,6 +24,10 @@ Aplet uses these files:
 | Configuration | `~/.config/aplet/config.yaml` | You through `aplet conf`, plus `aplet inv source add` / `aplet inv source rm` |
 | User inventory | `~/.config/aplet/inventory.yml`, always next to your config file | You, plus `aplet inv add` / `aplet inv rm` / `aplet inv edit` |
 | Install state | `~/.local/state/aplet/state.yml` | `aplet install` / `aplet uninstall` |
+| Diagnostic log | `~/.local/state/aplet/log/aplet.log` | Every command |
+| Session logs | `~/.local/state/aplet/log/sessions/` | `aplet install` / `aplet uninstall`, one file per run |
+
+The log directory is the platform's user log directory for `aplet` (`~/Library/Logs/aplet` on macOS, `%LOCALAPPDATA%\aplet\Logs` on Windows); `aplet info` shows it. See [Session logs](cli.md#session-logs).
 
 See [](inventory.md) for how inventories combine and for the install state file on other platforms.
 
@@ -65,6 +69,7 @@ Nested settings use dotted keys. Nothing is created or opened.
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
 | `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
+| `LOG_RETENTION_DAYS` | `30` | Days a [session log](cli.md#session-logs) is kept; older ones are deleted when a new install or uninstall starts. `null` keeps every log. |
 
 ## Version Pins
 

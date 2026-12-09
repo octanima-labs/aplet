@@ -1,21 +1,32 @@
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
 from pathlib import Path
-import json
 import sys
 
 import yaml
 
 from rich.console import Console
 
+from . import jsonout
+from . import session
+from . import session_log
 from . import sysinfo
 from . import utils as ut
-from .inventory import AppInventory, check_inventory_text, is_inventory_file, orphan_details, orphan_label
+from .inventory import (
+    AppInventory,
+    ConfirmationUnavailable,
+    InstallPlan,
+    check_inventory_text,
+    is_inventory_file,
+    orphan_details,
+    orphan_label,
+)
 from .inventory_file import InventoryFile
-from .runners import SCRIPT_INTERRUPTED
+from .outcomes import EXIT_CODES, CANCELLED, RunResult
 
 
 logger = ut.get_logger(__name__)
 EDIT_CANCELLED = 130
+NEEDS_YES = 'confirmation requires an interactive terminal or --yes'
 INVENTORY: AppInventory | None = None
 
 
@@ -79,17 +90,67 @@ def _require_terminal() -> bool:
     return False
 
 
-def _confirm_version_switches(switches) -> bool:
-    """Ask once whether the listed installed apps may switch versions."""
-    listed = '\n'.join(f"  - {plan.describe()}" for plan in switches)
-    logger.info(f"Version switches:\n{listed}")
-    answer = logger.prompt('Switch these apps to the requested versions? [y/N]:').strip().lower()
-    return answer in {'y', 'yes'}
+def _plan_confirmation(args, verb: str):
+    """Return the callback that asks the user to approve an install or uninstall plan.
+
+    The callback lists the planned apps and asks one yes/no question (yes by
+    default). Without an interactive terminal, or with ``--json``, it raises
+    :class:`ConfirmationUnavailable`: such runs need ``--yes``.
+    """
+    interactive = sys.stdin.isatty() and not getattr(args, 'json', False)
+
+    def confirm(plan: InstallPlan) -> bool:
+        if not interactive:
+            raise ConfirmationUnavailable(NEEDS_YES)
+        count = len(plan.entries)
+        listed = '\n'.join(f"  - {entry.describe(uninstall=verb == 'uninstall')}" for entry in plan.entries)
+        logger.info(f"Targets ({count}):\n{listed}")
+        answer = logger.prompt(f"Confirm {count} {verb}? [Y/n]:").strip().lower()
+        return answer in {'', 'y', 'yes'}
+
+    return confirm
 
 
-def _switch_confirmation():
-    """Return the prompt for version switches, or ``None`` when no one can answer it (stdin is not a terminal)."""
-    return _confirm_version_switches if sys.stdin.isatty() else None
+def _run_apps(args, command: str, runner) -> int:
+    """Run an install or uninstall inside a session, then report its log and, with ``--json``, its result.
+
+    Args:
+        command: ``install`` or ``uninstall``.
+        runner: Called without arguments inside the run; returns the
+            :class:`aplet.outcomes.RunResult`.
+
+    Returns:
+        The command's exit status (0 completed, 1 failed, 130 cancelled).
+    """
+    sinks: list[session.Sink] = []
+    try:
+        log_sink = session_log.SessionLogSink.create(
+            command, retention_days=ut.Config.data.get('LOG_RETENTION_DAYS', ut.Config.DEFAULT_LOG_RETENTION_DAYS)
+        )
+        sinks.append(log_sink)
+    except OSError as exc:
+        logger.warning(f"No session log for this run: {exc}")
+        log_sink = None
+    with session.Run(command, sinks):
+        session.emit(session.RunStarted(
+            command=command,
+            argv=session_log.argv(),
+            version=sysinfo._aplet_version() or 'unknown',
+            platform_tokens=session_log.platform_tokens(),
+            admin=session_log.is_admin(),
+        ))
+        try:
+            result = runner()
+        except KeyboardInterrupt:
+            logger.warning('Execution interrupted by user')
+            result = RunResult(command, cancelled=True)
+        result.log_path = log_sink.path if log_sink is not None else None
+        session.emit(session.RunFinished(result=result))
+    if getattr(args, 'json', False):
+        jsonout.emit(jsonout.envelope(command, result.status, result.to_dict(), result.log_path))
+    elif log_sink is not None:
+        logger.info(f"Session log: {log_sink.path}")
+    return result.exit_code
 
 
 def _report_not_saved() -> int:
@@ -194,6 +255,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet install firefox neovim\n'
             '  aplet install nodejs@20 httpie@3.2.4\n'
             '  aplet install --force --yes nodejs@20     # downgrade without asking\n'
+            '  aplet install --yes --json tmux          # for scripts and agents\n'
             '  aplet install poetry --installer pip\n'
             '  aplet install black --venv .venv'
         ),
@@ -213,7 +275,14 @@ def cli_parser() -> ArgumentParser:
         help='reinstall installed apps, and allow version downgrades and switches whose direction is unknown',
     )
     install_parser.add_argument(
-        '-y', '--yes', action='store_true', help='switch installed apps to other versions without asking'
+        '-y', '--yes', action='store_true',
+        help='approve the plan without asking (required without an interactive terminal)',
+    )
+    install_parser.add_argument(
+        '--fail-fast', action='store_true', help='stop at the first app that fails'
+    )
+    install_parser.add_argument(
+        '--json', action='store_true', help='print the result as one JSON document (needs --yes)'
     )
     install_parser.add_argument(
         '-n', '--needed', action='store_true', help='install missing dependencies and missing package managers before installing targets'
@@ -253,6 +322,13 @@ def cli_parser() -> ArgumentParser:
     )
     uninstall_parser.add_argument(
         '--venv', help='use this virtual environment for Python installs'
+    )
+    uninstall_parser.add_argument(
+        '-y', '--yes', action='store_true',
+        help='approve the removal without asking (required without an interactive terminal)',
+    )
+    uninstall_parser.add_argument(
+        '--json', action='store_true', help='print the result as one JSON document (needs --yes)'
     )
 
     inv_parser = subparsers.add_parser(
@@ -948,7 +1024,7 @@ def _print_sources() -> None:
 def _handle_info(args) -> int:
     report = sysinfo.collect_info(include_versions=args.versions)
     if args.json:
-        print(json.dumps(report, indent=2))
+        jsonout.emit(jsonout.envelope('info', 'completed', report))
     else:
         sysinfo.render_text(report)
     return 0
@@ -960,7 +1036,7 @@ def _main(argv: list[str] | None = None) -> int:
     initialize_runtime(
         load_inventory=ARGS.cmd not in {'conf', 'info'},
         log_level=_log_level_from_verbosity(ARGS.verbose),
-        log_stream=sys.stderr if is_info and ARGS.json else None,
+        log_stream=sys.stderr if getattr(ARGS, 'json', False) else None,
         strict_config=not is_info,
         load_config=ARGS.cmd != 'conf',
     )
@@ -1085,17 +1161,24 @@ def _main(argv: list[str] | None = None) -> int:
             orphans=orphans,
         )
     elif ARGS.cmd == 'install':
-        return INVENTORY.install(
+        return _run_apps(ARGS, 'install', lambda: INVENTORY.install(
             *ARGS.targets,
             installer=ARGS.installer,
             force=ARGS.force,
             venv=ARGS.venv,
             needed=ARGS.needed,
             yes=ARGS.yes,
-            confirm=_switch_confirmation(),
-        )
+            confirm=_plan_confirmation(ARGS, 'install'),
+            fail_fast=ARGS.fail_fast,
+        ))
     elif ARGS.cmd == 'uninstall':
-        return INVENTORY.uninstall(*ARGS.targets, remove_repo=ARGS.remove_repo, venv=ARGS.venv)
+        return _run_apps(ARGS, 'uninstall', lambda: INVENTORY.uninstall(
+            *ARGS.targets,
+            remove_repo=ARGS.remove_repo,
+            venv=ARGS.venv,
+            yes=ARGS.yes,
+            confirm=_plan_confirmation(ARGS, 'uninstall'),
+        ))
     return 0
 
 
@@ -1108,7 +1191,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         Console().print()
         logger.warning("Execution interrupted by user")
-        return SCRIPT_INTERRUPTED
+        return EXIT_CODES[CANCELLED]
 
 
 if __name__ == '__main__':

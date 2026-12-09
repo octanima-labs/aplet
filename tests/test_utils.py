@@ -1,3 +1,4 @@
+import io
 import pytest
 from pathlib import Path
 import importlib
@@ -7,7 +8,7 @@ import sys
 class TestUtils:
     def test_configure_logging_uses_requested_level(self, modules, monkeypatch, tmp_path):
         calls = []
-        monkeypatch.setattr(modules.utils, 'LOG_FILE', tmp_path / 'state' / 'aplet.log')
+        monkeypatch.setattr(modules.utils, 'log_dir', lambda: tmp_path / 'state')
         monkeypatch.setattr(modules.utils.tuning, 'basicConfig', lambda **kwargs: calls.append(kwargs))
 
         modules.utils.configure_logging(level='DEBUG')
@@ -26,7 +27,7 @@ class TestUtils:
 
     def test_configure_logging_forwards_console_stream(self, modules, monkeypatch, tmp_path):
         calls = []
-        monkeypatch.setattr(modules.utils, 'LOG_FILE', tmp_path / 'state' / 'aplet.log')
+        monkeypatch.setattr(modules.utils, 'log_dir', lambda: tmp_path / 'state')
         monkeypatch.setattr(modules.utils.tuning, 'basicConfig', lambda **kwargs: calls.append(kwargs))
 
         modules.utils.configure_logging(level='INFO', stream=sys.stderr)
@@ -158,110 +159,110 @@ class TestUtils:
         )
 
     @pytest.mark.parametrize('system, encoding', [('Windows', 'oem'), ('Linux', None)])
-    def test_shell_run_decodes_console_output_without_failing(self, modules, monkeypatch, system, encoding):
-        seen = {}
-
-        class FakePopen:
-            args = 'echo ok'
-            returncode = 0
-
-            def __init__(self, *args, **kwargs):
-                seen.update(kwargs)
-
-            def communicate(self, input=None, timeout=None):
-                return 'ok', ''
-
+    def test_shell_output_encoding_follows_the_platform(self, modules, monkeypatch, system, encoding):
         monkeypatch.setattr(modules.utils.platform, 'system', lambda: system)
-        monkeypatch.setattr(modules.utils.subprocess, 'Popen', FakePopen)
 
-        modules.utils.Shell.run('echo ok')
+        assert modules.utils.Shell.console_encoding() == encoding
 
-        assert seen.get('encoding') == encoding
-        assert seen['errors'] == 'replace'
+    def test_shell_run_returns_both_streams_and_detaches_stdin(self, modules):
+        result = modules.utils.Shell.run('printf "out\\n"; printf "err\\n" >&2; cat; echo after')
+
+        assert result.stdout == 'out\nafter\n'
+        assert result.stderr == 'err\n'
+
+    def test_shell_run_delivers_input_through_a_pipe(self, modules):
+        assert modules.utils.Shell.run('cat', input='payload').stdout == 'payload'
+
+    def test_command_error_names_command_status_and_last_line(self, modules):
+        with pytest.raises(modules.utils.CommandError) as exc:
+            modules.utils.Shell.run('echo starting; echo "BUILD FAILED" >&2; exit 3')
+
+        assert str(exc.value) == '$ echo starting; echo "BUILD FAILED" >&2; exit 3 exited with status 3: BUILD FAILED'
+        assert exc.value.returncode == 3
+
+    def test_command_error_without_output(self, modules):
+        with pytest.raises(modules.utils.CommandError) as exc:
+            modules.utils.Shell.run('exit 2')
+
+        assert str(exc.value) == '$ exit 2 exited with status 2'
+
+    def test_shell_run_reports_lines_and_keeps_only_the_final_state_of_redrawn_lines(self, modules):
+        session = importlib.import_module('aplet.session')
+        events = []
+
+        class Recorder(session.Sink):
+            def handle(self, event):
+                events.append(event)
+
+        with session.Run('install', [Recorder()]):
+            modules.utils.Shell.run('printf "0%%\\r50%%\\r100%%\\ndone\\n"')
+            with session.read_only():
+                modules.utils.Shell.run('true')
+
+        kinds = [type(event).__name__ for event in events]
+        assert kinds == ['CommandStarted', 'OutputLine', 'OutputLine', 'CommandFinished', 'CommandStarted', 'CommandFinished']
+        assert [event.text for event in events if isinstance(event, session.OutputLine)] == ['100%', 'done']
+        assert events[0].kind == session.EXEC and events[4].kind == session.READ
+        assert events[3].returncode == 0
+
+    class FakePopen:
+        """Popen stand-in whose wait() is interrupted by the user."""
+
+        pid = 1234
+        returncode = None
+
+        def __init__(self, events, *args, **kwargs):
+            self.events = events
+            self.args = args[0] if args else None
+            self.stdout = io.BytesIO(b'')
+            self.stderr = io.BytesIO(b'')
+            self.stdin = None
+            events.append(('popen', args, kwargs))
+
+        def wait(self, timeout=None):
+            self.events.append(('wait', timeout))
+            if timeout is None:
+                raise KeyboardInterrupt()
+            self.returncode = -15
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.events.append(('terminate',))
+
+        def kill(self):
+            self.events.append(('kill',))
 
     def test_shell_run_terminates_child_on_keyboard_interrupt_by_default(self, modules, monkeypatch):
         events = []
-
-        class FakePopen:
-            args = 'sleep 10'
-            pid = 1234
-            returncode = None
-
-            def __init__(self, *args, **kwargs):
-                events.append(('popen', args, kwargs))
-
-            def communicate(self, input=None, timeout=None):
-                events.append(('communicate', input, timeout))
-                raise KeyboardInterrupt()
-
-            def terminate(self):
-                events.append(('terminate',))
-
-            def wait(self, timeout=None):
-                events.append(('wait', timeout))
-                self.returncode = -15
-
-            def kill(self):
-                events.append(('kill',))
-
-        monkeypatch.setattr(modules.utils.subprocess, 'Popen', FakePopen)
+        monkeypatch.setattr(modules.utils.subprocess, 'Popen', lambda *a, **k: self.FakePopen(events, *a, **k))
         monkeypatch.setattr(modules.utils.os, 'killpg', lambda pid, sig: events.append(('killpg', pid, sig)))
 
-        try:
+        with pytest.raises(KeyboardInterrupt):
             modules.utils.Shell.run('sleep 10')
-        except KeyboardInterrupt:
-            pass
-        else:
-            raise AssertionError('Expected KeyboardInterrupt to propagate')
 
         assert events[0][0] == 'popen'
         assert 'start_new_session' not in events[0][2]
+        assert events[0][2]['stdin'] is modules.utils.subprocess.DEVNULL
         assert ('terminate',) in events
         assert ('killpg', 1234, modules.utils.signal.SIGTERM) not in events
         assert ('wait', 5) in events
-        assert ('killpg', 1234, modules.utils.signal.SIGKILL) not in events
         assert ('kill',) not in events
 
     def test_shell_run_terminates_process_group_when_new_session_requested(self, modules, monkeypatch):
         events = []
-
-        class FakePopen:
-            args = 'sleep 10'
-            pid = 1234
-            returncode = None
-
-            def __init__(self, *args, **kwargs):
-                events.append(('popen', args, kwargs))
-
-            def communicate(self, input=None, timeout=None):
-                events.append(('communicate', input, timeout))
-                raise KeyboardInterrupt()
-
-            def terminate(self):
-                events.append(('terminate',))
-
-            def wait(self, timeout=None):
-                events.append(('wait', timeout))
-                self.returncode = -15
-
-            def kill(self):
-                events.append(('kill',))
-
-        monkeypatch.setattr(modules.utils.subprocess, 'Popen', FakePopen)
+        monkeypatch.setattr(modules.utils.subprocess, 'Popen', lambda *a, **k: self.FakePopen(events, *a, **k))
         monkeypatch.setattr(modules.utils.os, 'killpg', lambda pid, sig: events.append(('killpg', pid, sig)))
 
-        try:
+        with pytest.raises(KeyboardInterrupt):
             modules.utils.Shell.run('sleep 10', start_new_session=True)
-        except KeyboardInterrupt:
-            pass
-        else:
-            raise AssertionError('Expected KeyboardInterrupt to propagate')
 
         assert events[0][2]['start_new_session'] is True
         assert ('killpg', 1234, modules.utils.signal.SIGTERM) in events
         assert ('terminate',) not in events
         assert ('wait', 5) in events
-        assert ('killpg', 1234, modules.utils.signal.SIGKILL) not in events
         assert ('kill',) not in events
 
     def test_patch_file_replaces_existing_block_without_duplicates(self, modules, tmp_path):

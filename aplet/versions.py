@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 from importlib import metadata
 
+from . import session
 from . import utils as ut
 
 
@@ -388,7 +389,8 @@ def _command_output(script: str) -> str:
     """Run ``script`` like a ``cmd`` script action and return its single output line."""
     from .runners import Action
 
-    result = ut.Shell.run(Action.script_command(script), check=False)
+    with session.read_only():
+        result = ut.Shell.run(Action.script_command(script), check=False)
     if result.returncode != 0:
         raise ResolutionError(f"the command exited with status {result.returncode}")
     output = (result.stdout or '').strip()

@@ -918,7 +918,7 @@ class TestAppInventory:
 
         status = api.install('demo', needed=True)
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == ['git']
         assert dependency.installed is False
         assert app.installed is False
@@ -1388,7 +1388,7 @@ class TestAppInventory:
 
         status = api.install('first', 'second')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == ['first', 'second']
         assert first.installed is None
         assert second.installed is True
@@ -1418,7 +1418,7 @@ class TestAppInventory:
 
         status = api.install('first', 'second')
 
-        assert status == modules.runners.SCRIPT_INTERRUPTED
+        assert status.exit_code == 130
         assert calls == ['first']
         assert first.installed is None
         assert second.installed is None
@@ -1443,7 +1443,7 @@ class TestAppInventory:
 
         status = api.install('first', 'second')
 
-        assert status == modules.runners.SCRIPT_INTERRUPTED
+        assert status.exit_code == 130
         assert calls == ['first']
         assert first.installed is None
         assert second.installed is None
@@ -1503,7 +1503,7 @@ class TestAppInventory:
 
         status = api.install('demo')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert app.installed is True
 
     def test_install_skips_post_install_when_app_is_already_installed(self, modules, monkeypatch, caplog):
@@ -1637,7 +1637,7 @@ class TestAppInventory:
 
         status = api.install('demo')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == []
         assert saved == []
         assert app.installed is None
@@ -1667,7 +1667,7 @@ class TestAppInventory:
 
         status = api.install('demo')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert app.installed is None
         assert saved == []
         assert exception_logs == []
@@ -1699,7 +1699,7 @@ class TestAppInventory:
 
         status = api.install('first', 'second')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == ['first', 'second']
         assert first.installed is None
         assert second.installed is True
@@ -1915,6 +1915,7 @@ class TestAppInventory:
             lambda app, manager_name, remove_repo=False, venv=None: calls.append((app.name, manager_name, remove_repo, venv)),
         )
 
+        app.installed = True
         api.uninstall('demo', remove_repo=True)
 
         assert calls == [('demo', 'brew', True, None)]
@@ -1970,7 +1971,7 @@ class TestAppInventory:
 
         status = api.uninstall('first', 'second')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == ['first', 'second']
         assert first.installed is True
         assert second.installed is False
@@ -2000,7 +2001,7 @@ class TestAppInventory:
 
         status = api.uninstall('first', 'second')
 
-        assert status == modules.runners.SCRIPT_INTERRUPTED
+        assert status.exit_code == 130
         assert calls == ['first']
         assert first.installed is True
         assert second.installed is True
@@ -2024,7 +2025,7 @@ class TestAppInventory:
 
         status = api.uninstall('first', 'second')
 
-        assert status == modules.runners.SCRIPT_INTERRUPTED
+        assert status.exit_code == 130
         assert calls == ['first']
         assert first.installed is True
         assert second.installed is True
@@ -2048,6 +2049,7 @@ class TestAppInventory:
             ),
         )
 
+        app.installed = True
         api.uninstall('pyyaml', venv='/tmp/cli-venv')
 
         assert calls == [({'candidate': 'PyYAML', 'venv': '/tmp/inventory-venv'}, 'PyYAML', '/tmp/cli-venv')]
@@ -2064,6 +2066,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.Scoop, 'cleanup', staticmethod(lambda target_mgr, remove_repo=False: calls.append(('cleanup', target_mgr.copy(), remove_repo))))
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['scoop'])
 
+        app.installed = True
         api.uninstall('demo', remove_repo=True)
 
         assert calls == [
@@ -2131,7 +2134,7 @@ class TestAppInventory:
 
         status = api.uninstall('demo')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert app.installed is True
         assert saved == []
         assert "Failed to remove 'demo'" in caplog.text
@@ -2160,7 +2163,7 @@ class TestAppInventory:
 
         status = api.uninstall('first', 'second')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert calls == ['first', 'second']
         assert first.installed is True
         assert second.installed is False

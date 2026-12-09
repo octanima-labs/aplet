@@ -1,0 +1,72 @@
+# JSON Output
+
+Commands that accept `--json` print exactly one JSON document on standard output and nothing else, so scripts and agents can read the result without parsing terminal text. Prompts, warnings, and errors go to standard error. Today `install`, `uninstall`, and `info` accept it.
+
+## Envelope
+
+Every document has the same envelope:
+
+```json
+{
+  "schema_version": 2,
+  "command": "install",
+  "status": "failed",
+  "log": "/home/me/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log",
+  "result": {}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Version of the JSON format, shared by every command. |
+| `command` | Command that produced the document. |
+| `status` | `completed`, `failed`, or `cancelled`; it matches the exit status (0, 1, 130). |
+| `log` | The run's [session log](cli.md#session-logs), or `null` for commands without one. |
+| `result` | The command's own data, described below. |
+
+New fields can appear without notice and keep the same `schema_version`. Renaming or removing a field, or changing its meaning, increases `schema_version` for every command.
+
+## Install and uninstall
+
+A run with `--json` never asks: it needs `--yes`. Without it, nothing changes, `status` is `failed`, and `result.reason` says that `--yes` is required.
+
+```bash
+aplet install --yes --json nodejs httpie
+```
+
+```json
+{
+  "schema_version": 2,
+  "command": "install",
+  "status": "failed",
+  "log": "/home/me/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log",
+  "result": {
+    "apps": [
+      {"name": "nodejs", "outcome": "success", "reason": null, "role": "requested", "method": "pacman",
+       "version": {"name": "latest", "value": null}, "commands": ["node", "npm", "npx"]},
+      {"name": "pipx", "outcome": "failed", "reason": "Installer 'macos_linux' for 'pipx' failed at step 1/1 (cmd): $ pip install --user pipx exited with status 1: error: externally-managed-environment",
+       "role": "bootstrap", "method": "macos_linux", "version": {"name": "latest", "value": null}},
+      {"name": "httpie", "outcome": "not run", "reason": "'httpie' was not installed because the 'pipx' manager could not be installed",
+       "role": "requested", "method": "pipx", "version": {"name": "latest", "value": null}}
+    ]
+  }
+}
+```
+
+`result.apps` has one entry per app the run considered: first the targets decided while planning, then the planned apps in plan order.
+
+| Field | Meaning |
+|---|---|
+| `name` | App name, or the target as typed when no inventory defines it. |
+| `outcome` | `success`, `incomplete`, `failed`, `skipped`, or `not run` (see [Results and exit status](cli.md#results-and-exit-status)). |
+| `reason` | One-line explanation; `null` for `success`. |
+| `role` | `requested`, `dependency`, or `bootstrap` (provider of a missing package manager). |
+| `method` | Manager or custom installer chosen, or `null`. |
+| `version` | `{"name": ..., "value": ...}` of the version installed or planned, or `null`. |
+| `commands` | For `success` and `incomplete`: the executables the app provides (see [`commands`](inventory.md#app-fields)). |
+
+`result.reason` appears when the whole run failed before any app ran.
+
+## Info
+
+`aplet info --json` puts the report sections `system`, `platform`, `package_managers`, and `aplet` in `result`, with `log` set to `null`. See [Info](cli.md#info).

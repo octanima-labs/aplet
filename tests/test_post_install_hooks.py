@@ -97,7 +97,7 @@ class TestPlaceholderScope:
         commands = []
         monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: commands.append(command))
 
-        assert api.install('demo') == modules.runners.SCRIPT_ERROR
+        assert api.install('demo').exit_code == 1
 
         assert commands == []
         assert '{{install:destination}}' in caplog.text
@@ -134,7 +134,7 @@ class TestInstallFlow:
         app.add_manager_post_install('brew', script(modules, 'linux'))
         app.add_post_install(script(modules, 'linux'))
 
-        assert api.install('demo') == modules.runners.SCRIPT_OK
+        assert api.install('demo').exit_code == 0
 
         assert calls == ['brew/linux', 'linux']
 
@@ -145,7 +145,7 @@ class TestInstallFlow:
         app.add_manager_post_install('flatpak', script(modules, 'linux'))
         app.add_post_install(script(modules, 'linux'))
 
-        assert api.install('demo') == modules.runners.SCRIPT_OK
+        assert api.install('demo').exit_code == 0
 
         assert calls == ['linux']
 
@@ -156,7 +156,7 @@ class TestInstallFlow:
         app.add_post_install(script(modules, 'linux'))
         failing.add('brew/linux')
 
-        assert api.install('demo') == modules.runners.SCRIPT_ERROR
+        assert api.install('demo').exit_code == 1
 
         assert calls == ['brew/linux']
         assert saved == [('demo', 'brew')]
@@ -168,7 +168,7 @@ class TestInstallFlow:
         app.add_manager_post_install('brew', script(modules, 'linux'))
         app.add_post_install(script(modules, 'linux'))
 
-        assert api.install('demo') == modules.runners.SCRIPT_OK
+        assert api.install('demo').exit_code == 0
 
         assert calls == ['linux']
         assert saved == [('demo', 'linux')]
@@ -180,7 +180,7 @@ class TestInstallFlow:
         app.add_post_install(script(modules, 'linux'))
         app.add_post_install(script(modules, 'ubuntu_debian'))
 
-        assert api.install('demo') == modules.runners.SCRIPT_OK
+        assert api.install('demo').exit_code == 0
 
         assert calls == ['linux']
 

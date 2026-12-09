@@ -47,6 +47,7 @@ Supported top-level app fields include:
 - `tags`: Flat labels for search and grouping.
 - `dependencies`: Other inventory app names to install first when using `aplet install --needed`.
 - `provides`: Package managers this app installs, besides the one named like the app. See [Provided Managers](#provided-managers).
+- `commands`: The executables the app puts on your `PATH`, as one name (`commands: subl`) or a list (`commands: [node, npm, npx]`). Names have no path. Install results report them, and `aplet inv list --details` shows them when they differ from the app name. Without it, an app installed through gitnest reports the names of its gitnest `links`, and any other app reports its own name. Declare it whenever the command differs from the app name, such as `nvim` for `neovim`.
 - `versions`: Versions users can request with `aplet install APP@VERSION`. See [Versions](#versions).
 - `default_version`: Version installed when none is requested; `latest` when absent. See [Versions](#versions).
 - `managers`: Package-manager target definitions. Each entry may carry its own `post_install` and `versions`. See [Install Hooks](#install-hooks) and [Versions](#versions).

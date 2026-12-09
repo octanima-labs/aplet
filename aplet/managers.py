@@ -11,6 +11,7 @@ import os
 
 import yaml
 
+from . import session
 from . import utils as ut
 import re
 
@@ -135,8 +136,10 @@ class _PackageManager:
 
     @classmethod
     def _run_read_cmd(cls, cmd: str, **kwargs):
+        """Run a command that only reads the system (reported as a read-only check)."""
         cls._trace_cmd(cmd)
-        return ut.Shell.run(cmd, **kwargs)
+        with session.read_only():
+            return ut.Shell.run(cmd, **kwargs)
 
     @classmethod
     def available_on_host(cls) -> bool:
@@ -2873,11 +2876,13 @@ class Gitnest(_PackageManager):
     def _run(cls, *args: str, trace: str | None = None) -> dict:
         """Run ``gitnest ARGS --yaml -q`` and return the parsed YAML document.
 
-        stdin is closed so gitnest never waits for an answer; stderr is left to
-        the terminal so gitnest's errors and hints reach the user unchanged.
+        stdin is closed so gitnest never waits for an answer. gitnest's stderr
+        (errors and hints) is reported to the run like any command output, and
+        its last line is part of the error. A call with ``trace`` changes the
+        system; one without it is a read-only check.
 
         Raises:
-            subprocess.CalledProcessError: gitnest exited with a non-zero status.
+            aplet.utils.CommandError: gitnest exited with a non-zero status.
             ValueError: gitnest printed no YAML mapping.
         """
         status = cls.status()
@@ -2887,9 +2892,15 @@ class Gitnest(_PackageManager):
             logger.info(f"{trace} ({display})")
         else:
             logger.trace(f"cmd: {display}")
-        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, check=False)
+        if trace:
+            result = ut.Shell.run_args(cmd, display=display, check=False)
+        else:
+            with session.read_only():
+                result = ut.Shell.run_args(cmd, display=display, check=False)
         if result.returncode != 0:
-            raise subprocess.CalledProcessError(result.returncode, display, output=result.stdout)
+            raise ut.CommandError(
+                result.returncode, cmd, output=result.stdout, stderr=getattr(result, 'stderr', None), display=display
+            )
         document = yaml.safe_load(result.stdout or '')
         if not isinstance(document, dict):
             raise ValueError(f"[-] gitnest returned no YAML document for '{display}'")
@@ -3070,11 +3081,14 @@ class Gitnest(_PackageManager):
         quoted = subprocess.list2cmdline([path])
         command = f"msiexec /i {quoted} {args}" if path.lower().endswith('.msi') else f"{quoted} {args}"
         logger.info(f"Running the installer {name} ({command})")
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        started = ut.Shell.start(command, display=command)
+        process = started.process
         try:
-            code = process.wait(timeout=cls.WINDOWS_INSTALLER_TIMEOUT)
+            started.wait(timeout=cls.WINDOWS_INSTALLER_TIMEOUT)
+            code = started.finish().returncode
         except subprocess.TimeoutExpired:
             cls._stop_process_tree(process)
+            started.finish()
             minutes = cls.WINDOWS_INSTALLER_TIMEOUT // 60
             raise ManagerError(
                 f"[-] The installer {name} did not finish within {minutes} minutes and was stopped; "
@@ -3082,6 +3096,7 @@ class Gitnest(_PackageManager):
             ) from None
         except KeyboardInterrupt:
             cls._stop_process_tree(process)
+            started.finish()
             raise
         if code != 0:
             raise ManagerError(f"[-] The installer {name} failed with {cls._exit_code_text(code)}")

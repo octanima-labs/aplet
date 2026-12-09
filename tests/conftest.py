@@ -22,6 +22,8 @@ def isolate_config_dirs(monkeypatch, tmp_path):
     monkeypatch.setenv('XDG_CONFIG_DIRS', str(tmp_path.joinpath('etc', 'xdg')))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path.joinpath('AppData', 'Local')))
     monkeypatch.setenv('PROGRAMDATA', str(tmp_path.joinpath('ProgramData')))
+    # Session and diagnostic logs stay inside the test directory.
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path.joinpath('.local', 'state')))
 
 
 def system_config_path(tmp_path: Path) -> Path:

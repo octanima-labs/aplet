@@ -117,9 +117,9 @@ class TestRunners:
         assert status == modules.runners.SCRIPT_ERROR
         errors = [record for record in caplog.records if record.levelname == 'ERROR']
         assert [record.getMessage() for record in errors] == [
-            "Installer 'linux' for 'demo' failed at step 2/2 (cmd): "
-            "Command 'false' returned non-zero exit status 1."
+            "Installer 'linux' for 'demo' failed at step 2/2 (cmd): $ false exited with status 1"
         ]
+        assert status.reason == errors[0].getMessage()
         assert all(record.exc_info is None for record in errors)
         tracebacks = [record for record in caplog.records if record.exc_info]
         assert [record.levelname for record in tracebacks] == ['DEBUG']

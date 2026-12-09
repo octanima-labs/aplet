@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from . import session
 from . import utils as ut
 
 
@@ -189,7 +190,8 @@ def expand_commands(line: str) -> str:
             than one line.
     """
     def value_for(placeholder: Placeholder) -> str:
-        output = ut.Shell.run(placeholder.key).stdout.rstrip('\n')
+        with session.read_only():
+            output = ut.Shell.run(placeholder.key).stdout.rstrip('\n')
         if '\n' in output:
             raise ValueError(f"[-] Patch placeholder command returned multiple lines: {placeholder.key}")
         return output

@@ -43,10 +43,11 @@ def record(modules, name, method, version=None, value=None, manager=True):
 
 
 def answering(answer):
+    """Return a plan confirmation that records each plan it is asked about and gives ``answer``."""
     asked = []
 
-    def confirm(switches):
-        asked.append([plan.describe() for plan in switches])
+    def confirm(plan):
+        asked.append([entry.describe() for entry in plan.entries])
         return answer
 
     confirm.asked = asked
@@ -98,7 +99,7 @@ class TestWhenToSwitch:
         record(modules, 'nodejs', 'npm', '22', '22.11.0')
         api = load(modules, {'nodejs': {'managers': {'npm': None}}})
 
-        assert api.install('nodejs') == modules.runners.SCRIPT_OK
+        assert api.install('nodejs').exit_code == 0
 
         assert switch_host.calls == []
         assert "'nodejs' is already installed via 'npm'" in caplog.text
@@ -122,7 +123,7 @@ class TestWhenToSwitch:
         record(modules, 'httpie', 'pipx', '3.2.4', '3.2.4')
         api = load(modules, {'httpie': {'managers': {'pipx': None}}})
 
-        assert api.install('httpie@3.2.4') == modules.runners.SCRIPT_OK
+        assert api.install('httpie@3.2.4').exit_code == 0
 
         assert switch_host.calls == []
         assert "'httpie' is already installed at version '3.2.4'" in caplog.text
@@ -158,9 +159,9 @@ class TestConfirmation:
         }})
         confirm = answering(True)
 
-        assert api.install('nodejs@22', confirm=confirm) == modules.runners.SCRIPT_OK
+        assert api.install('nodejs@22', confirm=confirm).exit_code == 0
 
-        assert confirm.asked == [['nodejs: 20.18.0 -> 22.11.0 (upgrade)']]
+        assert confirm.asked == [['nodejs@22 [upgrade 20.18.0 -> 22.11.0] via linux']]
         assert switch_host.commands == ['nvm install 22.11.0']
         assert modules.state.StateStore().record('nodejs').version_value == '22.11.0'
 
@@ -179,38 +180,60 @@ class TestConfirmation:
         api = load(modules, NODEJS_INSTALLER)
         before = modules.state_path.read_text()
 
-        assert api.install('nodejs@22', confirm=answering(False)) == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs@22', confirm=answering(False)).exit_code == 130
 
         assert switch_host.commands == []
         assert modules.state_path.read_text() == before
-        assert 'Version switches declined' in caplog.text
+        assert 'Cancelled: nothing was installed' in caplog.text
 
-    def test_batch_asks_once_and_installs_the_rest_regardless(self, modules, switch_host):
+    def batch(self, modules, switch_host):
         switch_host.use('pipx', 'pacman')
         record(modules, 'nodejs', 'linux', '20', '20', manager=False)
         record(modules, 'httpie', 'pipx', '3.2.3', '3.2.3')
-        api = load(modules, {
+        return load(modules, {
             **NODEJS_INSTALLER,
             'httpie': {'managers': {'pipx': None}},
             'tmux': {'managers': {'pacman': None}},
         })
-        confirm = answering(False)
 
-        api.install('nodejs@22', 'httpie@3.2.4', 'tmux', confirm=confirm)
+    def test_batch_asks_once_listing_switches_and_installs(self, modules, switch_host):
+        api = self.batch(modules, switch_host)
+        confirm = answering(True)
 
-        assert confirm.asked == [['nodejs: 20 -> 22 (upgrade)', 'httpie: 3.2.3 -> 3.2.4 (upgrade)']]
-        assert switch_host.calls == [('install', 'pacman', 'tmux', None, False)]
+        assert api.install('nodejs@22', 'httpie@3.2.4', 'tmux', confirm=confirm).exit_code == 0
+
+        assert confirm.asked == [[
+            'nodejs@22 [upgrade 20 -> 22] via linux',
+            'httpie@3.2.4 [upgrade 3.2.3 -> 3.2.4] via pipx',
+            'tmux via pacman',
+        ]]
+        assert ('install', 'pacman', 'tmux', None, False) in switch_host.calls
+        assert switch_host.commands == ['nvm install 22']
+
+    def test_batch_declined_changes_nothing(self, modules, switch_host):
+        api = self.batch(modules, switch_host)
+
+        result = api.install('nodejs@22', 'httpie@3.2.4', 'tmux', confirm=answering(False))
+
+        assert result.status == 'cancelled'
+        assert switch_host.calls == []
         assert switch_host.commands == []
+        assert {app.outcome for app in result.apps} == {modules.inventory.Outcome.NOT_RUN}
 
-    def test_non_interactive_run_installs_the_rest_and_fails(self, modules, switch_host, caplog):
+    def test_non_interactive_run_changes_nothing_and_fails(self, modules, switch_host, caplog):
         switch_host.use('pipx', 'pacman')
         record(modules, 'httpie', 'pipx', '3.2.3', '3.2.3')
         api = load(modules, {'httpie': {'managers': {'pipx': None}}, 'tmux': {'managers': {'pacman': None}}})
 
-        assert api.install('httpie@3.2.4', 'tmux') == modules.runners.SCRIPT_ERROR
+        def no_terminal(plan):
+            raise modules.inventory.ConfirmationUnavailable('confirmation requires an interactive terminal or --yes')
 
-        assert switch_host.calls == [('install', 'pacman', 'tmux', None, False)]
-        assert 'rerun in an interactive terminal or with --yes' in caplog.text
+        result = api.install('httpie@3.2.4', 'tmux', confirm=no_terminal)
+
+        assert result.exit_code == 1
+        assert result.failure == 'confirmation requires an interactive terminal or --yes'
+        assert switch_host.calls == []
+        assert 'Nothing was installed: confirmation requires an interactive terminal or --yes' in caplog.text
         assert modules.state.StateStore().record('httpie').version_value == '3.2.3'
 
 
@@ -221,9 +244,9 @@ class TestGuards:
         api = load(modules, {**NODEJS_INSTALLER, 'tmux': {'managers': {'pacman': None}}})
         confirm = answering(True)
 
-        assert api.install('nodejs@20', 'tmux', confirm=confirm) == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs@20', 'tmux', confirm=confirm).exit_code == 1
 
-        assert confirm.asked == []
+        assert confirm.asked == [['tmux via pacman']]
         assert switch_host.commands == []
         assert switch_host.calls == [('install', 'pacman', 'tmux', None, False)]
         assert 'downgrade it from 22.11.0 to 20' in caplog.text
@@ -233,7 +256,7 @@ class TestGuards:
         record(modules, 'nodejs', 'linux', '22', '22.11.0', manager=False)
         api = load(modules, NODEJS_INSTALLER)
 
-        assert api.install('nodejs@20', force=True, yes=True) == modules.runners.SCRIPT_OK
+        assert api.install('nodejs@20', force=True, yes=True).exit_code == 0
 
         assert switch_host.commands == ['nvm install 20']
         assert modules.state.StateStore().record('nodejs').version_value == '20'
@@ -245,14 +268,14 @@ class TestGuards:
 
         api.install('nodejs@20', force=True, confirm=confirm)
 
-        assert confirm.asked == [['nodejs: 22.11.0 -> 20 (downgrade)']]
+        assert confirm.asked == [['nodejs@20 [downgrade 22.11.0 -> 20] via linux']]
 
     def test_unknown_installed_version_is_refused(self, modules, switch_host, caplog):
         switch_host.use('apt')
         modules.state.StateStore().set_installed('htop', True)
         api = load(modules, {'htop': {'managers': {'apt': None}}})
 
-        assert api.install('htop@3.3.0', yes=True) == modules.runners.SCRIPT_ERROR
+        assert api.install('htop@3.3.0', yes=True).exit_code == 1
 
         assert switch_host.calls == []
         assert 'the installed version is unknown' in caplog.text
@@ -263,7 +286,7 @@ class TestGuards:
         record(modules, 'nodejs', 'linux', '22', '22', manager=False)
         api = load(modules, NODEJS_INSTALLER)
 
-        assert api.install('nodejs') == modules.runners.SCRIPT_ERROR
+        assert api.install('nodejs').exit_code == 1
 
         assert "Not switching 'nodejs' to version '20' (pinned in the VERSIONS setting)" in caplog.text
 
@@ -328,7 +351,7 @@ class TestSwitchExecution:
         record(modules, 'htop', 'dnf', '3.2.0', '3.2.0')
         api = load(modules, {'htop': {'managers': {'dnf': None}}})
 
-        assert api.install('htop@3.3.0', yes=True) == modules.runners.SCRIPT_ERROR
+        assert api.install('htop@3.3.0', yes=True).exit_code == 1
 
         assert switch_host.calls == [('uninstall', 'dnf', 'htop')]
         assert modules.state.StateStore().record('htop').installed is False
@@ -339,7 +362,7 @@ class TestSwitchExecution:
         record(modules, 'htop', 'dnf', '3.2.0', '3.2.0')
         api = load(modules, {'htop': {'managers': {'dnf': None}}})
 
-        assert api.install('htop@3.3.0', yes=True) == modules.runners.SCRIPT_ERROR
+        assert api.install('htop@3.3.0', yes=True).exit_code == 1
 
         assert switch_host.calls == []
         stored = modules.state.StateStore().record('htop')

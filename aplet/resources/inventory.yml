@@ -199,6 +199,7 @@ apps:
       pipx:
   nodejs:
     candidate: nodejs
+    commands: [node, npm, npx]
     provides:
     - npm
     category: [development, javascript, runtimes]
@@ -282,6 +283,7 @@ apps:
   sublime-text:
     # wiki: https://www.sublimetext.com/docs/linux_repositories.html
     candidate: sublime-text
+    commands: subl
     category: [development, editors]
     tags: [gui, recommended]
     managers:
@@ -374,6 +376,7 @@ apps:
           - sudo usermod -aG docker $(whoami)
   httpie:
     candidate: httpie
+    commands: [http, https]
     category: [development, api, clients]
     tags: [cli, http, testing]
     preference:
@@ -447,6 +450,7 @@ apps:
   # build where no native package exists (see the gitnest manager docs).
   ripgrep:
     candidate: ripgrep
+    commands: rg
     category: [development, terminal, search]
     tags: [cli, search, essential]
     managers:
@@ -530,6 +534,7 @@ apps:
     # No gitnest entry: the Windows zip needs the VC++ runtime, which gitnest
     # does not install. Every supported platform packages neovim natively.
     candidate: neovim
+    commands: nvim
     category: [development, editors]
     tags: [cli, tui, editor]
     managers:
@@ -543,6 +548,7 @@ apps:
   uv:
     # Published on PyPI, so pipx rather than gitnest.
     candidate: uv
+    commands: [uv, uvx]
     category: [development, python, tooling]
     tags: [python, cli, package-management]
     managers:
@@ -596,6 +602,7 @@ apps:
         - curl -fsSL https://opencode.ai/install | bash
   vscode:
     candidate: code
+    commands: code
     category: [development, editors]
     tags: [gui, editor, popular]
     managers:
@@ -623,6 +630,7 @@ apps:
     dependencies: ['nodejs']
   pycharm:
     candidate: pycharm-ce
+    commands: pycharm
     category: [development, ide, python]
     tags: [gui, python, jetbrains]
     managers:
@@ -702,6 +710,7 @@ apps:
     installers:
   obs:
     candidate: obs-studio
+    commands: obs
     category: [media, video, streaming]
     tags: [gui, recording, streaming]
     managers:

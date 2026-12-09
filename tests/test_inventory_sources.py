@@ -182,7 +182,7 @@ class TestLayeredCatalog:
         installed = []
         monkeypatch.setattr(api, '_install_via_named_manager', lambda app, manager_name, **kwargs: installed.append(app.name))
 
-        assert api.install('mytool', needed=True) == modules.runners.SCRIPT_OK
+        assert api.install('mytool', needed=True).exit_code == 0
 
         assert installed == ['neovim', 'mytool']
         assert api.state.record('neovim').source == 'alice'
@@ -291,7 +291,7 @@ class TestLayeredCatalog:
 
         status = api.install('mytool', 'htop')
 
-        assert status == modules.runners.SCRIPT_ERROR
+        assert status.exit_code == 1
         assert installed == ['htop']
         assert "'mytool' depends on app(s) that no inventory defines: neovim" in caplog.text
         assert api.get_app('mytool') is not None
@@ -394,7 +394,7 @@ class TestProvenanceAndOrphans:
         calls = []
         monkeypatch.setattr(api, '_uninstall_via_manager_settings', lambda *args, **kwargs: calls.append((args, kwargs)))
 
-        assert api.uninstall('neovim') == modules.runners.SCRIPT_OK
+        assert api.uninstall('neovim').exit_code == 0
 
         assert calls[0][0] == ('apt', {'repo': 'x'}, 'neovim-pkg')
         assert api.state.record('neovim') is None
