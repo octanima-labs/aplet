@@ -195,7 +195,7 @@ def host(modules, monkeypatch, tmp_path):
         path = shutil.which('gitnest')
         if path is None:
             return managers.GitnestStatus(path=None, reason='gitnest is not installed')
-        return managers.GitnestStatus(path=path, version='0.5.0', schema=2)
+        return managers.GitnestStatus(path=path, version='0.6.0', schema=2)
 
     monkeypatch.setattr(managers.Gitnest, 'status', classmethod(gitnest_status))
 
@@ -249,7 +249,7 @@ class TestBootstrapPlan:
         host.tool('gitnest')
         managers = modules.managers
         old = managers.GitnestStatus(
-            path='gitnest', version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.5.0 or later is required'
+            path='gitnest', version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
         )
         monkeypatch.setattr(managers.Gitnest, 'status', classmethod(lambda cls: old))
         host.tool('pipx')
@@ -261,7 +261,7 @@ class TestBootstrapPlan:
         assert not plan.ok and plan.reason == 'provider installed'
         assert host.installs == []
         assert "No installation method available for 'tool'" in caplog.text
-        assert 'gitnest 0.3.0 is too old; gitnest 0.5.0 or later is required' in caplog.text
+        assert 'gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required' in caplog.text
 
     def test_provider_not_installable_here(self, modules, host):
         host.tokens.clear()

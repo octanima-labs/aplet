@@ -24,6 +24,8 @@ Aplet combines several inventories into one catalog. From lowest to highest prio
 
 Every app from every layer is listed and installable by name. Dependencies can name apps from any layer.
 
+The bundled inventory covers common desktop apps, the package managers Aplet can bootstrap (`pyenv`, `pipx`, `gitnest`, `nodejs`), and command-line tools such as `ripgrep`, `fd`, `bat`, `fzf`, `lazygit`, `neovim`, and `uv`. Its entries list the native managers first (distribution managers, `brew`, `winget`); [gitnest](package-managers.md#gitnest) installs the upstream release only where no native package is available. Run `aplet inv` to see every bundled app and the method Aplet would use on your host.
+
 When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
 
 - An entry in your user inventory overriding a source is intentional: Aplet reports it when you add it and stays quiet afterwards.

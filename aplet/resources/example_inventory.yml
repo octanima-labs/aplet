@@ -242,7 +242,7 @@ apps:
       arch:
       - pacman: git base-devel
       - cmd:
-        - git clone https://aur.archlinux.org/yay-bin.git ~/.local/share
+        - git clone https://aur.archlinux.org/yay-bin.git ~/.local/share/yay-bin
         - cd ~/.local/share/yay-bin && makepkg -si
   flatpak:
     candidate: flatpak
@@ -264,7 +264,7 @@ apps:
     installers:
       arch:
       - cmd:
-        - git clone https://aur.archlinux.org/snapd.git ~/.local/share
+        - git clone https://aur.archlinux.org/snapd.git ~/.local/share/snapd
         - cd ~/.local/share/snapd && makepkg -si
         - sudo systemctl enable --now snapd.socket
         - sudo systemctl enable --now snapd.apparmor.service # Confinement (app sandboxing)
@@ -445,6 +445,113 @@ apps:
       dnf:
       zypper:
       brew:
+  # Release-asset CLIs: native managers first; gitnest installs the upstream
+  # build where no native package exists (see the gitnest manager docs).
+  ripgrep:
+    candidate: ripgrep
+    category: [development, terminal, search]
+    tags: [cli, search, essential]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+      winget:
+        candidate: BurntSushi.ripgrep.MSVC
+      gitnest:
+        candidate: github/BurntSushi/ripgrep
+        links: [rg]
+  fd:
+    # Debian and Ubuntu name the apt binary 'fdfind'.
+    candidate: fd
+    category: [development, terminal, search]
+    tags: [cli, search, files]
+    managers:
+      apt:
+        candidate: fd-find
+      pacman:
+      dnf:
+        candidate: fd-find
+      zypper:
+      brew:
+      winget:
+        candidate: sharkdp.fd
+      gitnest:
+        candidate: github/sharkdp/fd
+        links: [fd]
+  bat:
+    # Debian and Ubuntu name the apt binary 'batcat'.
+    candidate: bat
+    category: [development, terminal, viewers]
+    tags: [cli, syntax-highlighting]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+      winget:
+        candidate: sharkdp.bat
+      gitnest:
+        candidate: github/sharkdp/bat
+        links: [bat]
+  lazygit:
+    # Not packaged by Debian or Ubuntu: gitnest installs it there.
+    candidate: lazygit
+    category: [development, version-control]
+    tags: [tui, git]
+    managers:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+      winget:
+        candidate: JesseDuffield.lazygit
+      gitnest:
+        candidate: github/jesseduffield/lazygit
+        links: [lazygit]
+  fzf:
+    candidate: fzf
+    category: [development, terminal, search]
+    tags: [cli, tui, fuzzy-finder]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+      winget:
+        candidate: junegunn.fzf
+      gitnest:
+        candidate: github/junegunn/fzf
+        # Windows: the zip, not the MSI installer.
+        asset_name: ['^.msi']
+        links: [fzf]
+  neovim:
+    # No gitnest entry: the Windows zip needs the VC++ runtime, which gitnest
+    # does not install. Every supported platform packages neovim natively.
+    candidate: neovim
+    category: [development, editors]
+    tags: [cli, tui, editor]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+      winget:
+        candidate: Neovim.Neovim
+  uv:
+    # Published on PyPI, so pipx rather than gitnest.
+    candidate: uv
+    category: [development, python, tooling]
+    tags: [python, cli, package-management]
+    managers:
+      pipx:
+      brew:
+      winget:
+        candidate: astral-sh.uv
   joplin:
     candidate: joplin
     category: [productivity, notes]
@@ -452,6 +559,11 @@ apps:
     managers:
       gitnest:
         candidate: github/laurent22/joplin
+        # Windows: the setup executable, not JoplinPortable.exe.
+        asset_name: ['^portable']
+        links: [joplin]
+      brew:
+        candidate: --cask joplin
       choco:
       winget:
         candidate: Joplin.Joplin
@@ -470,6 +582,11 @@ apps:
         candidate: anomalyco/tap/opencode
       npm:
         candidate: opencode-ai
+      gitnest:
+        candidate: github/anomalyco/opencode
+        # Skip the desktop app and the builds for CPUs without AVX2.
+        asset_name: ['^desktop', '^baseline']
+        links: [opencode]
     installers:
       linux:
       - cmd:

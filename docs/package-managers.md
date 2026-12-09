@@ -108,8 +108,15 @@ apps:
       gitnest:
         candidate: github/astral-sh/uv       # PROVIDER/OWNER/REPO, required
         # asset: '*musl*.tar.gz'             # an extension (.tar.gz) or a file name pattern
+        # asset_name: [musl]                 # substrings the asset must contain; '^x' excludes x
         # versions: {'0.9': 0.9.0}           # version name to release tag
-        # links: ['uv:uv', 'uvx:uvx']        # NAME:PATH launchers; none when absent
+        # links: [uv, uvx]                   # launchers, NAME or NAME:PATH; none when absent
+  opencode:
+    managers:
+      gitnest:
+        candidate: github/anomalyco/opencode
+        asset_name: ['^desktop', '^baseline']  # skip the desktop app and the non-AVX2 builds
+        links: [opencode]                      # opencode on Linux/macOS, opencode.exe on Windows
   glab:
     managers:
       gitnest:
@@ -125,17 +132,25 @@ gitnest fields:
 - `candidate` is required and names the repository as `PROVIDER/OWNER/REPO`. The app-level `candidate` is not used for gitnest.
 - The release is the [requested version](inventory.md#versions): its `managers.gitnest.versions` value, otherwise the version name, is the release tag; `latest` uses the latest stable release. Tags may contain `/`. To pin a release, declare it in `versions` and set it as `default_version`. The former `tag` key is rejected with an error pointing to `versions`.
 - `asset` narrows the asset: an extension such as `.tar.gz`, `.AppImage`, or `.zip`, or a quoted pattern such as `'*musl*.tar.gz'`. Without it, gitnest's own `assets.<os>.preferred_extensions` setting (`gitnest config`) chooses the kind.
-- `links` lists launchers as `NAME:PATH` (path inside the extracted app). Without `links`, no launcher or menu shortcut is created.
+- `asset_name` is a list of case-insensitive substrings the chosen asset must contain; a leading `^` excludes assets that contain the rest (`'^msi'`, `'^desktop'`). Each item is passed as gitnest `--asset-name`. Unlike a pattern in `asset`, the same filters work on every OS, so one entry serves Linux, macOS, and Windows. `asset` and `asset_name` combine.
+- `links` lists launchers, each `NAME` or `NAME:PATH` (path inside the installed app). For `NAME` alone, gitnest picks the executable named `NAME`, ignoring case, `.AppImage`, and Windows suffixes such as `.exe`; otherwise the only executable it detects. So `links: [rg]` links `rg` on Linux and macOS and `rg.exe` on Windows, and `links: [joplin]` links the versioned Joplin AppImage. When neither rule picks exactly one executable, the install fails and gitnest lists the executables; use `NAME:PATH` then. Each launcher also gets a menu shortcut; on Linux, gitnest gives it the app's icon (from the AppImage, or an icon the archive ships). Without `links`, no launcher or menu shortcut is created. Install kinds without launchers, such as Windows installers, ignore `links`.
+
+To check an entry before adding it, ask gitnest which asset it would pick on each OS, without downloading:
+
+```bash
+gitnest install -D --dry-run --os windows --asset-name ^desktop --asset-name ^baseline github/anomalyco/opencode
+```
 
 ### Installing gitnest
 
-The `gitnest` manager is available only when `gitnest` 0.5.0 or later (YAML schema 2) is on `PATH`. Aplet checks it once per run with `gitnest --yaml --version`; `aplet info` shows `gitnest` as unavailable with the reason when it is missing, too old, or speaks an unknown YAML schema.
+The `gitnest` manager is available only when `gitnest` 0.6.0 or later (YAML schema 2) is on `PATH`; 0.6.0 added `NAME` links. Aplet checks it once per run with `gitnest --yaml --version`; `aplet info` shows `gitnest` as unavailable with the reason when it is missing, too old, or speaks an unknown YAML schema.
 
 gitnest is published on PyPI. The bundled inventory defines a `gitnest` app that installs it through `pipx`, so `aplet install gitnest` installs it, and `aplet install --needed APP` installs it first when `APP` needs it (see [Manager bootstrap](#manager-bootstrap)). Outside Aplet, `pipx install gitnest` does the same. Aplet never upgrades gitnest: when the installed one is too old, upgrade it yourself (`pipx upgrade gitnest`).
 
 ### Behavior
 
-- Aplet runs gitnest with stdin closed, so gitnest never asks a question. When gitnest cannot choose a single asset, the install fails and gitnest's list of candidates and hint are shown; set `asset` to choose.
+- Aplet runs gitnest with stdin closed, so gitnest never asks a question. When gitnest cannot choose a single asset, the install fails and gitnest's list of candidates and hint are shown; set `asset` or `asset_name` to choose.
+- Aplet runs gitnest with your environment. gitnest calls the forge APIs, and github.com allows 60 unauthenticated requests per hour, which a large batch can exhaust. gitnest reads a token from `GH_TOKEN` (then `GITHUB_TOKEN`) for github.com and `GITLAB_TOKEN` for gitlab.com, before its own `github.token`/`gitlab.token` setting (`gitnest config`). For one run: `GH_TOKEN="$(gh auth token)" aplet install --needed APP...`. A token exported for other tools (for example in CI) is sent to github.com too; `env -u GITHUB_TOKEN aplet ...` leaves it out.
 - gitnest keeps several installed versions of an app side by side; the **active** one owns the launchers. An app counts as installed when gitnest has any version of its repository, active or inactive, also when it was installed with gitnest directly. Apps installed without `links` have no active version.
 - gitnest's `KEEP_VERSIONS` setting (`gitnest config`, default `3`) decides how many versions stay installed; gitnest removes the oldest inactive ones after an install or update.
 - `.deb`/`.rpm` assets: gitnest only downloads them. Aplet installs the package with its own `apt`, `dnf`, or `zypper` manager (with `sudo`), then records it with `gitnest install --confirm`. Uninstalling removes the package the same way and confirms with `gitnest uninstall --confirm`.
@@ -143,6 +158,7 @@ gitnest is published on PyPI. The bundled inventory defines a `gitnest` app that
 - Windows installers (`.exe`/`.msi` that gitnest runs): uninstalling removes gitnest's launchers and record and marks the app uninstalled, but the program stays on the system; Aplet warns to remove it from Windows Settings.
 - The entry's own post-install scripts (`managers.gitnest.post_install`) can use `{{install:destination}}`, the directory gitnest installed or extracted the release into (not set for `.deb`/`.rpm`). See [Custom Installers](custom-installers.md#install-destination).
 - Python apps published on PyPI belong to the `pipx` manager; use `gitnest` for apps whose installable files exist only as release assets.
+- In the bundled inventory, gitnest is a Linux-first fallback, and only for apps whose unpacked release runs with no further setup on every platform where it can be selected (neovim is left out because its Windows zip needs the Visual C++ runtime). Apps with a `gitnest` entry also list the native managers that ship them on every supported release of their platform (distribution managers, `brew`, `winget`), and the default `PREFERENCE` ranks those first. gitnest installs the upstream release where none of them is available, for example lazygit on Debian or Ubuntu. Distribution packages keep the distribution's names: on Debian and Ubuntu, `fd` is `fdfind` and `bat` is `batcat`.
 
 ### Migrating from `git`
 

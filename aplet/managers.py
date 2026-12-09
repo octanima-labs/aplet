@@ -2668,8 +2668,16 @@ class Gitnest(_PackageManager):
     An inventory entry names the repository as ``candidate``
     (``PROVIDER/OWNER/REPO``; owners may be nested groups) with optional
     ``asset`` (an extension such as ``.tar.gz`` or a pattern such as
-    ``*musl*.tar.gz``) and ``links`` (``NAME:PATH`` launchers; none when
-    absent). A requested version is the release tag (see
+    ``*musl*.tar.gz``), ``asset_name`` (substrings the asset must contain, or
+    must not contain with a leading ``^``; each one becomes gitnest
+    ``--asset-name``), and ``links`` (launchers; none when absent). A link is
+    ``NAME:PATH``, or ``NAME`` alone, which gitnest resolves to the executable
+    named ``NAME`` (ignoring case, ``.AppImage``, and Windows suffixes such as
+    ``.exe``), else to the only executable it detects. Install kinds without
+    launchers, such as Windows installers, ignore links. gitnest gives Linux
+    menu shortcuts the app's icon, and reads ``GH_TOKEN``/``GITHUB_TOKEN``/
+    ``GITLAB_TOKEN`` from the environment Aplet passes on unchanged. A
+    requested version is the release tag (see
     ``managers.gitnest.versions`` in the inventory); the latest stable
     release when none is requested. Aplet calls ``gitnest`` without a shell, with stdin closed so gitnest
     never asks a question, and reads the documented ``--yaml`` output (schema
@@ -2690,13 +2698,14 @@ class Gitnest(_PackageManager):
     """
 
     NAME = 'gitnest'
-    MIN_VERSION = (0, 5, 0)
+    # 0.6.0 adds name-only links (``-l NAME``).
+    MIN_VERSION = (0, 6, 0)
     SUPPORTED_SCHEMAS = frozenset({2})
     # The first launch of a freshly installed gitnest can be slow (on Windows the
     # new executable is scanned before it runs); later queries take under a second.
     VERSION_TIMEOUT = 30
     SUPPORTS_VERSION = True
-    ENTRY_KEYS = frozenset({'candidate', 'asset', 'links'})
+    ENTRY_KEYS = frozenset({'candidate', 'asset', 'asset_name', 'links'})
     SYSTEM_PACKAGE_MANAGERS = ('apt', 'dnf', 'zypper')
     WINDOWS_INSTALLER_KIND = 'windows_installer'
     _status: GitnestStatus | None = None
@@ -2708,11 +2717,15 @@ class Gitnest(_PackageManager):
     def validate_entry(cls, entry: dict) -> None:
         """Check a ``gitnest`` inventory entry.
 
+        ``asset_name`` must be a list of non-empty strings without ``/``, none
+        of them a bare ``^``. Each link is ``NAME`` (no path separator) or
+        ``NAME:PATH`` (both parts non-empty).
+
         Raises:
             TypeError: A field has the wrong type.
             ValueError: ``candidate`` is missing or not ``PROVIDER/OWNER/REPO``,
-                a link is not ``NAME:PATH``, the entry uses the removed
-                ``tag`` key, or it has unknown keys.
+                an ``asset_name`` item or a link is malformed, the entry uses
+                the removed ``tag`` key, or it has unknown keys.
         """
         if 'tag' in entry:
             raise ValueError(
@@ -2731,13 +2744,30 @@ class Gitnest(_PackageManager):
             raise TypeError("[-] 'asset' must be a non-empty string")
         if asset is not None and '/' in asset:
             raise ValueError("[-] 'asset' is an extension such as '.tar.gz' or a file name pattern, without '/'")
+        asset_names = entry.get('asset_name')
+        if asset_names is not None:
+            if not isinstance(asset_names, list) or not all(isinstance(item, str) for item in asset_names):
+                raise TypeError("[-] 'asset_name' must be a list of strings, for example ['^desktop', 'musl']")
+            invalid = [repr(item) for item in asset_names if not item.strip() or item.strip() == '^' or '/' in item]
+            if invalid:
+                raise ValueError(
+                    f"[-] Invalid asset_name item(s): {', '.join(invalid)}; each item is a non-empty "
+                    "file name substring without '/', with a leading '^' to exclude it"
+                )
         links = entry.get('links')
         if links is not None:
             if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
-                raise TypeError("[-] 'links' must be a list of 'NAME:PATH' strings")
-            invalid = [link for link in links if ':' not in link or not all(part.strip() for part in link.split(':', 1))]
+                raise TypeError("[-] 'links' must be a list of 'NAME' or 'NAME:PATH' strings")
+            invalid = [repr(link) for link in links if not cls._valid_link(link)]
             if invalid:
-                raise ValueError(f"[-] Invalid link(s): {', '.join(invalid)}; expected 'NAME:PATH'")
+                raise ValueError(f"[-] Invalid link(s): {', '.join(invalid)}; a link is NAME or NAME:PATH")
+
+    @staticmethod
+    def _valid_link(link: str) -> bool:
+        """Return whether ``link`` is ``NAME`` (without a path separator) or ``NAME:PATH``."""
+        if ':' in link:
+            return all(part.strip() for part in link.split(':', 1))
+        return bool(link.strip()) and '/' not in link and '\\' not in link
 
     @staticmethod
     def split_candidate(candidate: str) -> tuple[str, str, str]:
@@ -2917,9 +2947,21 @@ class Gitnest(_PackageManager):
         return manager
 
     @classmethod
-    def _install(cls, target: str, links: list[str] | None = None) -> InstallResult:
+    def _install(cls, target: str, links: list[str] | None = None, asset_names: list[str] | None = None) -> InstallResult:
+        """Run ``gitnest install -D TARGET`` and complete a ``.deb``/``.rpm`` handoff.
+
+        Args:
+            target: Release target from :meth:`release_target`.
+            links: Launchers, each ``NAME`` or ``NAME:PATH``; ``--no-links`` when empty.
+            asset_names: Asset name filters, each passed as ``--asset-name``.
+        """
+        filters: list[str] = []
+        for item in asset_names or ():
+            filters += ['--asset-name', item]
         try:
-            document = cls._run('install', '-D', target, *cls._link_args(links), trace=f"Installing {target}")
+            document = cls._run(
+                'install', '-D', target, *filters, *cls._link_args(links), trace=f"Installing {target}"
+            )
             handoff = document.get('handoff')
             if handoff:
                 download = document['download']
@@ -2941,8 +2983,13 @@ class Gitnest(_PackageManager):
     def install_target(
         cls, target_mgr: dict, candidate: str, force: bool = False, version: str | None = None, replace: bool = False
     ) -> InstallResult:
-        """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``)."""
-        return cls._install(cls.release_target(target_mgr, tag=version), target_mgr.get('links'))
+        """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``).
+
+        The entry's ``asset_name`` filters and ``links`` are passed to gitnest unchanged.
+        """
+        return cls._install(
+            cls.release_target(target_mgr, tag=version), target_mgr.get('links'), target_mgr.get('asset_name')
+        )
 
     @classmethod
     def install(cls, *targets: str) -> None:

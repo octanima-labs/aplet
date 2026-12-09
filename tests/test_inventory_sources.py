@@ -373,17 +373,18 @@ class TestProvenanceAndOrphans:
             assert 'orphaned (1)' in out and 'neovim' in out
 
     def test_unregistered_source_turns_installed_apps_into_orphans(self, modules, monkeypatch, capsys):
+        # helix: an app that no bundled inventory defines either.
         modules.utils.Config.load()
-        alice = write_inventory(modules.home.joinpath('alice.yml'), {'neovim': {}})
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'helix': {}})
         modules.utils.Config.add_source('alice', alice)
-        modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim', manager={})
+        modules.state.StateStore().record_install('helix', source='alice', method='apt', package='helix', manager={})
         load(modules)
 
         run_cli(modules, monkeypatch, 'inv', 'source', 'rm', 'alice')
         load(modules)
         run_cli(modules, monkeypatch, 'inv')
 
-        assert "neovim (orphaned: installed from 'alice' via apt)" in capsys.readouterr().out
+        assert "helix (orphaned: installed from 'alice' via apt)" in capsys.readouterr().out
         assert alice.exists()
 
     def test_orphan_installed_with_a_manager_can_be_uninstalled(self, modules, monkeypatch):

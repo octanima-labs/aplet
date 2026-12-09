@@ -121,9 +121,9 @@ class FakeGitnest:
 
 @pytest.fixture
 def gitnest(modules, monkeypatch):
-    """Make gitnest 0.5.0 usable and route every gitnest call to a :class:`FakeGitnest`."""
+    """Make gitnest 0.6.0 usable and route every gitnest call to a :class:`FakeGitnest`."""
     managers = modules.managers
-    managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.5.0', schema=2)
+    managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.6.0', schema=2)
     managers.Gitnest._records = None
     fake = FakeGitnest()
     monkeypatch.setattr(managers.subprocess, 'run', fake)
@@ -157,8 +157,18 @@ class TestEntries:
         ({'asset': '.tar.gz'}, 'candidate'),
         ({'candidate': 'github/a/b', 'tag': 'v1.0'}, "'tag' is no longer supported"),
         ({'candidate': 'github/uv'}, 'candidate'),
-        ({'candidate': 'github/astral-sh/uv', 'links': ['uv']}, 'NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': ['bin/tool']}, 'NAME or NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': ['bin\\tool']}, 'NAME or NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': [':uv']}, 'NAME or NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': ['uv:']}, 'NAME or NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': ['']}, 'NAME or NAME:PATH'),
+        ({'candidate': 'github/astral-sh/uv', 'links': 'uv'}, 'links'),
         ({'candidate': 'github/astral-sh/uv', 'asset': 'x/y.tar.gz'}, 'asset'),
+        ({'candidate': 'github/astral-sh/uv', 'asset_name': '^msi'}, 'asset_name'),
+        ({'candidate': 'github/astral-sh/uv', 'asset_name': [1]}, 'asset_name'),
+        ({'candidate': 'github/astral-sh/uv', 'asset_name': ['']}, 'asset_name'),
+        ({'candidate': 'github/astral-sh/uv', 'asset_name': ['^']}, 'asset_name'),
+        ({'candidate': 'github/astral-sh/uv', 'asset_name': ['linux/x64']}, 'asset_name'),
         ({'candidate': 'github/astral-sh/uv', 'url': 'https://x'}, 'url'),
     ])
     def test_invalid_entries_name_the_app_and_field(self, modules, entry, field):
@@ -167,6 +177,16 @@ class TestEntries:
 
         assert "'tool'" in str(exc.value)
         assert field in str(exc.value)
+
+    def test_asset_name_and_both_link_forms_load(self, modules):
+        entry = {
+            'candidate': 'github/anomalyco/opencode',
+            'asset_name': ['^desktop', '^baseline', 'x64'],
+            'links': ['opencode', 'oc:bin/opencode'],
+        }
+        app = modules.inventory.AppInventory().parse_app_item('opencode', {'managers': {'gitnest': dict(entry)}})
+
+        assert app.managers['gitnest'] == entry
 
     def test_removed_git_manager_points_to_gitnest(self, modules):
         with pytest.raises(ValueError) as exc:
@@ -208,7 +228,7 @@ class TestAvailability:
         """Let ``Gitnest.status`` run against a fake ``gitnest --yaml --version``."""
         managers = modules.managers
         managers.Gitnest._status = None
-        state = SimpleNamespace(path=GITNEST_PATH, document={'version': '0.5.0', 'yaml_schema': 2}, calls=0)
+        state = SimpleNamespace(path=GITNEST_PATH, document={'version': '0.6.0', 'yaml_schema': 2}, calls=0)
         monkeypatch.setattr(managers.shutil, 'which', lambda name: state.path if name == 'gitnest' else None)
 
         def run(cmd, **kwargs):
@@ -236,7 +256,7 @@ class TestAvailability:
 
     def test_supported_gitnest_is_available_and_queried_once(self, modules, probe):
         assert modules.managers.Gitnest.available_on_host() is True
-        assert modules.managers.Gitnest.version() == '0.5.0'
+        assert modules.managers.Gitnest.version() == '0.6.0'
         assert modules.managers.Gitnest.available_on_host() is True
         assert probe.calls == 1
 
@@ -251,7 +271,13 @@ class TestAvailability:
         probe.document = {'version': '0.3.0', 'yaml_schema': 1}
 
         assert modules.managers.Gitnest.available_on_host() is False
-        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.3.0 is too old; gitnest 0.5.0 or later is required'
+        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
+
+    def test_gitnest_before_name_only_links_is_too_old(self, modules, probe):
+        probe.document = {'version': '0.5.1', 'yaml_schema': 2}
+
+        assert modules.managers.Gitnest.available_on_host() is False
+        assert modules.managers.Gitnest.unavailable_reason() == 'gitnest 0.5.1 is too old; gitnest 0.6.0 or later is required'
 
     def test_unknown_schema(self, modules, probe):
         probe.document = {'version': '1.0.0', 'yaml_schema': 3}
@@ -265,7 +291,7 @@ class TestAvailability:
         )
 
         assert modules.managers.Gitnest.available_on_host() is False
-        assert '0.5.0 or later is required' in modules.managers.Gitnest.unavailable_reason()
+        assert '0.6.0 or later is required' in modules.managers.Gitnest.unavailable_reason()
 
     def test_other_methods_still_work_without_gitnest(self, modules, monkeypatch):
         api = load_inventory(modules, {
@@ -350,6 +376,29 @@ class TestInstall:
 
         assert gitnest.calls[-1][3:7] == ['-l', 'uv:uv', '-l', 'uvx:uvx']
         assert '--no-links' not in gitnest.calls[-1]
+
+    def test_asset_name_filters_and_name_only_links_are_passed(self, modules, gitnest, tmp_path):
+        gitnest.on('install', '-D', document=install_document(tmp_path))
+        entry = {'candidate': 'github/anomalyco/opencode', 'asset_name': ['^desktop', '^baseline'], 'links': ['opencode']}
+
+        modules.managers.Gitnest.install_target(entry, 'opencode')
+
+        assert gitnest.calls[-1] == [
+            'install', '-D', 'github/anomalyco/opencode/-',
+            '--asset-name', '^desktop', '--asset-name', '^baseline',
+            '-l', 'opencode', '--yaml', '-q',
+        ]
+
+    def test_asset_name_combines_with_tag_and_asset(self, modules, gitnest, tmp_path):
+        gitnest.on('install', '-D', document=install_document(tmp_path))
+        entry = {'candidate': 'github/laurent22/joplin', 'asset': '*.exe', 'asset_name': ['^portable']}
+
+        modules.managers.Gitnest.install_target(entry, 'joplin', version='v3.7.24')
+
+        assert gitnest.calls[-1] == [
+            'install', '-D', 'github/laurent22/joplin/-/v3.7.24/*.exe',
+            '--asset-name', '^portable', '--no-links', '--yaml', '-q',
+        ]
 
     def test_install_records_the_app_and_runs_post_install_with_destination(self, modules, gitnest, monkeypatch):
         destination = Path('/home/u/My Apps/github/o/tool/v1.0')
@@ -515,7 +564,7 @@ class TestInfo:
         sysinfo = importlib.import_module('aplet.sysinfo')
         managers = modules.managers
         managers.Gitnest._status = managers.GitnestStatus(
-            path=GITNEST_PATH, version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.5.0 or later is required'
+            path=GITNEST_PATH, version='0.3.0', schema=1, reason='gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
         )
         monkeypatch.setattr('shutil.which', lambda name: GITNEST_PATH if name == 'gitnest' else None)
 
@@ -524,7 +573,7 @@ class TestInfo:
         entry = next(item for item in report['package_managers']['managers'] if item['name'] == 'gitnest')
         assert entry['available'] is False
         assert entry['path'] == GITNEST_PATH
-        assert entry['unavailable_reason'] == 'gitnest 0.3.0 is too old; gitnest 0.5.0 or later is required'
+        assert entry['unavailable_reason'] == 'gitnest 0.3.0 is too old; gitnest 0.6.0 or later is required'
         names = [item['name'] for item in report['package_managers']['managers']]
         assert 'gitnest' in names
         assert 'git' not in names
@@ -540,7 +589,7 @@ class TestInfo:
 
         def run(cmd, **kwargs):
             runs.append(cmd)
-            return SimpleNamespace(returncode=0, stdout='version: 0.5.0\nyaml_schema: 2\n')
+            return SimpleNamespace(returncode=0, stdout='version: 0.6.0\nyaml_schema: 2\n')
 
         monkeypatch.setattr(managers.subprocess, 'run', run)
         monkeypatch.setattr(managers.ut.Shell, 'run', lambda *a, **k: pytest.fail('no manager command expected'))
@@ -551,3 +600,65 @@ class TestInfo:
         entries = {item['name']: item for item in report['package_managers']['managers']}
         assert entries['gitnest']['available'] is True
         assert 'version' not in entries['pacman']
+
+
+class TestBundledInventory:
+    """The bundled gitnest entries: native managers first, gitnest as a Linux-first fallback."""
+
+    @pytest.fixture
+    def host(self, modules, monkeypatch):
+        """Make exactly the managers in ``host.managers`` available, on a host with ``host.tokens``."""
+        state = SimpleNamespace(managers=set(), tokens={'linux'})
+        for name, manager in modules.managers.MANAGERS.items():
+            monkeypatch.setattr(manager, 'available_on_host', classmethod(lambda cls, name=name: name in state.managers))
+        monkeypatch.setattr(modules.utils.Platform, 'host_install_tokens', classmethod(lambda cls: set(state.tokens)))
+        return state
+
+    @staticmethod
+    def bundled(modules, filename='inventory.yml'):
+        return modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+
+    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
+    def test_bundled_gitnest_entries(self, modules, filename, caplog):
+        api = self.bundled(modules, filename)
+        entries = {app.name: app.managers['gitnest'] for app in api.apps if 'gitnest' in app.managers}
+
+        assert 'skip' not in caplog.text.lower()
+        assert set(entries) == {'joplin', 'opencode', 'ripgrep', 'fd', 'bat', 'lazygit', 'fzf'}
+        assert all(entry.get('links') for entry in entries.values())
+        assert {name: entry['links'] for name, entry in entries.items()} == {
+            'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd'],
+            'bat': ['bat'], 'lazygit': ['lazygit'], 'fzf': ['fzf'],
+        }
+
+    def test_native_managers_and_pypi_rule(self, modules):
+        api = self.bundled(modules)
+
+        # yay's release assets name no OS, so gitnest would pick the Linux build on macOS.
+        assert 'gitnest' not in api.get_app('yay').managers
+        # neovim's Windows zip needs the VC++ runtime: a native package everywhere instead.
+        assert 'gitnest' not in api.get_app('neovim').managers
+        assert {'apt', 'pacman', 'dnf', 'zypper', 'brew', 'winget'} <= set(api.get_app('neovim').managers)
+
+        assert {'brew', 'gitnest'} <= set(api.get_app('joplin').managers)
+        assert list(api.get_app('uv').managers) == ['pipx', 'brew', 'winget']
+        assert 'apt' not in api.get_app('lazygit').managers
+        assert {'pacman', 'dnf', 'zypper', 'brew', 'winget', 'gitnest'} <= set(api.get_app('lazygit').managers)
+
+    def test_native_package_first_on_arch(self, modules, host):
+        host.managers = {'pacman', 'gitnest'}
+        api = self.bundled(modules)
+
+        assert api._select_method(api.get_app('ripgrep')) == 'pacman'
+
+    def test_gitnest_where_no_native_package_exists(self, modules, host):
+        host.managers = {'apt', 'gitnest'}
+        api = self.bundled(modules)
+
+        assert api._select_method(api.get_app('lazygit')) == 'gitnest'
+
+    def test_macos_uses_brew_for_joplin(self, modules, host):
+        host.managers, host.tokens = {'brew', 'gitnest'}, {'macos'}
+        api = self.bundled(modules)
+
+        assert api._select_method(api.get_app('joplin')) == 'brew'
