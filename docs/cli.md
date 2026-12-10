@@ -202,6 +202,7 @@ aplet inventory
 aplet inv list
 aplet inv search -n firefox neovim
 aplet inv search -c "development > editors" -t favorite
+aplet inv show firefox
 aplet inv edit
 aplet inv add --source ./apps/firefox.yml
 aplet inv rm firefox
@@ -276,6 +277,40 @@ Options removed in this release, and what replaces them:
 | `inv list -I`, `--installed` | the default |
 | `inv list -t`, `--tags` | `inv search --show-tags` |
 | `inv list -c`, `--categories`; `-T`, `--tag-groups`; `--show-tags`; `--show-methods` | removed; a future interactive view replaces them |
+
+### Showing Apps
+
+`aplet inv show NAME [NAME ...]` shows the detail block of each named app, in the order given. Names match app names exactly, so `aplet inv show git` does not show `gitnest`; use `inv search` for partial matches. There is no `[*]` line.
+
+The block has the lines of `--details` plus `record`, right after `installed`: what Aplet recorded when it installed the app, as the method, `package P`, `version N` (followed by the value the method received, such as `(v20.18.1)`, when it differs), `venv PATH`, and `from 'LAYER'`, each only when recorded. `record` shows `none` when Aplet has no install record, for example for an app installed outside Aplet.
+
+```text
+$ aplet inv show nodejs
+nodejs
+  installed     yes
+  record        gitnest, version 20 (v20.18.1), from 'builtin'
+  method        gitnest (recorded)
+  …
+```
+
+An orphaned app (recorded as installed, defined by no inventory) gets a short block:
+
+```text
+neovim
+  installed     yes (orphaned: no inventory defines it)
+  record        apt, package neovim, from 'alice'
+```
+
+An unknown name is reported on standard error with up to five suggestions from a partial-name search, such as `No app named 'vi' in the inventory; did you mean: neovim, vim?`. The other names are still shown, and the exit status is 1.
+
+| Option | Effect |
+|---|---|
+| `-i`, `--icons` | Show each app's icon before its name. |
+| `--json` | Print one JSON document (see below). |
+
+When standard output is not a terminal, the blocks are printed without colors or the legend.
+
+`aplet inv show --json` prints the envelope with `command` `inventory show`; `--icons` does not change it. `result.apps` holds the named apps in the order given, with the fields of `inv list --json` entries plus `record`: `null` without an install record, otherwise `source`, `method`, `package`, `venv`, `version`, and `version_value` (`null` when not recorded). `result.orphans` holds the named orphaned apps with `name` and the same record fields, and `result.missing` each unknown name with its `suggestions`. `status` is `failed` (exit status 1) when `missing` is not empty.
 
 ### Editing Inventories
 

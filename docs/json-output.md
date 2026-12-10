@@ -1,6 +1,6 @@
 # JSON Output
 
-Commands that accept `--json` print exactly one JSON document on standard output and nothing else, so scripts and agents can read the result without parsing terminal text. Prompts, warnings, and errors go to standard error. Today `install`, `uninstall`, and `info` accept it.
+Commands that accept `--json` print exactly one JSON document on standard output and nothing else, so scripts and agents can read the result without parsing terminal text. Prompts, warnings, and errors go to standard error. Today `install`, `uninstall`, `inventory list`, `inventory search`, `inventory show`, and `info` accept it.
 
 ## Envelope
 
@@ -66,6 +66,32 @@ aplet install --yes --json nodejs httpie
 | `commands` | For `success` and `incomplete`: the executables the app provides (see [`commands`](inventory.md#app-fields)). |
 
 `result.reason` appears when the whole run failed before any app ran.
+
+## Inventory
+
+`aplet inv list --json` and `aplet inv search --json` put the selected apps in `result.apps`, with `log` set to `null`. See [Listing Apps](cli.md#listing-apps).
+
+`aplet inv show --json NAME ...` puts the named apps in `result.apps`, each with its install `record` (or `null`), the named orphaned apps in `result.orphans`, and the unknown names with their suggestions in `result.missing`. `status` is `failed` when a name is unknown.
+
+```json
+{
+  "schema_version": 2,
+  "command": "inventory show",
+  "status": "failed",
+  "log": null,
+  "result": {
+    "apps": [
+      {"name": "nodejs", "installed": true, "managed": true, "method": "gitnest", "…": "…",
+       "record": {"source": "builtin", "method": "gitnest", "package": null, "venv": null,
+                  "version": "20", "version_value": "v20.18.1"}}
+    ],
+    "orphans": [],
+    "missing": [{"name": "vi", "suggestions": ["neovim", "vim"]}]
+  }
+}
+```
+
+See [Showing Apps](cli.md#showing-apps).
 
 ## Info
 

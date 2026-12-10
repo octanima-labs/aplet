@@ -1,4 +1,4 @@
-"""Inventory listings: the table, plain rows, detail blocks, and JSON of ``aplet inv list`` and ``search``.
+"""Inventory listings: the table, plain rows, detail blocks, and JSON of ``aplet inv list``, ``search`` and ``show``.
 
 Every output is built from the same :class:`AppView` per app, so they always
 agree:
@@ -10,6 +10,9 @@ agree:
 - :func:`detail_blocks` for ``--details``: one block of aligned
   ``key  value`` lines per app.
 - :func:`to_json` for ``--json``.
+
+``aplet inv show`` uses the detail blocks with the ``record`` line
+(``record=True``), :func:`orphan_block` for orphaned apps, and :func:`show_json`.
 
 Colors only reinforce what the text says: installed apps carry ``✓``,
 unavailable methods have their own column, custom installers are written
@@ -38,7 +41,7 @@ NONE = 'none'
 VARIATION_SELECTOR = '️'
 
 DETAIL_KEYS = (
-    'installed', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
+    'installed', 'record', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
     'uninstallers', 'post_install', 'probes', 'dependencies', 'provides', 'preference',
     'category', 'tags', 'commands', 'source', 'overrides',
 )
@@ -80,6 +83,7 @@ class AppView:
         commands: Commands the app puts on the ``PATH``.
         source: Layer that defines the app.
         overrides: Lower-priority layers whose definition this one hides.
+        record: Aplet's install record when it marks the app installed, else ``None``.
     """
 
     name: str
@@ -109,16 +113,23 @@ class AppView:
     commands: tuple[str, ...] = ()
     source: str | None = None
     overrides: tuple[str, ...] = ()
+    record: InstallRecord | None = None
 
 
 @dataclass(frozen=True)
 class OrphanView:
-    """An app recorded as installed that no inventory layer defines."""
+    """An app recorded as installed that no inventory layer defines.
+
+    The fields after ``name`` are the recorded provenance, ``None`` when not recorded.
+    """
 
     name: str
     source: str | None = None
     method: str | None = None
     package: str | None = None
+    venv: str | None = None
+    version: str | None = None
+    version_value: str | None = None
 
     def origin(self) -> str:
         """Describe where the app was installed from, e.g. ``installed from 'alice' via apt``."""
@@ -176,6 +187,7 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
         commands=tuple(commands),
         source=app.source,
         overrides=tuple(app.hidden_sources),
+        record=record if record is not None and record.installed else None,
     )
 
 
@@ -187,7 +199,13 @@ def build_views(inventory, apps, *, icon_resolver=None) -> list[AppView]:
 
 def build_orphans(records: list[InstallRecord]) -> list[OrphanView]:
     """Return the views of orphaned install records sorted by name."""
-    views = [OrphanView(record.name, record.source, record.method, record.package) for record in records]
+    views = [
+        OrphanView(
+            record.name, record.source, record.method, record.package,
+            record.venv, record.version, record.version_value,
+        )
+        for record in records
+    ]
     return sorted(views, key=lambda view: (view.name.casefold(), view.name))
 
 
@@ -283,7 +301,41 @@ def _value(items, *, empty: str = NONE) -> Text:
     return Text(', '.join(items)) if items else Text(empty, style='dim')
 
 
-def _detail_lines(view: AppView) -> list[tuple[str, Text]]:
+def record_label(record) -> str:
+    """Return the ``record`` line of ``aplet inv show`` for an install record.
+
+    Args:
+        record: An :class:`~aplet.state.InstallRecord`, an :class:`OrphanView`, or ``None``.
+
+    Returns:
+        The recorded values separated by commas, each only when recorded: the
+        method, ``package P``, ``version N`` followed by ``(VALUE)`` when the
+        value the method received differs from the name, ``venv PATH``, and
+        ``from 'LAYER'``. ``yes`` when none of them is recorded; ``none``
+        without a record.
+    """
+    if record is None:
+        return NONE
+    parts = []
+    if record.method:
+        parts.append(record.method)
+    if record.package:
+        parts.append(f'package {record.package}')
+    if record.version:
+        value = record.version_value
+        parts.append(f'version {record.version}' + (f' ({value})' if value and value != record.version else ''))
+    if record.venv:
+        parts.append(f'venv {record.venv}')
+    if record.source:
+        parts.append(f"from '{record.source}'")
+    return ', '.join(parts) or 'yes'
+
+
+def _record_text(record) -> Text:
+    return Text(NONE, style='dim') if record is None else Text(record_label(record))
+
+
+def _detail_lines(view: AppView, *, record: bool = False) -> list[tuple[str, Text]]:
     if view.method:
         method = _method_text(view, view.method)
         if view.method_recorded:
@@ -296,6 +348,7 @@ def _detail_lines(view: AppView) -> list[tuple[str, Text]]:
     ]
     lines = [
         ('installed', Text('yes', style='green') if view.installed else Text('no')),
+        *([('record', _record_text(view.record))] if record else []),
         ('method', method),
         ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else Text(NONE, style='dim')),
         ('unavailable', _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
@@ -320,21 +373,46 @@ def _detail_lines(view: AppView) -> list[tuple[str, Text]]:
     return lines
 
 
-def detail_block(view: AppView) -> Text:
-    """Return the detail block of ``view``: its name, then one aligned ``key  value`` line per field."""
+def _block(name: Text, lines: list[tuple[str, Text]], icon: str | None = None) -> Text:
     block = Text()
-    if view.icon:
-        block.append(f'{view.icon} ')
-    block.append_text(_name_text(view))
-    for key, value in _detail_lines(view):
+    if icon:
+        block.append(f'{icon} ')
+    block.append_text(name)
+    for key, value in lines:
         block.append(f'\n  {key.ljust(KEY_WIDTH)}  ', style='green')
         block.append_text(value)
     return block
 
 
-def detail_blocks(views: list[AppView]) -> list[Text]:
-    """Return the detail block of every view; callers separate them with an empty line."""
-    return [detail_block(view) for view in views]
+def detail_block(view: AppView, *, record: bool = False) -> Text:
+    """Return the detail block of ``view``: its name, then one aligned ``key  value`` line per field.
+
+    Args:
+        view: The app to describe.
+        record: Add the ``record`` line (see :func:`record_label`) right after
+            ``installed``, as ``aplet inv show`` does.
+    """
+    return _block(_name_text(view), _detail_lines(view, record=record), view.icon)
+
+
+def detail_blocks(views: list[AppView], *, record: bool = False) -> list[Text]:
+    """Return the detail block of every view; callers separate them with an empty line.
+
+    ``record`` is passed on to :func:`detail_block`.
+    """
+    return [detail_block(view, record=record) for view in views]
+
+
+def orphan_block(orphan: OrphanView) -> Text:
+    """Return the ``aplet inv show`` block of an orphaned app.
+
+    The block holds the app name, ``installed  yes (orphaned: no inventory
+    defines it)`` and the ``record`` line.
+    """
+    return _block(Text(orphan.name, style='bold yellow'), [
+        ('installed', Text('yes (orphaned: no inventory defines it)', style='yellow')),
+        ('record', _record_text(orphan)),
+    ])
 
 
 def _plural(count: int, word: str) -> str:
@@ -392,9 +470,23 @@ def legend(views: list[AppView], column_names: list[str] | None = None) -> str |
     return '   '.join(parts) or None
 
 
-def app_json(view: AppView) -> dict:
-    """Return the JSON object of one app (see the json-output spec)."""
-    return {
+RECORD_KEYS = ('source', 'method', 'package', 'venv', 'version', 'version_value')
+
+
+def _record_json(record) -> dict | None:
+    if record is None:
+        return None
+    return {key: getattr(record, key) for key in RECORD_KEYS}
+
+
+def app_json(view: AppView, *, record: bool = False) -> dict:
+    """Return the JSON object of one app (see the json-output spec).
+
+    With ``record`` (``aplet inv show``), the object also holds ``record``:
+    the install record's ``source``, ``method``, ``package``, ``venv``,
+    ``version`` and ``version_value``, or ``None`` without a record.
+    """
+    result = {
         'name': view.name,
         'installed': view.installed,
         'managed': view.managed,
@@ -422,6 +514,9 @@ def app_json(view: AppView) -> dict:
         'source': view.source,
         'overrides': list(view.overrides),
     }
+    if record:
+        result['record'] = _record_json(view.record)
+    return result
 
 
 def to_json(views: list[AppView], orphans: list[OrphanView] | None = None) -> dict:
@@ -433,3 +528,22 @@ def to_json(views: list[AppView], orphans: list[OrphanView] | None = None) -> di
             for orphan in orphans
         ]
     return result
+
+
+def show_json(views: list[AppView], orphans: list[OrphanView], missing: dict[str, list[str]]) -> dict:
+    """Return the ``result`` of the ``aplet inv show`` JSON document.
+
+    Args:
+        views: The named catalog apps, in the order given.
+        orphans: The named orphaned apps.
+        missing: Each unknown name mapped to its suggestions.
+
+    Returns:
+        ``apps`` (listing entries plus ``record``), ``orphans`` (``name`` and
+        the recorded provenance) and ``missing`` (``name`` and ``suggestions``).
+    """
+    return {
+        'apps': [app_json(view, record=True) for view in views],
+        'orphans': [{'name': orphan.name, **_record_json(orphan)} for orphan in orphans],
+        'missing': [{'name': name, 'suggestions': suggestions} for name, suggestions in missing.items()],
+    }

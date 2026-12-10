@@ -88,7 +88,7 @@ VERSIONS:
 - A pin counts as a version you asked for: `aplet install APP` on an app installed at another version switches it, with the same confirmation and `--force` rules as `APP@VERSION` (see [Install](cli.md#install)).
 - Pins combine per app: your file overrides the system file's pin for the same app, and the pins for other apps still apply.
 - A pin for an app that no inventory defines has no effect.
-- `aplet inv search -d` marks the pinned version on the `versions` line, and `aplet conf --read-only` shows each pin with its origin, for example `VERSIONS.nodejs  20  (user)`.
+- `aplet inv show APP` marks the pinned version on the `versions` line, and `aplet conf --read-only` shows each pin with its origin, for example `VERSIONS.nodejs  20  (user)`.
 - A pin that is not a string version (for example an unquoted number), or a `VERSIONS` value that is not a mapping, makes the config file invalid.
 
 ## Inventory Sources

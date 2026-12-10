@@ -101,7 +101,7 @@ An installer that never uses `{{app:version}}` installs the same thing whatever 
 
 Dependencies installed with `--needed`, and managers installed first through a [provider](#provided-managers), install their [pinned](configuration.md#version-pins) version, else their default version, whatever version you request for the app that needs them. An installed app moves to another version only when you ask for one; see [Switching Versions](cli.md#switching-versions).
 
-`aplet inv search -d` and `aplet inv list --details` show the versions on the `versions` line, with the default marked.
+`aplet inv show APP` and `aplet inv list --details` show the versions on the `versions` line, with the default marked.
 
 ### Migrating version keys
 
@@ -164,7 +164,7 @@ apps:
 
 Prefer a manager entry plus an app post-install over a custom installer that only wraps a manager action and some commands: Aplet then records the manager, so `aplet uninstall` works without a custom uninstaller.
 
-`aplet inv search -d` lists both levels on the `post_install` line, with manager hooks shown as `MANAGER/PLATFORM`.
+`aplet inv show APP` lists both levels on the `post_install` line, with manager hooks shown as `MANAGER/PLATFORM`.
 
 ## Install State
 

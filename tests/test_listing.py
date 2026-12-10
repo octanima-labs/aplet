@@ -323,6 +323,156 @@ class TestJson:
         assert "Skipping app 'broken'" in caplog.text
 
 
+def show_blocks(out):
+    """Map each block of ``aplet inv show`` output to its lines, by app name."""
+    return {block.split('\n', 1)[0]: block.splitlines()[1:] for block in out.strip().split('\n\n')}
+
+
+class TestShow:
+    def test_exact_name_only(self, cli):
+        cli.catalog({**CATALOG, 'git': {'managers': {'pacman': None}}})
+
+        out, _ = cli('inv', 'show', 'git')
+
+        assert list(show_blocks(out)) == ['git']
+        assert cli.code == 0
+
+    def test_names_in_the_given_order_once(self, cli):
+        out, _ = cli('inv', 'show', 'tmux', 'Bat', 'tmux')
+
+        assert list(show_blocks(out)) == ['tmux', 'Bat']
+
+    def test_record_line_follows_installed(self, cli):
+        lines = show_blocks(cli('inv', 'show', 'tmux')[0])['tmux']
+
+        assert lines[:3] == [
+            '  installed     yes',
+            "  record        pacman, package tmux, from 'user'",
+            '  method        pacman (recorded)',
+        ]
+
+    def test_record_with_version_value(self, cli, modules):
+        cli.catalog({'nodejs': {'managers': {'gitnest': {'candidate': 'github/nodejs/node'}}}})
+        modules.state.StateStore().record_install(
+            'nodejs', source='builtin', method='gitnest', version='20', version_value='v20.18.1',
+        )
+
+        lines = show_blocks(cli('inv', 'show', 'nodejs')[0])['nodejs']
+
+        assert "  record        gitnest, version 20 (v20.18.1), from 'builtin'" in lines
+
+    def test_version_value_equal_to_the_name_is_omitted(self, cli, modules):
+        modules.state.StateStore().record_install('steam', source=None, method='pacman', version='1.0', version_value='1.0', venv='.venv')
+
+        lines = show_blocks(cli('inv', 'show', 'steam')[0])['steam']
+
+        assert '  record        pacman, version 1.0, venv .venv' in lines
+
+    def test_without_record(self, cli):
+        lines = show_blocks(cli('inv', 'show', 'Bat')[0])['Bat']
+
+        assert lines[:2] == ['  installed     yes', '  record        none']
+
+    def test_record_without_details(self, modules):
+        record = modules.state.InstallRecord('demo', installed=True)
+
+        assert modules.main.listing.record_label(record) == 'yes'
+
+    def test_orphan_block(self, cli, modules):
+        modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim', manager={})
+
+        out, err = cli('inv', 'show', 'neovim')
+
+        assert show_blocks(out) == {'neovim': [
+            '  installed     yes (orphaned: no inventory defines it)',
+            "  record        apt, package neovim, from 'alice'",
+        ]}
+        assert cli.code == 0
+        assert '[!]' not in err
+
+    def test_unknown_name_with_suggestions(self, cli, caplog):
+        out, _ = cli('inv', 'show', 'tmux', 't')
+
+        assert list(show_blocks(out)) == ['tmux']
+        assert cli.code == 1
+        assert "No app named 't' in the inventory; did you mean: aptonly, Bat, gitnest, steam, tmux?" in caplog.text
+
+    def test_unknown_name_without_suggestions(self, cli, caplog):
+        out, _ = cli('inv', 'show', 'nosuchapp')
+
+        assert out == ''
+        assert cli.code == 1
+        assert "No app named 'nosuchapp' in the inventory" in caplog.text
+        assert 'did you mean' not in caplog.text
+
+    def test_unknown_name_stays_out_of_stdout(self, cli, caplog):
+        out, _ = cli('inv', 'show', 'tmux', 'nosuchapp')
+
+        assert 'nosuchapp' not in out
+        assert any(r.levelname == 'ERROR' and 'nosuchapp' in r.getMessage() for r in caplog.records)
+
+    def test_terminal_output_has_the_legend(self, cli):
+        lines = plain(cli('inv', 'show', 'tool', tty=True)[0]).splitlines()
+
+        assert lines[0] == 'tool'
+        assert lines[-1] == '+: manager Aplet installs first'
+
+    def test_plain_output_has_no_colors_or_legend(self, cli):
+        out, _ = cli('inv', 'show', 'tool', env={'FORCE_COLOR': '1'})
+
+        assert ANSI.search(out) is None
+        assert 'manager Aplet installs first' not in out
+
+    def test_icons_prefix_the_name(self, cli, modules):
+        modules.utils.Config.data['ICON_OVERRIDES']['apps'] = {'tmux': '⚙'}
+
+        out, _ = cli('inv', 'show', 'tmux', '--icons')
+
+        assert out.startswith('⚙ tmux\n')
+
+    def test_name_is_required(self, cli):
+        with pytest.raises(SystemExit) as exc:
+            cli('inv', 'show')
+
+        assert exc.value.code == 2
+
+    def test_listing_details_have_no_record_line(self, cli):
+        for args in (['inv', 'list', '--details'], ['inv', 'search', '-d', '-n', 'tmux']):
+            assert '  record ' not in cli(*args)[0]
+        assert 'record' not in json.loads(cli('inv', 'list', '--json')[0])['result']['apps'][0]
+
+    def test_json_document(self, cli, modules):
+        modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim', manager={})
+
+        out, _ = cli('inv', 'show', '--json', 'tmux', 'Bat', 'neovim')
+        document = json.loads(out)
+
+        assert (document['command'], document['status'], document['log'], cli.code) == ('inventory show', 'completed', None, 0)
+        apps = document['result']['apps']
+        assert [app['name'] for app in apps] == ['tmux', 'Bat']
+        assert apps[0]['record'] == {
+            'source': 'user', 'method': 'pacman', 'package': 'tmux', 'venv': None, 'version': None, 'version_value': None,
+        }
+        assert apps[1]['record'] is None
+        assert document['result']['orphans'] == [{
+            'name': 'neovim', 'source': 'alice', 'method': 'apt', 'package': 'neovim',
+            'venv': None, 'version': None, 'version_value': None,
+        }]
+        assert document['result']['missing'] == []
+
+    def test_json_unknown_name_fails(self, cli, caplog):
+        out, _ = cli('inv', 'show', '--json', 'steam', 'stea')
+        document = json.loads(out)
+
+        assert (document['status'], cli.code) == ('failed', 1)
+        assert [app['name'] for app in document['result']['apps']] == ['steam']
+        assert document['result']['missing'] == [{'name': 'stea', 'suggestions': ['steam']}]
+        assert "No app named 'stea'" in caplog.text
+
+    def test_json_ignores_icons(self, cli):
+        assert cli('inv', 'show', '--json', 'tmux')[0] == cli('inv', 'show', '--json', '--icons', 'tmux')[0]
+
+
 class TestIcons:
     def test_bundled_icons_are_two_cells_wide(self, modules):
         icons = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', 'icons.yml').read_text())

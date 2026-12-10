@@ -1,10 +1,13 @@
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
+from contextlib import contextmanager
+import logging
 from pathlib import Path
 import sys
 
 import yaml
 
 from rich.console import Console
+from rich.logging import RichHandler
 from rich.text import Text
 
 from . import elevation
@@ -80,8 +83,26 @@ def initialize_runtime(
             "repositories (release assets install through the 'gitnest' manager). Remove it with 'aplet conf'"
         )
     if load_inventory and INVENTORY is None:
-        INVENTORY = AppInventory().load()
+        with _busy('Loading inventory…'):
+            INVENTORY = AppInventory().load()
     return INVENTORY
+
+
+@contextmanager
+def _busy(message: str):
+    """Show a transient spinner while slow work runs.
+
+    The spinner uses the console of the log handler, so log lines emitted
+    meanwhile print cleanly above it, and it follows the log stream (standard
+    error with ``--json``). It is only shown when that stream is a terminal.
+    """
+    handler = next((h for h in logging.getLogger().handlers if isinstance(h, RichHandler)), None)
+    console = handler.console if handler is not None else Console(stderr=True)
+    if not console.is_terminal:
+        yield
+        return
+    with console.status(message):
+        yield
 
 
 def _require_terminal() -> bool:
@@ -272,6 +293,7 @@ def cli_parser() -> ArgumentParser:
             'Examples:\n'
             '  aplet inventory\n'
             '  aplet inventory search -n firefox neovim\n'
+            '  aplet inventory show firefox\n'
             '  aplet install firefox\n'
             '  aplet uninstall firefox\n'
             '  aplet info\n'
@@ -390,9 +412,10 @@ def cli_parser() -> ArgumentParser:
     inv_parser = subparsers.add_parser(
         'inventory',
         aliases=['inv'],
-        help='list, search, or modify the inventory',
+        help='list, search, show, or modify the inventory',
         description=(
-            'List inventory entries, search by name/category/tag, modify your '
+            'List inventory entries, search by name/category/tag, show the details '
+            'of named apps, modify your '
             'inventory, or manage inventory sources. Apps from every source and '
             'from your user inventory are combined. With no subcommand, the '
             'installed apps are listed, as with `aplet inventory list`.'
@@ -403,6 +426,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory list\n'
             '  aplet inventory search -n firefox neovim\n'
             '  aplet inventory search -c "dev > editors" -t favorite\n'
+            '  aplet inventory show firefox\n'
             '  aplet inventory edit\n'
             '  aplet inventory rm firefox\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
@@ -501,6 +525,39 @@ def cli_parser() -> ArgumentParser:
         '--exclusive',
         action='store_true',
         help='require all provided filter groups to match',
+    )
+
+    inv_show_parser = inv_subparsers.add_parser(
+        'show',
+        help='show the details of named apps',
+        description=(
+            'Show one detail block per named app, in the order given. Names match '
+            'app names exactly (use `aplet inventory search` for partial matches).\n'
+            '\n'
+            'The block has the lines of `aplet inventory list --details` plus `record`: '
+            'what Aplet recorded when it installed the app (method, package, version, '
+            'venv, and the inventory layer it came from), or `none` when Aplet has no '
+            'install record, for example for apps installed outside Aplet. An orphaned '
+            'app (recorded as installed but defined by no inventory) gets a short block '
+            'with its record.\n'
+            '\n'
+            'An unknown name is reported with up to five suggestions from a partial-name '
+            'search; the other names are still shown and the exit status is 1.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet inventory show git\n'
+            '  aplet inventory show tmux neovim --icons\n'
+            '  aplet inv show nodejs --json'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    inv_show_parser.add_argument('names', nargs='+', metavar='NAME', help='exact inventory app name(s)')
+    inv_show_parser.add_argument('-i', '--icons', action='store_true', help="show each app's icon before its name")
+    inv_show_parser.add_argument(
+        '--json',
+        action='store_true',
+        help='print the apps as one JSON document; --icons does not change it',
     )
 
     inv_rm_parser = inv_subparsers.add_parser(
@@ -750,7 +807,8 @@ def _handle_list(args) -> int:
     all_apps = getattr(args, 'all', False)
     as_json = getattr(args, 'json', False)
     icons = getattr(args, 'icons', False) and not as_json
-    views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
+    with _busy('Checking installed apps…'):
+        views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
     if not all_apps:
         views = [view for view in views if view.installed]
     orphans = listing.build_orphans(INVENTORY.orphans)
@@ -777,7 +835,8 @@ def _handle_search(args) -> int:
     except (TypeError, ValueError) as exc:
         return _listing_error(args, command, ut.error_text(exc))
     icons = args.icons and not args.json
-    views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
+    with _busy('Checking installed apps…'):
+        views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
     if args.json:
         jsonout.emit(jsonout.envelope(command, 'completed', listing.to_json(views)))
         return 0
@@ -785,6 +844,82 @@ def _handle_search(args) -> int:
     column_names = listing.columns(installed=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags)
     _show_listing(args, views, [], header=header, column_names=column_names)
     return 0
+
+
+SHOW_SUGGESTIONS = 5
+
+
+def _show_suggestions(name: str) -> list[str]:
+    """Return up to five app names, sorted, that a partial-name search for ``name`` finds."""
+    try:
+        matches = INVENTORY.search_apps(names=[name])
+    except (TypeError, ValueError):
+        return []
+    names = sorted({app.name for app in matches}, key=lambda value: (value.casefold(), value))
+    return names[:SHOW_SUGGESTIONS]
+
+
+def _handle_show(args) -> int:
+    """Show ``aplet inv show``: one detail block, with the ``record`` line, per named app.
+
+    Names match exactly and are shown in the order given, each once. A name
+    that only an orphaned install record carries gets an orphan block. Unknown
+    names are reported on standard error with suggestions; the others are
+    still shown, and the exit status is 1.
+    """
+    names = list(dict.fromkeys(args.names))
+    icons = args.icons and not args.json
+    resolver = ut.IconResolver() if icons else None
+    orphan_records = {record.name: record for record in INVENTORY.orphans}
+    items: list = []
+    missing: dict[str, list[str]] = {}
+    with _busy('Checking installed apps…'):
+        for name in names:
+            app = INVENTORY.get_app(name)
+            if app is not None:
+                items.append(listing.build_view(INVENTORY, app, icon_resolver=resolver))
+            elif name in orphan_records:
+                items.append(listing.build_orphans([orphan_records[name]])[0])
+            else:
+                missing[name] = _show_suggestions(name)
+    views = [item for item in items if isinstance(item, listing.AppView)]
+    orphans = [item for item in items if isinstance(item, listing.OrphanView)]
+    if args.json:
+        status = 'failed' if missing else 'completed'
+        jsonout.emit(jsonout.envelope('inventory show', status, listing.show_json(views, orphans, missing)))
+    else:
+        _print_show_blocks(items, views)
+    for name, suggestions in missing.items():
+        logger.error(_unknown_app_message(name, suggestions))
+    return 1 if missing else 0
+
+
+def _print_show_blocks(items: list, views: list) -> None:
+    """Print the ``inv show`` blocks: with Rich and the legend in a terminal, plain text otherwise."""
+    blocks = [
+        listing.detail_block(item, record=True) if isinstance(item, listing.AppView) else listing.orphan_block(item)
+        for item in items
+    ]
+    if not blocks:
+        return
+    if not sys.stdout.isatty():
+        print('\n\n'.join(block.plain for block in blocks))
+        return
+    console = Console(highlight=False)
+    for index, block in enumerate(blocks):
+        if index:
+            console.print()
+        console.print(block)
+    legend = listing.legend(views)
+    if legend:
+        console.print(Text(legend, style='dim'))
+
+
+def _unknown_app_message(name: str, suggestions: list[str]) -> str:
+    message = f"No app named '{name}' in the inventory"
+    if suggestions:
+        message += f"; did you mean: {', '.join(suggestions)}?"
+    return message
 
 
 def _handle_new(args):
@@ -1051,6 +1186,8 @@ def _main(argv: list[str] | None = None) -> int:
 
         if ARGS.inv_cmd == 'search':
             return _handle_search(ARGS)
+        if ARGS.inv_cmd == 'show':
+            return _handle_show(ARGS)
         return _handle_list(ARGS)
     elif ARGS.cmd == 'install':
         return _run_apps(ARGS, 'install', lambda prepare: INVENTORY.install(

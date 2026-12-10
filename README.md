@@ -89,6 +89,13 @@ aplet inv search -n firefox neovim
 aplet inv search -c "development > editors" -t favorite --show-tags
 ```
 
+Show the details of one or more apps, including what Aplet recorded when it installed them:
+
+```bash
+aplet inv show firefox
+aplet inv show nodejs neovim --json
+```
+
 Install and uninstall apps from the inventory:
 
 ```bash
