@@ -138,12 +138,12 @@ class TestPip:
 
         assert commands == ['source /tmp/cli-venv/bin/activate && pip uninstall -y PyYAML']
 
-    def test_is_installed_target_checks_selected_environment(self, modules, monkeypatch):
+    def test_is_installed_target_lists_selected_environment(self, modules, monkeypatch):
         calls = []
 
         def fake_run(cmd, **kwargs):
             calls.append((cmd, kwargs.get('check', True)))
-            return SimpleNamespace(returncode=0, stdout='', stderr='')
+            return SimpleNamespace(returncode=0, stdout='[{"name": "pyyaml", "version": "6.0"}]', stderr='')
 
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', fake_run)
 
@@ -153,7 +153,27 @@ class TestPip:
         )
 
         assert installed is True
-        assert calls == [("source /tmp/demo-venv/bin/activate && pip show PyYAML", False)]
+        assert calls == [("source /tmp/demo-venv/bin/activate && pip list --format=json", False)]
+
+    def test_is_installed_target_falls_back_to_pip_show(self, modules, monkeypatch):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if 'pip list' in cmd:
+                return SimpleNamespace(returncode=1, stdout='', stderr='boom')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', fake_run)
+        target = {'candidate': 'PyYAML', 'venv': '/tmp/demo-venv'}
+
+        assert modules.managers.Pip.is_installed_target(target, 'PyYAML') is True
+        assert modules.managers.Pip.is_installed_target(target, 'PyYAML') is True
+        assert calls == [
+            'source /tmp/demo-venv/bin/activate && pip list --format=json',
+            'source /tmp/demo-venv/bin/activate && pip show PyYAML',
+            'source /tmp/demo-venv/bin/activate && pip show PyYAML',
+        ]
 
     def test_parse_version_ignores_python_version_in_path(self, modules):
         output = 'pip 26.2.1 from /home/demo/.local/lib/python3.13/site-packages/pip (python 3.13)\n'

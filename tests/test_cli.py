@@ -310,6 +310,9 @@ class TestCLI:
                 calls.append((names, categories, tags, exclusive))
                 return []
 
+            def prefetch_install_state(self, apps):
+                pass
+
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'http', '-c', 'dev > cli', '-t', 'favorite', '-e'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
 

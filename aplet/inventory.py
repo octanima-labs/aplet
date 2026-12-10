@@ -1799,6 +1799,64 @@ class AppInventory:
                 continue
         return self._is_installed_via_path(app)
 
+    PREFETCH_WORKERS = 8
+
+    def prefetch_install_state(self, apps) -> None:
+        """Read, concurrently, the installed-package lists that checking ``apps`` will need.
+
+        For apps without a recorded install state, each distinct manager and
+        package scope of their manager entries is read once, in a worker
+        thread that first checks the manager is available. Later checks
+        (:meth:`is_app_installed`) then run no command for those managers.
+        Failures are left to those checks, which ask per package as before.
+        Only reads the host; meant for listings, not install runs.
+        """
+        import contextvars
+        from concurrent.futures import ThreadPoolExecutor
+
+        from .managers import DetectionCache
+
+        managers = _get_managers()
+        jobs: dict[tuple[str, object], Callable[[], None]] = {}
+        for app in apps:
+            if app.installed is not None:
+                continue
+            for manager_name, target_mgr in app.managers.items():
+                manager = managers.get(manager_name)
+                if manager is None:
+                    continue
+                candidate = self._get_manager_candidate(app, target_mgr)
+                try:
+                    scope = manager.snapshot_scope(target_mgr, candidate)
+                except (TypeError, ValueError):
+                    continue
+                key = (manager_name, scope)
+                if key in jobs or DetectionCache.is_cached(manager, scope):
+                    continue
+                jobs[key] = self._prefetch_job(manager, target_mgr, candidate)
+        if not jobs:
+            return
+        pool = ThreadPoolExecutor(max_workers=min(self.PREFETCH_WORKERS, len(jobs)), thread_name_prefix='aplet-detect')
+        try:
+            futures = [pool.submit(contextvars.copy_context().run, job) for job in jobs.values()]
+            for future in futures:
+                future.result()
+        except KeyboardInterrupt:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
+
+    @staticmethod
+    def _prefetch_job(manager, target_mgr: dict, candidate: str) -> Callable[[], None]:
+        def job() -> None:
+            try:
+                if manager.available_on_host():
+                    manager.prefetch_installed(target_mgr, candidate)
+            except Exception as exc:  # The later check asks again and reports as before.
+                logger.debug(f"Prefetching the installed {manager.NAME} packages failed: {exc}")
+
+        return job
+
     def is_app_installed(self, app: App) -> bool:
         if app.installed is not None:
             return app.installed
@@ -1897,6 +1955,8 @@ class AppInventory:
             else:
                 logger.exception(_manager_failure_message(operation, app.name, manager_name, exc))
             return Status(SCRIPT_ERROR, reason.splitlines()[0]), None
+        finally:
+            self._forget_detected_packages()
 
     def _install_via_named_manager(
         self,
@@ -1969,14 +2029,31 @@ class AppInventory:
             installer = app.installers[installer_name]
         except KeyError as exc:
             raise ValueError(f"[-] Installer '{installer_name}' not available for '{app.name}'") from exc
-        return installer.run(app_name=app.name, manager_map=_get_managers(), version=version)
+        try:
+            return installer.run(app_name=app.name, manager_map=_get_managers(), version=version)
+        finally:
+            self._forget_detected_packages()
 
     def _run_uninstaller(self, app: App, uninstaller_name: str) -> int:
         try:
             uninstaller = app.uninstallers[uninstaller_name]
         except KeyError as exc:
             raise ValueError(f"[-] Uninstaller '{uninstaller_name}' not available for '{app.name}'") from exc
-        return uninstaller.run(app_name=app.name, manager_map=_get_managers(), operation='uninstall')
+        try:
+            return uninstaller.run(app_name=app.name, manager_map=_get_managers(), operation='uninstall')
+        finally:
+            self._forget_detected_packages()
+
+    @staticmethod
+    def _forget_detected_packages() -> None:
+        """Forget the installed-package lists after Aplet changed the host, whatever the outcome.
+
+        The next install-state check reads the lists again (see
+        ``managers.DetectionCache``).
+        """
+        from .managers import DetectionCache
+
+        DetectionCache.clear()
 
     def _run_post_install(
         self,
@@ -1990,7 +2067,10 @@ class AppInventory:
             context = InstallContext(method='unknown')
         manager_name, _, _ = post_install_name.rpartition('/')
         label = f'{manager_name} post-install' if manager_name else 'post-install'
-        return script.run(app_name=app.name, manager_map=_get_managers(), label=label, context=context)
+        try:
+            return script.run(app_name=app.name, manager_map=_get_managers(), label=label, context=context)
+        finally:
+            self._forget_detected_packages()
 
     def _warn_ignored_post_install_venv(self, post_install_name: str, warned_methods: set[str]) -> None:
         warning_key = f'post_install:{post_install_name}'
@@ -2124,6 +2204,7 @@ class AppInventory:
         manager = _get_managers()[manager_name]
         manager.refresh()
         self._bootstrap_cache = {}
+        self._forget_detected_packages()
         if manager.available_on_host():
             return None
         reason_for = getattr(manager, 'unavailable_reason', None)

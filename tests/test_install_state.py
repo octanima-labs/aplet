@@ -104,6 +104,67 @@ class TestStateStore:
     def test_default_path_is_patched_in_tests(self, modules):
         assert modules.state.StateStore().path == modules.state_path
 
+    def test_many_lookups_parse_the_file_once(self, modules, monkeypatch, tmp_path):
+        path = tmp_path / 'state.yml'
+        path.write_text(yaml.safe_dump({'apps': {'docker': {'installed': True}, 'htop': {'installed': False}}}))
+        store = modules.state.StateStore(path)
+        parses = []
+        real_load = modules.state.yaml.safe_load
+        monkeypatch.setattr(modules.state.yaml, 'safe_load', lambda text: (parses.append(1), real_load(text))[1])
+
+        for _ in range(60):
+            store.record('docker')
+            store.records()
+
+        assert len(parses) == 1
+        assert store.record('docker').installed is True
+
+    def test_corrupt_file_warns_once(self, modules, tmp_path, caplog):
+        path = tmp_path / 'state.yml'
+        path.write_text('apps: [unclosed\n')
+        store = modules.state.StateStore(path)
+
+        with caplog.at_level(logging.WARNING):
+            for _ in range(10):
+                assert store.record('docker') is None
+
+        assert caplog.text.count('Ignoring unreadable state file') == 1
+
+    def test_write_then_lookup_returns_written_values_without_parsing(self, modules, monkeypatch, tmp_path):
+        path = tmp_path / 'state.yml'
+        store = modules.state.StateStore(path)
+        store.record_install('htop', source='builtin', method='apt', package='htop', manager={})
+        monkeypatch.setattr(modules.state.yaml, 'safe_load', lambda text: (_ for _ in ()).throw(AssertionError('no re-parse')))
+
+        record = store.record('htop')
+
+        assert record.installed is True
+        assert (record.source, record.method, record.package) == ('builtin', 'apt', 'htop')
+
+    def test_change_by_another_store_is_seen(self, modules, tmp_path):
+        path = tmp_path / 'state.yml'
+        store = modules.state.StateStore(path)
+        store.set_installed('docker', True)
+        assert store.load() == {'docker': True}
+
+        modules.state.StateStore(path).set_installed('docker', False)
+
+        assert store.load() == {'docker': False}
+
+    def test_reload_parses_again(self, modules, monkeypatch, tmp_path):
+        path = tmp_path / 'state.yml'
+        path.write_text(yaml.safe_dump({'apps': {'docker': {'installed': True}}}))
+        store = modules.state.StateStore(path)
+        store.load()
+        parses = []
+        real_load = modules.state.yaml.safe_load
+        monkeypatch.setattr(modules.state.yaml, 'safe_load', lambda text: (parses.append(1), real_load(text))[1])
+
+        store.reload()
+        store.load()
+
+        assert len(parses) == 1
+
 
 class TestInstallState:
     def _inventory(self, modules, monkeypatch):

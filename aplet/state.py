@@ -92,6 +92,11 @@ class InstallRecord:
 class StateStore:
     """Read and write recorded install state keyed by app name.
 
+    The parsed file is kept in memory and parsed again only when the file
+    changes (another path, inode, modification time or size), so the many
+    lookups of one command parse it once and an unreadable file is reported
+    once. Writes replace the file atomically and update the kept copy.
+
     Args:
         path: State file path. When omitted, :func:`default_state_path` is
             resolved on every access, so the location follows the current
@@ -100,6 +105,7 @@ class StateStore:
 
     def __init__(self, path: str | Path | None = None):
         self._path = Path(path) if path is not None else None
+        self._cache: tuple[tuple, dict[str, object]] | None = None
 
     @property
     def path(self) -> Path:
@@ -219,10 +225,32 @@ class StateStore:
         if apps.pop(app_name, None) is not None:
             self._write({'apps': apps})
 
+    def reload(self) -> None:
+        """Forget the parsed file, so the next lookup reads it again."""
+        self._cache = None
+
+    @staticmethod
+    def _signature(path: Path) -> tuple | None:
+        """Return what identifies one version of the file at ``path``, or ``None`` when it is missing."""
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
     def _read_apps(self) -> dict[str, object]:
+        """Return a copy of the recorded apps, parsing the file only when it changed."""
         path = self.path
-        if not path.exists():
+        signature = self._signature(path)
+        if signature is None:
+            self._cache = None
             return {}
+        if self._cache is None or self._cache[0] != signature:
+            self._cache = (signature, self._parse(path))
+        return dict(self._cache[1])
+
+    @staticmethod
+    def _parse(path: Path) -> dict[str, object]:
         try:
             data = yaml.safe_load(path.read_text())
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
@@ -250,6 +278,8 @@ class StateStore:
         except BaseException:
             Path(temp_name).unlink(missing_ok=True)
             raise
+        signature = self._signature(path)
+        self._cache = (signature, dict(data.get('apps') or {})) if signature is not None else None
 
 
 def _optional_str(value: object) -> str | None:

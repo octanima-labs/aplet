@@ -808,6 +808,7 @@ def _handle_list(args) -> int:
     as_json = getattr(args, 'json', False)
     icons = getattr(args, 'icons', False) and not as_json
     with _busy('Checking installed apps…'):
+        INVENTORY.prefetch_install_state(INVENTORY.apps)
         views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
     if not all_apps:
         views = [view for view in views if view.installed]
@@ -836,6 +837,7 @@ def _handle_search(args) -> int:
         return _listing_error(args, command, ut.error_text(exc))
     icons = args.icons and not args.json
     with _busy('Checking installed apps…'):
+        INVENTORY.prefetch_install_state(matches)
         views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
     if args.json:
         jsonout.emit(jsonout.envelope(command, 'completed', listing.to_json(views)))
@@ -874,6 +876,7 @@ def _handle_show(args) -> int:
     items: list = []
     missing: dict[str, list[str]] = {}
     with _busy('Checking installed apps…'):
+        INVENTORY.prefetch_install_state([app for app in map(INVENTORY.get_app, names) if app is not None])
         for name in names:
             app = INVENTORY.get_app(name)
             if app is not None:

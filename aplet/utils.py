@@ -450,6 +450,8 @@ def _locale_encoding() -> str:
 
 
 class Platform:
+    # (PATH, managers found on it) from the last detect_package_managers() scan.
+    _detected_managers: tuple[str, tuple[str, ...]] | None = None
     PACKAGE_MANAGERS = {
         'apt': 'Debian/Ubuntu/Kali',
         'dnf': 'Fedora/RHEL/CentOS',
@@ -499,13 +501,28 @@ class Platform:
 
     @classmethod
     def detect_package_managers(cls, announce: bool = True) -> list[str] | None:
-        found: list[str] = []
-        for cmd in cls.PACKAGE_MANAGERS:
-            if shutil.which(cmd):
-                found.append(cmd)
+        """Return the known package managers on ``PATH``, or ``None`` when there is none.
+
+        The result is remembered with the ``PATH`` it was found on: later
+        calls look again only when ``PATH`` changed or after
+        :meth:`forget_package_managers` (called whenever Aplet changes the
+        host), so the many availability checks of one command scan once.
+        """
+        path = os.environ.get('PATH', '')
+        cached = cls._detected_managers
+        if cached is not None and cached[0] == path:
+            found = list(cached[1])
+        else:
+            found = [cmd for cmd in cls.PACKAGE_MANAGERS if shutil.which(cmd)]
+            cls._detected_managers = (path, tuple(found))
         if announce:
             get_logger(__name__).debug(f"Package managers found: {', '.join(found)}")
         return found if found else None
+
+    @classmethod
+    def forget_package_managers(cls) -> None:
+        """Make the next :meth:`detect_package_managers` call look at ``PATH`` again."""
+        cls._detected_managers = None
 
     @classmethod
     def normalize_installer_token(cls, token: str) -> str:

@@ -77,7 +77,7 @@ In an interactive terminal, Aplet shows a progress line and, above it, the lates
 
 - A finished app leaves one line with its mark and duration, and its output disappears. A failed or incomplete app leaves its last output lines on screen.
 - Warnings and errors raised while an app runs appear among its output.
-- `-v` keeps every output line, read-only checks such as `pacman -Q tmux` included; `-q` shows no output at all.
+- `-v` keeps every output line, read-only checks such as `pacman -Qi` included; `-q` shows no output at all.
 
 When standard output is not a terminal (CI, a pipe), Aplet prints one plain line per event instead, without redrawing or colors:
 

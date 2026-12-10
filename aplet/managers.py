@@ -1,3 +1,4 @@
+from collections.abc import Hashable
 from dataclasses import dataclass
 from urllib.parse import quote, urlparse
 from pathlib import Path
@@ -7,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 import os
 
 import yaml
@@ -69,6 +71,80 @@ def get_installed_manager() -> str:
             ut.Config.get('DEFAULT_PACKAGE_MANAGER'),
         )
     return INSTALLED_MGR
+
+
+class DetectionCache:
+    """Installed-package lists read once per command, keyed by manager name and package scope.
+
+    A manager's list answers every install-state check of that manager and
+    scope (see :meth:`_PackageManager.is_installed_target`). A manager without
+    a list, or whose list could not be read, is remembered as such, so its
+    checks fall back to one query per package without retrying the list.
+    Anything that installs or uninstalls software calls :meth:`clear`, so the
+    next check reads the lists again.
+
+    Reads may run in prefetch worker threads. Each key has its own lock, so
+    a list is read once even when two threads need it (yay reads pacman's);
+    reads of different keys run in parallel.
+    """
+
+    _NO_LIST = object()
+    _entries: dict[tuple[str, Hashable], object] = {}
+    _key_locks: dict[tuple[str, Hashable], threading.Lock] = {}
+    _lock = threading.Lock()
+
+    @classmethod
+    def _lookup(cls, key: tuple[str, Hashable]) -> tuple[bool, object | None]:
+        with cls._lock:
+            if key not in cls._entries:
+                return False, None
+            value = cls._entries[key]
+            return True, (None if value is cls._NO_LIST else value)
+
+    @classmethod
+    def packages(cls, manager: type['_PackageManager'], scope: Hashable = None) -> object | None:
+        """Return the installed packages of ``manager`` in ``scope``, reading them on first use.
+
+        Returns:
+            The manager-specific list from :meth:`_PackageManager.read_installed`,
+            or ``None`` when the manager has no list or reading it failed.
+        """
+        key = (manager.NAME, scope)
+        found, value = cls._lookup(key)
+        if found:
+            return value
+        with cls._lock:
+            key_lock = cls._key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            found, value = cls._lookup(key)
+            if found:
+                return value
+            try:
+                value = manager.read_installed(scope)
+            except Exception as exc:  # Any failure means "ask per package", as before this cache existed.
+                logger.debug(f"Unable to list the installed {manager.NAME} packages ({exc}); checking each package instead")
+                value = None
+            with cls._lock:
+                cls._entries[key] = cls._NO_LIST if value is None else value
+        return value
+
+    @classmethod
+    def is_cached(cls, manager: type['_PackageManager'], scope: Hashable = None) -> bool:
+        """Return whether ``manager`` and ``scope`` were already looked up in this command."""
+        with cls._lock:
+            return (manager.NAME, scope) in cls._entries
+
+    @classmethod
+    def clear(cls) -> None:
+        """Forget every list, gitnest's install records, and which managers are on the host.
+
+        The next checks read the lists and scan ``PATH`` again.
+        """
+        with cls._lock:
+            cls._entries.clear()
+            cls._key_locks.clear()
+        Gitnest.clear_cache()
+        ut.Platform.forget_package_managers()
 
 
 class _PackageManager:
@@ -275,7 +351,64 @@ class _PackageManager:
 
     @classmethod
     def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        """Return whether the package of ``candidate`` is installed, or ``None`` when unknown.
+
+        Answers from the manager's installed-package list for the candidate's
+        scope, read once per command through :class:`DetectionCache`. Without
+        such a list (the manager offers none, or reading it failed), asks the
+        manager about the package itself (:meth:`_query_installed_target`).
+        """
+        packages = DetectionCache.packages(cls, cls.snapshot_scope(target_mgr, candidate))
+        if packages is not None:
+            return cls.installed_in(packages, target_mgr, candidate)
+        return cls._query_installed_target(target_mgr, candidate)
+
+    @classmethod
+    def prefetch_installed(cls, target_mgr: dict[str, str], candidate: str) -> None:
+        """Read what later install-state checks of ``candidate`` need, so they run no command.
+
+        Listings call it for many entries at once, from worker threads; it
+        must only read the host.
+        """
+        DetectionCache.packages(cls, cls.snapshot_scope(target_mgr, candidate))
+
+    @classmethod
+    def snapshot_scope(cls, target_mgr: dict[str, str], candidate: str) -> Hashable:
+        """Return the package scope ``candidate`` lives in, such as a pip virtual environment.
+
+        One installed-package list is read per scope. Managers with a single
+        scope keep the default ``None``.
+        """
         return None
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> object | None:
+        """Read the installed packages of ``scope`` with one command.
+
+        Returns a manager-specific collection that :meth:`installed_in`
+        understands, or ``None`` when the manager offers no such list. Raising
+        means the list could not be read; checks then ask per package.
+        """
+        return None
+
+    @classmethod
+    def installed_in(cls, packages: object, target_mgr: dict[str, str], candidate: str) -> bool:
+        """Return whether ``candidate`` is installed according to ``packages`` from :meth:`read_installed`.
+
+        Gives the same answer as :meth:`_query_installed_target` for the same host.
+        """
+        raise NotImplementedError(f"{cls.NAME} has no installed-package list")
+
+    @classmethod
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        """Ask the manager whether the package of ``candidate`` is installed, one command per package."""
+        return None
+
+    @staticmethod
+    def _all_installed(names: set[str], candidate: str) -> bool:
+        """Return whether every whitespace-separated package of ``candidate`` is in ``names``."""
+        tokens = shlex.split(candidate)
+        return bool(tokens) and all(token in names for token in tokens)
 
     @classmethod
     def _reject_version(cls, version: str | None) -> None:
@@ -461,9 +594,37 @@ class Apt(_PackageManager):
         Apt._run_cmd(f"apt-get remove -y {' '.join(targets)}", trace=Apt._uninstall_trace(targets))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         result = cls._run_read_cmd(f'dpkg-query -W -f="${{Status}}" {candidate}', check=False)
         return result.returncode == 0 and 'install ok installed' in result.stdout
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the installed package names, plain and architecture-qualified."""
+        result = cls._run_read_cmd(
+            "dpkg-query -W -f='${Package}\\t${binary:Package}\\t${Status}\\n'", check=False
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"dpkg-query exited with {result.returncode}")
+        return cls.parse_dpkg_query(result.stdout)
+
+    @staticmethod
+    def parse_dpkg_query(output: str) -> set[str]:
+        """Return the names of packages whose status is ``install ok installed`` in ``dpkg-query -W`` output.
+
+        Each line holds ``Package``, ``binary:Package`` and ``Status``,
+        separated by tabs; both names are kept.
+        """
+        names: set[str] = set()
+        for line in (output or '').splitlines():
+            fields = line.split('\t')
+            if len(fields) == 3 and fields[2].strip() == 'install ok installed':
+                names.update(name for name in fields[:2] if name)
+        return names
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
 
 
 class Pacman(_PackageManager):
@@ -724,8 +885,46 @@ class Pacman(_PackageManager):
         Pacman._run_cmd(f"pacman -Rns --noconfirm {' '.join(targets)}", trace=Pacman._uninstall_trace(targets))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         return cls._run_read_cmd(f'pacman -Q {candidate}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the installed package names plus the names they provide (``pacman -Q NAME`` accepts both)."""
+        result = cls._run_read_cmd('LC_ALL=C pacman -Qi', check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"pacman -Qi exited with {result.returncode}")
+        return cls.parse_query_info(result.stdout)
+
+    @staticmethod
+    def parse_query_info(output: str) -> set[str]:
+        """Return the ``Name`` and ``Provides`` names in ``pacman -Qi`` output, versions removed.
+
+        Raises:
+            ValueError: The output lists no package.
+        """
+        names: set[str] = set()
+        key = None
+        for line in (output or '').splitlines():
+            if line[:1].isspace() and key == 'Provides':
+                values = line.split()
+            elif ':' in line and not line[:1].isspace():
+                key, _, value = line.partition(':')
+                key = key.strip()
+                if key == 'Name':
+                    names.add(value.strip())
+                    continue
+                values = value.split() if key == 'Provides' else []
+            else:
+                continue
+            names.update(item.split('=', 1)[0] for item in values if item != 'None')
+        if not names:
+            raise ValueError('pacman -Qi listed no package')
+        return names
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
 
 
 class Yay(_PackageManager):
@@ -813,8 +1012,17 @@ class Yay(_PackageManager):
         return names
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         return cls._run_cmd(f'pacman -Q {candidate}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str] | None:
+        """Share pacman's list: yay installs into the same local package database."""
+        return DetectionCache.packages(Pacman)
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return Pacman.installed_in(packages, target_mgr, candidate)
 
 
 class _RpmRepoManager(_PackageManager):
@@ -1026,8 +1234,20 @@ class _RpmRepoManager(_PackageManager):
         return cls._repo_file_name_from_url(repo)
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         return cls._run_read_cmd(f'rpm -q {candidate}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the installed package names (``rpm -q NAME`` matches names, not provides)."""
+        result = cls._run_read_cmd("rpm -qa --qf '%{NAME}\\n'", check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"rpm -qa exited with {result.returncode}")
+        return {line.strip() for line in (result.stdout or '').splitlines() if line.strip()}
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
 
 
 class Yum(_RpmRepoManager):
@@ -1198,12 +1418,52 @@ class Brew(_PackageManager):
         Brew._run_cmd(f"brew uninstall {' '.join(targets)}", trace=Brew._uninstall_trace(targets))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         tokens = shlex.split(candidate)
         if tokens and tokens[0] == '--cask' and len(tokens) > 1:
             return cls._run_cmd(f'brew list --cask {tokens[1]}', check=False).returncode == 0
         target = tokens[-1] if tokens else candidate
         return cls._run_cmd(f'brew list --formula {target}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> dict[str, set[str]]:
+        """Return the names ``brew list`` accepts for installed formulae and casks."""
+        result = cls._run_read_cmd('brew info --json=v2 --installed', check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"brew info exited with {result.returncode}")
+        return cls.parse_info_json(result.stdout)
+
+    @staticmethod
+    def parse_info_json(output: str) -> dict[str, set[str]]:
+        """Return ``{'formula': names, 'cask': names}`` from ``brew info --json=v2 --installed``.
+
+        Formula names include full (tap-qualified) names, aliases and old
+        names; cask names include full tokens and old tokens.
+
+        Raises:
+            ValueError: The output is not the expected JSON document.
+        """
+        data = json.loads(output or '')
+        if not isinstance(data, dict):
+            raise ValueError('brew info returned no JSON object')
+        formulae: set[str] = set()
+        for formula in data.get('formulae') or []:
+            formulae.update(filter(None, (formula.get('name'), formula.get('full_name'), formula.get('oldname'))))
+            formulae.update(formula.get('aliases') or [])
+            formulae.update(formula.get('oldnames') or [])
+        casks: set[str] = set()
+        for cask in data.get('casks') or []:
+            casks.update(filter(None, (cask.get('token'), cask.get('full_token'))))
+            casks.update(cask.get('old_tokens') or [])
+        return {'formula': formulae, 'cask': casks}
+
+    @classmethod
+    def installed_in(cls, packages: dict[str, set[str]], target_mgr: dict[str, str], candidate: str) -> bool:
+        tokens = shlex.split(candidate)
+        if tokens and tokens[0] == '--cask' and len(tokens) > 1:
+            return tokens[1] in packages['cask']
+        target = tokens[-1] if tokens else candidate
+        return target in packages['formula']
 
 
 class _WindowsPackageManager(_PackageManager):
@@ -1326,11 +1586,32 @@ class Choco(_WindowsPackageManager):
         Choco._run_cmd(f"choco uninstall -y {' '.join(targets)}", trace=Choco._uninstall_trace(targets))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         result = cls._run_cmd(f'choco list --local-only --exact "{candidate}" --limit-output', check=False)
         if result.returncode != 0:
             return False
         return any(line.split('|', 1)[0].strip().lower() == candidate.lower() for line in result.stdout.splitlines() if line.strip())
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the lower-case names of the installed packages."""
+        result = cls._run_read_cmd('choco list --local-only --limit-output', check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"choco list exited with {result.returncode}")
+        return cls.parse_limit_output(result.stdout)
+
+    @staticmethod
+    def parse_limit_output(output: str) -> set[str]:
+        """Return the lower-case package names of ``choco list --limit-output`` (``name|version`` lines)."""
+        return {
+            line.split('|', 1)[0].strip().lower()
+            for line in (output or '').splitlines()
+            if '|' in line and line.split('|', 1)[0].strip()
+        }
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return candidate.lower() in packages
 
 
 class Scoop(_WindowsPackageManager):
@@ -1415,8 +1696,38 @@ class Scoop(_WindowsPackageManager):
         Scoop._run_cmd(f"scoop uninstall {' '.join(targets)}", trace=Scoop._uninstall_trace(targets))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         return cls._run_cmd(f'scoop list {candidate}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[tuple[str, str]]:
+        """Return ``(name, bucket)`` pairs, lower-case, of the installed apps."""
+        result = cls._run_read_cmd('scoop export', check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"scoop export exited with {result.returncode}")
+        return cls.parse_export(result.stdout)
+
+    @staticmethod
+    def parse_export(output: str) -> set[tuple[str, str]]:
+        """Return ``(name, bucket)`` pairs from ``scoop export`` JSON (``apps`` entries with ``Name`` and ``Source``).
+
+        Raises:
+            ValueError: The output is not the JSON document of current Scoop versions.
+        """
+        data = json.loads(output or '')
+        apps = data.get('apps') if isinstance(data, dict) else None
+        if not isinstance(apps, list):
+            raise ValueError("scoop export returned no 'apps' list")
+        return {
+            (str(app.get('Name') or '').lower(), str(app.get('Source') or '').lower())
+            for app in apps
+            if isinstance(app, dict) and app.get('Name')
+        }
+
+    @classmethod
+    def installed_in(cls, packages: set[tuple[str, str]], target_mgr: dict[str, str], candidate: str) -> bool:
+        bucket, _, name = candidate.lower().rpartition('/')
+        return any(app == name and (not bucket or source == bucket) for app, source in packages)
 
 
 class WingetError(subprocess.CalledProcessError):
@@ -1633,7 +1944,7 @@ class Winget(_WindowsPackageManager):
         cls.uninstall(target_mgr['candidate'])
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
         """Return whether WinGet reports the entry's exact package ID as installed.
 
         Packages installed outside WinGet count when WinGet recognizes them.
@@ -1928,15 +2239,28 @@ class Flatpak(_PackageManager):
         cls.uninstall(str(config['candidate']), user=bool(config['user']))
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
-        config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        scope = cls.snapshot_scope(target_mgr, candidate)
+        return cls.installed_in(cls.read_installed(scope), target_mgr, candidate)
+
+    @classmethod
+    def snapshot_scope(cls, target_mgr: dict[str, str], candidate: str) -> Hashable:
+        """Return ``True`` for the user installation, ``False`` for the system one."""
+        return bool(cls._normalize_target_mgr(target_mgr, candidate=candidate)['user'])
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = False) -> set[str]:
+        """Return the application IDs installed in the user (``scope`` true) or system installation."""
         output = cls._run_flatpak_cmd(
-            f"flatpak list --app {cls._scope_flag(bool(config['user']))} --columns=application",
-            user=bool(config['user']),
+            f"flatpak list --app {cls._scope_flag(bool(scope))} --columns=application",
+            user=bool(scope),
             mutate=False,
         ).stdout
-        installed = [line.strip() for line in output.splitlines() if line.strip() and line.strip().lower() != 'application']
-        return str(config['candidate']) in installed
+        return {line.strip() for line in output.splitlines() if line.strip() and line.strip().lower() != 'application'}
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate']) in packages
 
 
 class Npm(_PackageManager):
@@ -2056,12 +2380,20 @@ class Npm(_PackageManager):
         return candidate
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        return cls.installed_in(cls.read_installed(), target_mgr, candidate)
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the names of the globally installed packages (``npm ls -g --depth=0 --json``)."""
         cmd = f"npm ls {cls._global_flag(True)}--depth=0 --json"
         result = cls._run_cmd(cmd.rstrip(), check=False)
         data = json.loads(result.stdout or '{}')
-        dependencies = data.get('dependencies') or {}
-        return cls._installed_name(candidate) in dependencies
+        return set(data.get('dependencies') or {})
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._installed_name(candidate) in packages
 
 
 class Pip(_PackageManager):
@@ -2269,7 +2601,7 @@ class Pip(_PackageManager):
         )
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         package_name = cls._package_name_for_show(str(config['candidate']))
         if not package_name:
@@ -2281,6 +2613,44 @@ class Pip(_PackageManager):
             check=False,
         )
         return result.returncode == 0
+
+    @classmethod
+    def snapshot_scope(cls, target_mgr: dict[str, str], candidate: str) -> Hashable:
+        """Return the entry's virtual environment (``None`` for the active environment)."""
+        venv = cls._normalize_target_mgr(target_mgr, candidate=candidate)['venv']
+        return str(venv) if venv is not None else None
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the normalized names of the packages installed in the ``scope`` virtual environment."""
+        result = cls._run_pip_cmd('pip list --format=json', venv=scope, ensure_venv=False, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"pip list exited with {result.returncode}")
+        return cls.parse_list_json(result.stdout)
+
+    @staticmethod
+    def normalize_name(name: str) -> str:
+        """Return ``name`` as pip compares it: lower case, runs of ``-``, ``_`` and ``.`` as one ``-`` (PEP 503)."""
+        return re.sub(r'[-_.]+', '-', name).lower()
+
+    @classmethod
+    def parse_list_json(cls, output: str) -> set[str]:
+        """Return the normalized package names of ``pip list --format=json``.
+
+        Raises:
+            ValueError: The output is not a JSON list.
+        """
+        data = json.loads(output or '')
+        if not isinstance(data, list):
+            raise ValueError('pip list returned no JSON list')
+        return {cls.normalize_name(str(item['name'])) for item in data if isinstance(item, dict) and item.get('name')}
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
+        package_name = cls._package_name_for_show(str(config['candidate']))
+        # 'pip show NAME[extra]' finds nothing, so the extras are part of the name it looks up.
+        return bool(package_name) and cls.normalize_name(package_name) in packages
 
 
 class Snap(_PackageManager):
@@ -2375,8 +2745,31 @@ class Snap(_PackageManager):
         return names
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
         return cls._run_read_cmd(f'snap list {candidate}', check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the names of the installed snaps."""
+        result = cls._run_read_cmd('snap list', check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"snap list exited with {result.returncode}")
+        return cls.parse_list(result.stdout)
+
+    @staticmethod
+    def parse_list(output: str) -> set[str]:
+        """Return the first column of ``snap list`` output, without the ``Name`` header.
+
+        An empty output (no snaps installed) yields an empty set.
+        """
+        lines = [line for line in (output or '').splitlines() if line.strip()]
+        if lines and lines[0].split()[0] == 'Name':
+            lines = lines[1:]
+        return {line.split()[0] for line in lines}
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
 
 
 class Pipx(_PackageManager):
@@ -2630,9 +3023,23 @@ class Pipx(_PackageManager):
         return names
 
     @classmethod
-    def is_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
-        config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
-        return str(config['candidate']) in cls._list_installed_names(global_install=bool(config['global']))
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        scope = cls.snapshot_scope(target_mgr, candidate)
+        return cls.installed_in(cls.read_installed(scope), target_mgr, candidate)
+
+    @classmethod
+    def snapshot_scope(cls, target_mgr: dict[str, str], candidate: str) -> Hashable:
+        """Return ``True`` for global installs (``--global``), ``False`` for the user's."""
+        return bool(cls._normalize_target_mgr(target_mgr, candidate=candidate)['global'])
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = False) -> set[str]:
+        """Return the installed package names; ``pipx list --short`` prints ``NAME VERSION`` lines."""
+        return {line.split()[0] for line in cls._list_installed_names(global_install=bool(scope)) if line.split()}
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate']) in packages
 
 
 @dataclass(frozen=True)
@@ -3018,6 +3425,11 @@ class Gitnest(_PackageManager):
     def is_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
         key = cls.split_candidate(str(target_mgr.get('candidate') or candidate))
         return bool(cls._load_records().get(key))
+
+    @classmethod
+    def prefetch_installed(cls, target_mgr: dict, candidate: str) -> None:
+        """Load gitnest's install records, which answer every gitnest check (see :meth:`_load_records`)."""
+        cls._load_records()
 
     # Install and uninstall
 
