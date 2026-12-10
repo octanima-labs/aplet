@@ -770,9 +770,11 @@ class Files:
 
 
 class Icons:
+    """Bundled icon words and ``ICON_OVERRIDES`` normalization."""
+
     FILE = RESOURCE_DIR / 'icons.yml'
     OVERRIDE_SECTIONS = {'defaults', 'apps', 'categories', 'tags', 'keywords'}
-    _ICON_SETS: dict[str, dict[str, str]] | None = None
+    _WORDS: dict[str, str] | None = None
 
     @staticmethod
     def _normalize_override_value(value: str) -> str:
@@ -809,35 +811,41 @@ class Icons:
         return normalized
 
     @classmethod
-    def _normalize_file_mapping(cls, section_name: str, mapping: object) -> dict[str, str]:
-        if mapping is None:
-            return {}
-        if not isinstance(mapping, dict):
-            raise TypeError(f"[-] Icon file section '{section_name}' must be a mapping")
-        normalized: dict[str, str] = {}
-        for key, value in mapping.items():
-            if not isinstance(key, str):
-                raise TypeError(f"[-] Icon file section '{section_name}' must use string keys")
-            if not isinstance(value, str):
-                raise TypeError(f"[-] Icon file section '{section_name}.{key}' must be a string")
-            normalized[key.strip().lower()] = cls._normalize_override_value(value)
-        return normalized
+    def _load_words(cls) -> dict[str, str]:
+        """Read the bundled icon groups into one ``word -> icon`` map.
 
-    @classmethod
-    def _load_icon_sets(cls) -> dict[str, dict[str, str]]:
+        Each top-level key of the icon file names a group (a label for
+        editors only) holding an ``icon`` string and a ``targets`` list of
+        words. Words are stripped and lower-cased.
+
+        Raises:
+            TypeError: The file or a group has the wrong shape.
+            ValueError: A word is listed in more than one group.
+        """
         icon_data = Yaml.load(cls.FILE) or {}
         if not isinstance(icon_data, dict):
             raise TypeError(f"[-] Icon file '{cls.FILE.name}' must contain a mapping")
-        return {
-            'apps': cls._normalize_file_mapping('apps', icon_data.get('apps')),
-            'keywords': cls._normalize_file_mapping('keywords', icon_data.get('keywords')),
-        }
+        words: dict[str, str] = {}
+        owners: dict[str, str] = {}
+        for group, entry in icon_data.items():
+            icon = entry.get('icon') if isinstance(entry, dict) else None
+            targets = entry.get('targets') if isinstance(entry, dict) else None
+            if not isinstance(icon, str) or not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+                raise TypeError(f"[-] Icon group '{group}' needs an 'icon' string and a 'targets' list of strings")
+            for target in targets:
+                word = target.strip().lower()
+                if word in owners:
+                    raise ValueError(f"[-] Icon word '{word}' is listed in groups '{owners[word]}' and '{group}'")
+                owners[word] = str(group)
+                words[word] = cls._normalize_override_value(icon)
+        return words
 
     @classmethod
-    def icon_sets(cls) -> dict[str, dict[str, str]]:
-        if cls._ICON_SETS is None:
-            cls._ICON_SETS = cls._load_icon_sets()
-        return cls._ICON_SETS
+    def words(cls) -> dict[str, str]:
+        """Return the bundled ``word -> icon`` map, loading it on first use."""
+        if cls._WORDS is None:
+            cls._WORDS = cls._load_words()
+        return cls._WORDS
 
 
 @dataclass(frozen=True)
@@ -1356,6 +1364,19 @@ Config._bind()  # resolve Config.FILE at import; deferred loading keeps this fre
 
 
 class IconResolver:
+    """Choose the icon of an app, category or tag.
+
+    Lookup order: the exact ``ICON_OVERRIDES`` section (``apps``,
+    ``categories`` or ``tags``), then keywords, then the defaults. Keywords
+    are the bundled words with ``ICON_OVERRIDES.keywords`` laid over them;
+    they match a whole value or a word inside it, as written or as a plural
+    of the listed word. A blank icon means "no icon" and ends the lookup.
+
+    Args:
+        overrides: Normalized ``ICON_OVERRIDES``; read from the config when
+            omitted.
+    """
+
     DEFAULT_APP_ICON = '📦'
     DEFAULT_CATEGORY_ICON = '📁'
     DEFAULT_TAG_ICON = '🔖'
@@ -1363,19 +1384,33 @@ class IconResolver:
     def __init__(self, overrides: dict | None = None):
         if overrides is None:
             overrides = Config.get('ICON_OVERRIDES', {})
-        icon_sets = Icons.icon_sets()
         self._defaults = {
             'app': self.DEFAULT_APP_ICON,
             'category': self.DEFAULT_CATEGORY_ICON,
             'tag': self.DEFAULT_TAG_ICON,
         }
         self._defaults.update(overrides.get('defaults', {}))
-        self._app_icons = dict(icon_sets['apps'])
-        self._app_icons.update(overrides.get('apps', {}))
+        self._app_icons = dict(overrides.get('apps', {}))
         self._category_icons = dict(overrides.get('categories', {}))
         self._tag_icons = dict(overrides.get('tags', {}))
-        self._keyword_icons = dict(icon_sets['keywords'])
+        self._keyword_icons = dict(Icons.words())
         self._keyword_icons.update(overrides.get('keywords', {}))
+
+    @staticmethod
+    def _word_forms(word: str) -> list[str]:
+        """Return ``word`` followed by the singular forms its plural may have."""
+        forms = [word]
+        if word.endswith('ies'):
+            forms.append(word[:-3] + 'y')
+        if word.endswith('s') and not word.endswith('ss'):
+            forms.append(word[:-1])
+        return forms
+
+    def _keyword(self, word: str) -> tuple[bool, str | None]:
+        for form in self._word_forms(word):
+            if form in self._keyword_icons:
+                return True, self._keyword_icons[form] or None
+        return False, None
 
     def _normalize(self, value: str) -> str:
         return value.strip().lower()
@@ -1399,14 +1434,20 @@ class IconResolver:
     def _keyword_override(self, values: list[str]) -> tuple[bool, str | None]:
         for value in values:
             normalized = self._normalize(value)
-            if normalized in self._keyword_icons:
-                return True, self._keyword_icons[normalized] or None
-            for token in self._tokens(normalized):
-                if token in self._keyword_icons:
-                    return True, self._keyword_icons[token] or None
+            if not normalized:
+                continue
+            for word in (normalized, *self._tokens(normalized)):
+                found, icon = self._keyword(word)
+                if found:
+                    return True, icon
         return False, None
 
     def app_icon(self, app) -> str | None:
+        """Return the icon of ``app``, or ``None`` when it has none.
+
+        Checks ``ICON_OVERRIDES.apps`` against the name and candidate, then
+        keywords against the name, candidate, category segments and tags.
+        """
         app_names = [app.name, getattr(app, 'candidate', '')]
         for name in app_names:
             found, icon = self._exact_override(self._app_icons, name)

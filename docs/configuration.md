@@ -200,7 +200,15 @@ Rules:
 
 `aplet inventory list --icons` and `aplet inventory search --icons` add an `ICON` column with each app's icon. The `categories` and `tags` sections and the `category` and `tag` defaults are kept for future grouped views; listings do not use them yet.
 
-Built-in app and keyword icon mappings live in `aplet/resources/icons.yml`. Every built-in icon is a single emoji two terminal cells wide, so the table stays aligned. Aplet removes the emoji variation selector (U+FE0F) from icons before showing them, because terminals disagree on its width; an icon such as `⚙️` then shows in its text style. Prefer emoji that are wide without it, such as `🔧` instead of `🛠️`.
+Built-in icons live in `aplet/resources/icons.yml`, grouped by icon. Each group gives its `icon` to every word in `targets`; the group name is only a label:
+
+```yaml
+snake:
+  icon: "🐍"
+  targets: [python, pycharm, py, pip, pipx]
+```
+
+A word can be an app name or any keyword, and is listed in one group only. Words are written in singular unless they are naturally plural (`settings`, `analytics`). Every built-in icon is a single emoji two terminal cells wide, so the table stays aligned. Aplet removes the emoji variation selector (U+FE0F) from icons before showing them, because terminals disagree on its width; an icon such as `⚙️` then shows in its text style. Prefer emoji that are wide without it, such as `🔧` instead of `🛠️`.
 
 Your config file can override those defaults with a nested `ICON_OVERRIDES` section:
 
@@ -229,15 +237,15 @@ ICON_OVERRIDES:
 Notes:
 
 - `apps`, `categories`, and `tags` use exact case-insensitive matches.
-- `keywords` are shared fallback heuristics used after exact matches.
-- Exact config matches override `aplet/resources/icons.yml` icon mappings.
+- `keywords` are laid over the built-in words: a config keyword wins over the built-in icon of the same word, including a built-in app name.
+- A keyword matches a whole value or a word inside it (`obs` matches `obs-studio`), as written or as a plural: `passwords` matches `password`, `utilities` matches `utility`. The word as written is tried first, so `redis` keeps its own icon.
 - Unknown keys under `ICON_OVERRIDES` are ignored.
 - Blank strings disable the icon for that specific match level.
 
 Resolution order:
 
-- Apps: config exact app match, built-in exact app match, config keyword match, built-in keyword match, config app default, built-in app default.
-- Categories: config exact category match, config keyword match, built-in keyword match, config category default, built-in category default.
-- Tags: config exact tag match, config keyword match, built-in keyword match, config tag default, built-in tag default.
+- Apps: config exact app match on the name or candidate, then keywords checked against the name, the candidate, each category segment and each tag, in that order (the first value with a match decides), then the config app default, then the built-in app default.
+- Categories: config exact category match, keywords, config category default, built-in category default.
+- Tags: config exact tag match, keywords, config tag default, built-in tag default.
 
 When a config match resolves to `""`, Aplet stops there and leaves the label unprefixed instead of falling back to lower-priority matches.

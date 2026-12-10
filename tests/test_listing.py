@@ -476,7 +476,7 @@ class TestShow:
 class TestIcons:
     def test_bundled_icons_are_two_cells_wide(self, modules):
         icons = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', 'icons.yml').read_text())
-        values = [value for section in icons.values() for value in section.values() if value]
+        values = [group['icon'] for group in icons.values() if group['icon']]
         resolver = modules.utils.IconResolver
         values += [resolver.DEFAULT_APP_ICON, resolver.DEFAULT_CATEGORY_ICON, resolver.DEFAULT_TAG_ICON]
 

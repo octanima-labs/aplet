@@ -43,10 +43,12 @@ class TestUtils:
     def test_inventory_icon_resolver_loads_icons_from_icons_file(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'
         icons_file.write_text(
-            'apps:\n'
-            '  demo-app: "X"\n'
-            'keywords:\n'
-            '  browser: "Y"\n'
+            'x:\n'
+            '  icon: "X"\n'
+            '  targets: [demo-app]\n'
+            'y:\n'
+            '  icon: "Y"\n'
+            '  targets: [browser]\n'
         )
         monkeypatch.setattr(modules.utils.Icons, 'FILE', icons_file)
 
@@ -59,10 +61,12 @@ class TestUtils:
     def test_inventory_icon_resolver_overrides_file_backed_icons(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'
         icons_file.write_text(
-            'apps:\n'
-            '  firefox: "F"\n'
-            'keywords:\n'
-            '  browser: "B"\n'
+            'f:\n'
+            '  icon: "F"\n'
+            '  targets: [firefox]\n'
+            'b:\n'
+            '  icon: "B"\n'
+            '  targets: [browser]\n'
         )
         monkeypatch.setattr(modules.utils.Icons, 'FILE', icons_file)
 
@@ -80,10 +84,12 @@ class TestUtils:
     def test_inventory_icon_resolver_blank_exact_override_disables_icon(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'
         icons_file.write_text(
-            'apps:\n'
-            '  firefox: "F"\n'
-            'keywords:\n'
-            '  browser: "B"\n'
+            'f:\n'
+            '  icon: "F"\n'
+            '  targets: [firefox]\n'
+            'b:\n'
+            '  icon: "B"\n'
+            '  targets: [browser]\n'
         )
         monkeypatch.setattr(modules.utils.Icons, 'FILE', icons_file)
 
@@ -427,3 +433,89 @@ class TestUtils:
                 'lines': ['export DEMO=1'],
             }
         ]
+
+
+def _app(name, category=(), tags=()):
+    return type('App', (), {'name': name, 'candidate': '', 'category': list(category), 'tags': list(tags)})()
+
+
+class TestBundledIcons:
+    @pytest.fixture
+    def groups(self, modules):
+        import yaml
+        return yaml.safe_load(modules.utils.Icons.FILE.read_text(encoding='utf-8'))
+
+    def test_each_icon_has_one_group(self, groups):
+        icons = [group['icon'] for group in groups.values()]
+        assert sorted(icons) == sorted(set(icons))
+
+    def test_each_word_has_one_group(self, modules, groups):
+        words = [word for group in groups.values() for word in group['targets']]
+        assert len(words) == len(set(words)) == len(modules.utils.Icons.words())
+
+    def test_no_word_is_the_plural_of_another(self, modules, groups):
+        words = {word for group in groups.values() for word in group['targets']}
+        forms = modules.utils.IconResolver._word_forms
+        assert [word for word in words if any(form in words for form in forms(word)[1:])] == []
+
+
+class TestIconLoader:
+    @pytest.fixture
+    def load(self, modules, monkeypatch, tmp_path):
+        def load(text):
+            icons_file = tmp_path.joinpath('icons.yml')
+            icons_file.write_text(text, encoding='utf-8')
+            monkeypatch.setattr(modules.utils.Icons, 'FILE', icons_file)
+            return modules.utils.Icons.words()
+        return load
+
+    def test_words_are_normalized(self, load):
+        assert load('a:\n  icon: " X "\n  targets: [" Foo "]\n') == {'foo': 'X'}
+
+    @pytest.mark.parametrize('text', [
+        'a: "X"\n',
+        'a:\n  targets: [foo]\n',
+        'a:\n  icon: "X"\n  targets: foo\n',
+        'a:\n  icon: "X"\n  targets: [1]\n',
+    ])
+    def test_bad_group_shape_is_rejected(self, load, text):
+        with pytest.raises(TypeError, match="Icon group 'a'"):
+            load(text)
+
+    def test_word_in_two_groups_is_rejected(self, load):
+        with pytest.raises(ValueError, match="'foo' is listed in groups 'a' and 'b'"):
+            load('a:\n  icon: "X"\n  targets: [foo]\nb:\n  icon: "Y"\n  targets: [Foo]\n')
+
+
+class TestIconResolution:
+    @pytest.fixture
+    def resolver(self, modules):
+        return lambda **overrides: modules.utils.IconResolver(overrides=overrides)
+
+    def test_config_keyword_beats_bundled_app_name(self, resolver):
+        assert resolver(keywords={'firefox': 'X'}).app_icon(_app('firefox')) == 'X'
+
+    def test_name_beats_category(self, resolver):
+        assert resolver(keywords={'browser': 'X'}).app_icon(_app('firefox', category=['Internet', 'Browser'])) == '🦊'
+
+    def test_bundled_app_name_matches_inside_another_name(self, resolver):
+        assert resolver().app_icon(_app('obs-studio')) == '🎥'
+
+    @pytest.mark.parametrize(('tag', 'icon'), [('passwords', '🔑'), ('utilities', '🔧'), ('tools', '🔧'), ('redis', '🟥'), ('js', '🟨')])
+    def test_plurals_match_and_words_ending_in_s_keep_their_icon(self, resolver, tag, icon):
+        assert resolver().app_icon(_app('zzz', tags=[tag])) == icon
+
+    def test_plural_category(self, resolver):
+        assert resolver().app_icon(_app('zzz', category=['Utilities'])) == '🔧'
+
+    def test_config_keyword_matches_plurals(self, resolver):
+        assert resolver(keywords={'game': 'X'}).app_icon(_app('zzz', tags=['games'])) == 'X'
+
+    def test_exact_sections_ignore_plurals(self, resolver):
+        icons = resolver(apps={'zzz': 'X'}, tags={'foo': 'Y'})
+        assert icons.app_icon(_app('zzzs')) == '📦'
+        assert icons.tag_icon('foos') == '🔖'
+
+    def test_default_icon(self, resolver):
+        assert resolver().app_icon(_app('zzz')) == '📦'
+        assert resolver(defaults={'app': 'D'}).app_icon(_app('zzz')) == 'D'

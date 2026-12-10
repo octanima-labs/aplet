@@ -1,388 +1,349 @@
-apps:
-  arc: "🌐"
-  firefox: "🦊"
-  floorp: "🦊"
-  librewolf: "🐺"
-  chrome: "🌐"
-  chromium: "🌐"
-  brave: "🦁"
-  edge: "🌊"
-  vivaldi: "🎼"
-  opera: "🎭"
-  tor-browser: "🧅"
-  qutebrowser: "💻"
-  thunderbird: "🐦"
-  evolution: "📧"
-  mailspring: "📧"
-  discord: "🎮"
-  slack: "💬"
-  telegram: "🛫"
-  element: "💬"
-  teams: "👥"
-  zoom: "🎥"
-  skype: "📞"
-  ferdium: "💬"
-  franz: "💬"
-  signal: "🔐"
-  whatsapp: "💚"
-  spotify: "🎵"
-  cmus: "🎵"
-  mpv: "🎬"
-  plex: "🎬"
-  kodi: "📺"
-  vlc: "📺"
-  krita: "🎨"
-  gimp: "🎨"
-  inkscape: "📐"
-  darktable: "📸"
-  digikam: "📸"
-  blender: "🧊"
-  obs: "🎥"
-  kdenlive: "🎬"
-  shotcut: "🎬"
-  audacity: "🎤"
-  obsidian: "🪨"
-  notion: "📓"
-  typora: "📝"
-  joplin: "📒"
-  logseq: "🧠"
-  zotero: "📚"
-  calibre: "📚"
-  onlyoffice: "📊"
-  libreoffice: "📊"
-  evince: "📕"
-  okular: "📕"
-  docker: "🐳"
-  podman: "🦭"
-  docker-desktop: "🐳"
-  minikube: "🚢"
-  helm: "⛵"
-  vagrant: "🧱"
-  kubectl: "🚢"
-  kubernetes: "🚢"
-  git: "🌿"
-  lazygit: "🌿"
-  github-cli: "🐙"
-  gitlab-cli: "🦊"
-  gh: "🐙"
-  gitkraken: "🐙"
-  neovim: "🌿"
-  vim: "📝"
-  gvim: "📝"
-  emacs: "🦬"
-  vscode: "💻"
-  visual-studio-code: "💻"
-  code: "💻"
-  codium: "💻"
-  sublime-text: "📝"
-  zed: "⚡"
-  lapce: "⚡"
-  jetbrains-toolbox: "🧰"
-  pycharm: "🐍"
-  pycharm-community: "🐍"
-  pycharm-professional: "🐍"
-  idea: "💡"
-  intellij: "💡"
-  intellij-idea-community-edition: "💡"
-  intellij-idea-ultimate-edition: "💡"
-  webstorm: "⚡"
-  phpstorm: "🐘"
-  clion: "🔩"
-  rider: "🏇"
-  datagrip: "💾"
-  goland: "🐹"
-  rustrover: "🦀"
-  android-studio: "🤖"
-  eclipse: "🌘"
-  netbeans: "🧩"
-  postman: "📮"
-  insomnia: "🌙"
-  httpie: "🌐"
-  bruno: "🧪"
-  dbeaver: "🦫"
-  mysql-workbench: "💾"
-  pgadmin: "🐘"
-  beekeeper-studio: "💾"
-  virtualbox: "📀"
-  vmware: "💿"
-  virt-manager: "💿"
-  qemu: "💿"
-  tmux: "🧩"
-  screen: "💻"
-  htop: "📈"
-  btop: "📊"
-  fastfetch: "💻"
-  neofetch: "💻"
-  dua: "📊"
-  ncdu: "📊"
-  curl: "🔗"
-  wget: "📥"
-  aria2: "📥"
-  ripgrep: "🔎"
-  fzf: "🔍"
-  jq: "🧾"
-  yq: "🧾"
-  fd: "📂"
-  bat: "🦇"
-  eza: "📂"
-  lsd: "📂"
-  starship: "🚀"
-  direnv: "🌲"
-  zoxide: "🧭"
-  fish: "🐟"
-  zsh: "🐚"
-  bash: "🐚"
-  kitty: "🐱"
-  alacritty: "🔥"
-  wezterm: "🧭"
-  ghostty: "👻"
-  gnome-terminal: "💻"
-  konsole: "💻"
-  warp: "🌀"
-  remmina: "💻"
-  filezilla: "📁"
-  syncthing: "🔄"
-  tailscale: "🔒"
-  wireguard: "🔒"
-  openvpn: "🔒"
-  1password: "🔑"
-  bitwarden: "🔐"
-  keepassxc: "🔐"
-  gparted: "💽"
-  timeshift: "⏳"
-  ventoy: "💾"
-  balena-etcher: "💾"
-  etcher: "💾"
-  rufus: "💾"
-  anki: "🧠"
-  texstudio: "📘"
-  pandoc: "📄"
-  texlive: "📘"
-  python: "🐍"
-  python3: "🐍"
-  ipython: "🐍"
-  jupyter: "📓"
-  jupyterlab: "📓"
-  node: "🟢"
-  nodejs: "🟢"
-  npm: "🟢"
-  pnpm: "🟠"
-  yarn: "🧶"
-  bun: "🥟"
-  java: "☕"
-  maven: "🧱"
-  gradle: "🧱"
-  rustup: "🦀"
-  cargo: "🦀"
-  go: "🐹"
-  golang: "🐹"
-  lua: "🌙"
-  php: "🐘"
-  composer: "🎼"
-  ruby: "💎"
-  gem: "💎"
-  winget-client: "📦"
+# Bundled icons for `aplet inv list --icons`.
+#
+# Each group gives one icon to every word in `targets`. A word matches an app
+# name, a category or a tag, whole or as a word inside it (`obs` matches
+# `obs-studio`), and also matches its plural (`password` matches `passwords`).
+# Write words in singular unless they are naturally plural (`settings`).
+# A word may appear in one group only. Group names are labels for editors.
 
-keywords:
-  app: "📦"
-  apps: "📦"
-  browser: "🌐"
-  browsers: "🌐"
-  web: "🌐"
-  www: "🌐"
-  internet: "🌐"
-  cloud: "⛅"
-  sync: "🔄"
-  search: "🔎"
-  download: "📥"
-  downloads: "📥"
-  editor: "📝"
-  editors: "📝"
-  ide: "💻"
-  ides: "💻"
-  terminal: "💻"
-  terminals: "💻"
-  console: "💻"
-  shell: "💻"
-  cli: "💻"
-  command: "💻"
-  commands: "💻"
-  dev: "🔧"
-  develop: "🔧"
-  development: "🔧"
-  developer: "🔧"
-  developers: "🔧"
-  code: "💻"
-  coding: "💻"
-  programming: "💻"
-  software: "💻"
-  compiler: "🧱"
-  build: "🧱"
-  builds: "🧱"
-  sdk: "🧰"
-  toolkit: "🧰"
-  tools: "🧰"
-  git: "🌿"
-  github: "🐙"
-  version: "🌿"
-  control: "🌿"
-  repo: "🌿"
-  repos: "🌿"
-  repository: "🌿"
-  repositories: "🌿"
-  container: "🐳"
-  containers: "🐳"
-  docker: "🐳"
-  podman: "🦭"
-  virtualization: "💿"
-  virtual: "💿"
-  vm: "💿"
-  vms: "💿"
-  kubernetes: "🚢"
-  k8s: "🚢"
-  orchestration: "🚢"
-  music: "🎵"
-  player: "🎵"
-  players: "🎵"
-  audio: "🎧"
-  sound: "🎧"
-  video: "🎬"
-  videos: "🎬"
-  stream: "📡"
-  streaming: "📡"
-  media: "🎬"
-  image: "📷"
-  images: "📷"
-  picture: "📷"
-  pictures: "📷"
-  photo: "📸"
-  photos: "📸"
-  graphics: "🎨"
-  design: "🎨"
-  draw: "📝"
-  drawing: "📝"
-  paint: "🎨"
-  animation: "🎬"
-  3d: "🧊"
-  modeling: "🧊"
-  office: "📊"
-  spreadsheet: "📊"
-  presentation: "📊"
-  presentations: "📊"
-  document: "📄"
-  documents: "📄"
-  doc: "📄"
-  docs: "📄"
-  word: "📄"
-  pdf: "📕"
-  book: "📚"
-  books: "📚"
-  note: "📒"
-  notes: "📒"
-  notebook: "📓"
-  wiki: "📚"
-  markdown: "📝"
-  chat: "💬"
-  messaging: "💬"
-  message: "💬"
-  messages: "💬"
-  social: "💬"
-  community: "💬"
-  mail: "📧"
-  email: "📧"
-  calendar: "📅"
-  meeting: "📅"
-  meetings: "📅"
-  conference: "🎤"
-  videochat: "🎥"
-  voip: "📞"
-  security: "🔒"
-  auth: "🔐"
-  authentication: "🔐"
-  password: "🔑"
-  passwords: "🔑"
-  crypto: "🔐"
-  encryption: "🔐"
-  privacy: "🔒"
-  vpn: "🔒"
-  network: "🔌"
-  networking: "🔌"
-  remote: "📡"
-  ssh: "🔑"
-  server: "📡"
-  servers: "📡"
-  daemon: "🔩"
-  service: "🔩"
-  services: "🔩"
-  database: "💾"
-  databases: "💾"
-  sql: "💾"
-  postgres: "🐘"
-  postgresql: "🐘"
-  mysql: "💾"
-  sqlite: "💾"
-  redis: "🟥"
-  data: "📈"
-  analytics: "📊"
-  analysis: "📊"
-  monitoring: "📈"
-  observability: "📈"
-  logs: "📜"
-  science: "🔬"
-  scientific: "🔬"
-  machine: "🤖"
-  ai: "🤖"
-  ml: "🤖"
-  llm: "🤖"
-  assistant: "🤖"
-  game: "🎮"
-  games: "🎮"
-  gaming: "🎮"
-  emulator: "🎮"
-  emulators: "🎮"
-  productivity: "⚡"
-  focus: "⚡"
-  todo: "✅"
-  tasks: "✅"
-  favorite: "⭐"
-  favourite: "⭐"
-  starred: "⭐"
-  pinned: "📌"
-  recommended: "👍"
-  featured: "✨"
-  essential: "✨"
-  system: "🔩"
-  settings: "🔩"
-  config: "🔩"
-  configuration: "🔩"
-  admin: "🔩"
-  utility: "🔧"
-  utilities: "🔧"
-  tool: "🔧"
-  package: "📦"
-  packages: "📦"
-  installer: "📦"
-  installers: "📦"
-  python: "🐍"
-  py: "🐍"
-  pip: "🐍"
-  pipx: "🐍"
-  node: "🟢"
-  javascript: "🟨"
-  js: "🟨"
-  typescript: "🔷"
-  ts: "🔷"
-  npm: "🟢"
-  java: "☕"
-  jvm: "☕"
-  kotlin: "🟣"
-  rust: "🦀"
-  go: "🐹"
-  golang: "🐹"
-  c: "🔩"
-  cpp: "🔩"
-  cxx: "🔩"
-  lua: "🌙"
-  php: "🐘"
-  ruby: "💎"
-  perl: "🧅"
+globe-with-meridians:
+  icon: "🌐"
+  targets: [arc, chrome, chromium, httpie, browser, web, www, internet]
+fox:
+  icon: "🦊"
+  targets: [firefox, floorp, gitlab-cli]
+wolf:
+  icon: "🐺"
+  targets: [librewolf]
+lion:
+  icon: "🦁"
+  targets: [brave]
+water-wave:
+  icon: "🌊"
+  targets: [edge]
+musical-score:
+  icon: "🎼"
+  targets: [vivaldi, composer]
+performing-arts:
+  icon: "🎭"
+  targets: [opera]
+onion:
+  icon: "🧅"
+  targets: [tor-browser, perl]
+laptop:
+  icon: "💻"
+  targets: [qutebrowser, vscode, visual-studio-code, code, codium, screen, fastfetch, neofetch,
+            gnome-terminal, konsole, remmina, ide, terminal, console, shell, cli, command, coding,
+            programming, software]
+bird:
+  icon: "🐦"
+  targets: [thunderbird]
+e-mail:
+  icon: "📧"
+  targets: [evolution, mailspring, mail, email]
+video-game:
+  icon: "🎮"
+  targets: [discord, game, gaming, emulator]
+speech-balloon:
+  icon: "💬"
+  targets: [slack, element, ferdium, franz, chat, messaging, message, social, community]
+airplane-departure:
+  icon: "🛫"
+  targets: [telegram]
+busts-in-silhouette:
+  icon: "👥"
+  targets: [teams]
+movie-camera:
+  icon: "🎥"
+  targets: [zoom, obs, videochat]
+telephone-receiver:
+  icon: "📞"
+  targets: [skype, voip]
+locked-with-key:
+  icon: "🔐"
+  targets: [signal, bitwarden, keepassxc, auth, authentication, crypto, encryption]
+green-heart:
+  icon: "💚"
+  targets: [whatsapp]
+musical-note:
+  icon: "🎵"
+  targets: [spotify, cmus, music, player]
+clapper-board:
+  icon: "🎬"
+  targets: [mpv, plex, kdenlive, shotcut, video, media, animation]
+television:
+  icon: "📺"
+  targets: [kodi, vlc]
+artist-palette:
+  icon: "🎨"
+  targets: [krita, gimp, graphics, design, paint]
+triangular-ruler:
+  icon: "📐"
+  targets: [inkscape]
+camera-with-flash:
+  icon: "📸"
+  targets: [darktable, digikam, photo]
+ice-cube:
+  icon: "🧊"
+  targets: [blender, 3d, modeling]
+microphone:
+  icon: "🎤"
+  targets: [audacity, conference]
+rock:
+  icon: "🪨"
+  targets: [obsidian]
+notebook:
+  icon: "📓"
+  targets: [notion, jupyter, jupyterlab, notebook]
+memo:
+  icon: "📝"
+  targets: [typora, vim, gvim, sublime-text, editor, draw, drawing, markdown]
+ledger:
+  icon: "📒"
+  targets: [joplin, note]
+brain:
+  icon: "🧠"
+  targets: [logseq, anki]
+books:
+  icon: "📚"
+  targets: [zotero, calibre, book, wiki]
+bar-chart:
+  icon: "📊"
+  targets: [onlyoffice, libreoffice, btop, dua, ncdu, office, spreadsheet, presentation, analytics,
+            analysis]
+closed-book:
+  icon: "📕"
+  targets: [evince, okular, pdf]
+spouting-whale:
+  icon: "🐳"
+  targets: [docker, docker-desktop, container]
+seal:
+  icon: "🦭"
+  targets: [podman]
+ship:
+  icon: "🚢"
+  targets: [minikube, kubectl, kubernetes, k8s, orchestration]
+sailboat:
+  icon: "⛵"
+  targets: [helm]
+brick:
+  icon: "🧱"
+  targets: [vagrant, maven, gradle, compiler, build]
+herb:
+  icon: "🌿"
+  targets: [git, lazygit, neovim, version, control, repo, repository]
+octopus:
+  icon: "🐙"
+  targets: [github-cli, gh, gitkraken, github]
+bison:
+  icon: "🦬"
+  targets: [emacs]
+high-voltage:
+  icon: "⚡"
+  targets: [zed, lapce, webstorm, productivity, focus]
+toolbox:
+  icon: "🧰"
+  targets: [jetbrains-toolbox, sdk, toolkit]
+snake:
+  icon: "🐍"
+  targets: [pycharm, pycharm-community, pycharm-professional, python, python3, ipython, py, pip,
+            pipx]
+light-bulb:
+  icon: "💡"
+  targets: [idea, intellij, intellij-idea-community-edition, intellij-idea-ultimate-edition]
+elephant:
+  icon: "🐘"
+  targets: [phpstorm, pgadmin, php, postgres, postgresql]
+nut-and-bolt:
+  icon: "🔩"
+  targets: [clion, daemon, service, system, settings, config, configuration, admin, c, cpp, cxx]
+horse-racing:
+  icon: "🏇"
+  targets: [rider]
+floppy-disk:
+  icon: "💾"
+  targets: [datagrip, mysql-workbench, beekeeper-studio, ventoy, balena-etcher, etcher, rufus,
+            database, sql, mysql, sqlite]
+hamster:
+  icon: "🐹"
+  targets: [goland, go, golang]
+crab:
+  icon: "🦀"
+  targets: [rustrover, rustup, cargo, rust]
+robot:
+  icon: "🤖"
+  targets: [android-studio, machine, ai, ml, llm, assistant]
+waning-crescent-moon:
+  icon: "🌘"
+  targets: [eclipse]
+puzzle-piece:
+  icon: "🧩"
+  targets: [netbeans, tmux]
+postbox:
+  icon: "📮"
+  targets: [postman]
+crescent-moon:
+  icon: "🌙"
+  targets: [insomnia, lua]
+test-tube:
+  icon: "🧪"
+  targets: [bruno]
+beaver:
+  icon: "🦫"
+  targets: [dbeaver]
+dvd:
+  icon: "📀"
+  targets: [virtualbox]
+optical-disk:
+  icon: "💿"
+  targets: [vmware, virt-manager, qemu, virtualization, virtual, vm]
+chart-increasing:
+  icon: "📈"
+  targets: [htop, data, monitoring, observability]
+link:
+  icon: "🔗"
+  targets: [curl]
+inbox-tray:
+  icon: "📥"
+  targets: [wget, aria2, download]
+magnifying-glass-right:
+  icon: "🔎"
+  targets: [ripgrep, search]
+magnifying-glass-left:
+  icon: "🔍"
+  targets: [fzf]
+receipt:
+  icon: "🧾"
+  targets: [jq, yq]
+open-file-folder:
+  icon: "📂"
+  targets: [fd, eza, lsd]
+bat:
+  icon: "🦇"
+  targets: [bat]
+rocket:
+  icon: "🚀"
+  targets: [starship]
+evergreen-tree:
+  icon: "🌲"
+  targets: [direnv]
+compass:
+  icon: "🧭"
+  targets: [zoxide, wezterm]
+fish:
+  icon: "🐟"
+  targets: [fish]
+spiral-shell:
+  icon: "🐚"
+  targets: [zsh, bash]
+cat:
+  icon: "🐱"
+  targets: [kitty]
+fire:
+  icon: "🔥"
+  targets: [alacritty]
+ghost:
+  icon: "👻"
+  targets: [ghostty]
+cyclone:
+  icon: "🌀"
+  targets: [warp]
+file-folder:
+  icon: "📁"
+  targets: [filezilla]
+counterclockwise-arrows:
+  icon: "🔄"
+  targets: [syncthing, sync]
+locked:
+  icon: "🔒"
+  targets: [tailscale, wireguard, openvpn, security, privacy, vpn]
+key:
+  icon: "🔑"
+  targets: [1password, password, ssh]
+minidisc:
+  icon: "💽"
+  targets: [gparted]
+hourglass-not-done:
+  icon: "⏳"
+  targets: [timeshift]
+blue-book:
+  icon: "📘"
+  targets: [texstudio, texlive]
+page-facing-up:
+  icon: "📄"
+  targets: [pandoc, document, doc, word]
+green-circle:
+  icon: "🟢"
+  targets: [node, nodejs, npm]
+orange-circle:
+  icon: "🟠"
+  targets: [pnpm]
+ball-of-yarn:
+  icon: "🧶"
+  targets: [yarn]
+dumpling:
+  icon: "🥟"
+  targets: [bun]
+hot-beverage:
+  icon: "☕"
+  targets: [java, jvm]
+gem-stone:
+  icon: "💎"
+  targets: [ruby, gem]
+box:
+  icon: "📦"
+  targets: [winget-client, app, package, installer]
+sun-behind-cloud:
+  icon: "⛅"
+  targets: [cloud]
+wrench:
+  icon: "🔧"
+  targets: [dev, develop, development, developer, utility, tool]
+headphone:
+  icon: "🎧"
+  targets: [audio, sound]
+satellite-antenna:
+  icon: "📡"
+  targets: [stream, streaming, remote, server]
+camera:
+  icon: "📷"
+  targets: [image, picture]
+calendar:
+  icon: "📅"
+  targets: [calendar, meeting]
+electric-plug:
+  icon: "🔌"
+  targets: [network, networking]
+red-square:
+  icon: "🟥"
+  targets: [redis]
+scroll:
+  icon: "📜"
+  targets: [log]
+microscope:
+  icon: "🔬"
+  targets: [science, scientific]
+check-mark-button:
+  icon: "✅"
+  targets: [todo, task]
+star:
+  icon: "⭐"
+  targets: [favorite, favourite, starred]
+pushpin:
+  icon: "📌"
+  targets: [pinned]
+thumbs-up:
+  icon: "👍"
+  targets: [recommended]
+sparkles:
+  icon: "✨"
+  targets: [featured, essential]
+yellow-square:
+  icon: "🟨"
+  targets: [javascript, js]
+blue-diamond:
+  icon: "🔷"
+  targets: [typescript, ts]
+purple-circle:
+  icon: "🟣"
+  targets: [kotlin]
