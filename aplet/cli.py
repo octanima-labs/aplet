@@ -6,7 +6,9 @@ import yaml
 
 from rich.console import Console
 
+from . import elevation
 from . import jsonout
+from . import render
 from . import session
 from . import session_log
 from . import sysinfo
@@ -93,8 +95,9 @@ def _require_terminal() -> bool:
 def _plan_confirmation(args, verb: str):
     """Return the callback that asks the user to approve an install or uninstall plan.
 
-    The callback lists the planned apps and asks one yes/no question (yes by
-    default). Without an interactive terminal, or with ``--json``, it raises
+    The renderer has already shown the planned apps (``Targets (N): …``);
+    the callback asks one yes/no question, yes by default. Without an
+    interactive terminal, or with ``--json``, it raises
     :class:`ConfirmationUnavailable`: such runs need ``--yes``.
     """
     interactive = sys.stdin.isatty() and not getattr(args, 'json', False)
@@ -102,21 +105,32 @@ def _plan_confirmation(args, verb: str):
     def confirm(plan: InstallPlan) -> bool:
         if not interactive:
             raise ConfirmationUnavailable(NEEDS_YES)
-        count = len(plan.entries)
-        listed = '\n'.join(f"  - {entry.describe(uninstall=verb == 'uninstall')}" for entry in plan.entries)
-        logger.info(f"Targets ({count}):\n{listed}")
-        answer = logger.prompt(f"Confirm {count} {verb}? [Y/n]:").strip().lower()
+        answer = logger.prompt(f"Confirm {len(plan.entries)} {verb}? [Y/n]:").strip().lower()
         return answer in {'', 'y', 'yes'}
 
     return confirm
 
 
+def _render_options(args) -> render.Options:
+    """Return what the install display shows for ``-v``/``-q`` and the ``OUTPUT_LINES`` setting."""
+    return render.Options(
+        verbose=getattr(args, 'verbose', 0) > 0,
+        quiet=getattr(args, 'quiet', False),
+        lines=ut.Config.data.get('OUTPUT_LINES') or ut.Config.DEFAULT_OUTPUT_LINES,
+    )
+
+
 def _run_apps(args, command: str, runner) -> int:
-    """Run an install or uninstall inside a session, then report its log and, with ``--json``, its result.
+    """Run an install or uninstall inside a session and show it; with ``--json``, print its result.
+
+    The session log records the run; the renderer chosen by
+    :func:`aplet.render.choose` shows it and ends with the summary. The sudo
+    credential obtained for the run (see :mod:`aplet.elevation`) is released
+    when it ends.
 
     Args:
         command: ``install`` or ``uninstall``.
-        runner: Called without arguments inside the run; returns the
+        runner: Called with the ``prepare`` hook inside the run; returns the
             :class:`aplet.outcomes.RunResult`.
 
     Returns:
@@ -131,25 +145,28 @@ def _run_apps(args, command: str, runner) -> int:
     except OSError as exc:
         logger.warning(f"No session log for this run: {exc}")
         log_sink = None
-    with session.Run(command, sinks):
-        session.emit(session.RunStarted(
-            command=command,
-            argv=session_log.argv(),
-            version=sysinfo._aplet_version() or 'unknown',
-            platform_tokens=session_log.platform_tokens(),
-            admin=session_log.is_admin(),
-        ))
-        try:
-            result = runner()
-        except KeyboardInterrupt:
-            logger.warning('Execution interrupted by user')
-            result = RunResult(command, cancelled=True)
-        result.log_path = log_sink.path if log_sink is not None else None
-        session.emit(session.RunFinished(result=result))
+    sinks.append(render.choose(command, json=getattr(args, 'json', False), options=_render_options(args)))
+    sudo = elevation.SudoSession()
+    try:
+        with session.Run(command, sinks):
+            session.emit(session.RunStarted(
+                command=command,
+                argv=session_log.argv(),
+                version=sysinfo._aplet_version() or 'unknown',
+                platform_tokens=session_log.platform_tokens(),
+                admin=session_log.is_admin(),
+            ))
+            try:
+                result = runner(elevation.prepare_hook(INVENTORY, sudo))
+            except KeyboardInterrupt:
+                logger.warning('Execution interrupted by user')
+                result = RunResult(command, cancelled=True)
+            result.log_path = log_sink.path if log_sink is not None else None
+            session.emit(session.RunFinished(result=result))
+    finally:
+        sudo.stop()
     if getattr(args, 'json', False):
         jsonout.emit(jsonout.envelope(command, result.status, result.to_dict(), result.log_path))
-    elif log_sink is not None:
-        logger.info(f"Session log: {log_sink.path}")
     return result.exit_code
 
 
@@ -230,12 +247,19 @@ def cli_parser() -> ArgumentParser:
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
+    verbosity = parser.add_mutually_exclusive_group()
+    verbosity.add_argument(
         '-v',
         '--verbose',
         action='count',
         default=0,
-        help='increase log verbosity: -v for DEBUG, -vv for TRACE',
+        help='increase log verbosity: -v for DEBUG, -vv for TRACE; install and uninstall keep every command output line on screen',
+    )
+    verbosity.add_argument(
+        '-q',
+        '--quiet',
+        action='store_true',
+        help='install and uninstall show only the progress and the summary',
     )
     subparsers = parser.add_subparsers(dest='cmd', required=True, title='commands')
 
@@ -1161,7 +1185,7 @@ def _main(argv: list[str] | None = None) -> int:
             orphans=orphans,
         )
     elif ARGS.cmd == 'install':
-        return _run_apps(ARGS, 'install', lambda: INVENTORY.install(
+        return _run_apps(ARGS, 'install', lambda prepare: INVENTORY.install(
             *ARGS.targets,
             installer=ARGS.installer,
             force=ARGS.force,
@@ -1170,14 +1194,16 @@ def _main(argv: list[str] | None = None) -> int:
             yes=ARGS.yes,
             confirm=_plan_confirmation(ARGS, 'install'),
             fail_fast=ARGS.fail_fast,
+            prepare=prepare,
         ))
     elif ARGS.cmd == 'uninstall':
-        return _run_apps(ARGS, 'uninstall', lambda: INVENTORY.uninstall(
+        return _run_apps(ARGS, 'uninstall', lambda prepare: INVENTORY.uninstall(
             *ARGS.targets,
             remove_repo=ARGS.remove_repo,
             venv=ARGS.venv,
             yes=ARGS.yes,
             confirm=_plan_confirmation(ARGS, 'uninstall'),
+            prepare=prepare,
         ))
     return 0
 

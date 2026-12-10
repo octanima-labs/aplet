@@ -353,9 +353,8 @@ class Script:
         try:
             actions = [action.expanded(script_context) for action in self.actions]
         except ValueError as exc:
-            reason = f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}"
-            logger.error(reason)
-            return Status(SCRIPT_ERROR, reason)
+            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}': {ut.error_text(exc)}")
+            return Status(SCRIPT_ERROR, f"{label} '{self.name}': {ut.error_text(exc)}")
         total = len(actions)
         index, action = 0, None
         try:
@@ -366,15 +365,13 @@ class Script:
             logger.success(f"{label.capitalize()} completed")
             return Status(SCRIPT_OK)
         except KeyboardInterrupt:
-            reason = f"{label.capitalize()} '{self.name}' interrupted by user"
-            logger.warning(reason)
-            return Status(SCRIPT_INTERRUPTED, reason)
+            logger.warning(f"{label.capitalize()} '{self.name}' interrupted by user")
+            return Status(SCRIPT_INTERRUPTED, f"{label} '{self.name}' interrupted by user")
         except Exception as exc:
             step = f" at step {index}/{total} ({action.type})" if action is not None else ''
-            reason = f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}"
-            logger.error(reason)
+            logger.error(f"{label.capitalize()} '{self.name}' for '{app_name}' failed{step}: {ut.error_text(exc)}")
             logger.debug('Traceback of the failed step', exc_info=True)
-            return Status(SCRIPT_ERROR, reason)
+            return Status(SCRIPT_ERROR, f"{label} '{self.name}' failed{step}: {ut.error_text(exc)}")
 
     def _script_context(
         self,

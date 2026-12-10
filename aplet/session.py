@@ -56,9 +56,18 @@ class RunStarted(Event):
 
 @dataclass(frozen=True, kw_only=True)
 class PlanReady(Event):
-    """The run's plan is known; ``lines`` describe it, one planned app or skipped target per line."""
+    """The run's plan is known.
+
+    Attributes:
+        lines: One line per decided target and per planned app (for logs).
+        targets: Planned apps as shown in the plan header, such as
+            ``pipx[dep]`` or ``nodejs@22[upgrade 20.18.0 -> 22]``.
+        names: App names of the planned apps, in plan order.
+    """
 
     lines: tuple[str, ...]
+    targets: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

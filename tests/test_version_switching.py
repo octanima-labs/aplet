@@ -102,7 +102,7 @@ class TestWhenToSwitch:
         assert api.install('nodejs').exit_code == 0
 
         assert switch_host.calls == []
-        assert "'nodejs' is already installed via 'npm'" in caplog.text
+        assert "Skipped 'nodejs': already installed via 'npm'" in caplog.text
 
     def test_installed_dependency_with_another_pin_is_left_alone(self, modules, switch_host):
         switch_host.use('npm')
@@ -126,7 +126,7 @@ class TestWhenToSwitch:
         assert api.install('httpie@3.2.4').exit_code == 0
 
         assert switch_host.calls == []
-        assert "'httpie' is already installed at version '3.2.4'" in caplog.text
+        assert "Skipped 'httpie': already installed at version '3.2.4'" in caplog.text
 
     def test_force_reinstalls_the_installed_version(self, modules, switch_host):
         switch_host.use('pipx')
@@ -288,7 +288,7 @@ class TestGuards:
 
         assert api.install('nodejs').exit_code == 1
 
-        assert "Not switching 'nodejs' to version '20' (pinned in the VERSIONS setting)" in caplog.text
+        assert "Failed 'nodejs': not switching to version '20' (pinned in the VERSIONS setting)" in caplog.text
 
 
 class TestSwitchExecution:

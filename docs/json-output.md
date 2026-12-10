@@ -44,9 +44,9 @@ aplet install --yes --json nodejs httpie
     "apps": [
       {"name": "nodejs", "outcome": "success", "reason": null, "role": "requested", "method": "pacman",
        "version": {"name": "latest", "value": null}, "commands": ["node", "npm", "npx"]},
-      {"name": "pipx", "outcome": "failed", "reason": "Installer 'macos_linux' for 'pipx' failed at step 1/1 (cmd): $ pip install --user pipx exited with status 1: error: externally-managed-environment",
+      {"name": "pipx", "outcome": "failed", "reason": "installer 'macos_linux' failed at step 1/1 (cmd): $ pip install --user pipx exited with status 1: error: externally-managed-environment",
        "role": "bootstrap", "method": "macos_linux", "version": {"name": "latest", "value": null}},
-      {"name": "httpie", "outcome": "not run", "reason": "'httpie' was not installed because the 'pipx' manager could not be installed",
+      {"name": "httpie", "outcome": "not run", "reason": "the 'pipx' manager could not be installed",
        "role": "requested", "method": "pipx", "version": {"name": "latest", "value": null}}
     ]
   }
@@ -59,7 +59,7 @@ aplet install --yes --json nodejs httpie
 |---|---|
 | `name` | App name, or the target as typed when no inventory defines it. |
 | `outcome` | `success`, `incomplete`, `failed`, `skipped`, or `not run` (see [Results and exit status](cli.md#results-and-exit-status)). |
-| `reason` | One-line explanation; `null` for `success`. |
+| `reason` | One-line explanation without the app name, such as `already installed via 'pacman'` or `needs 'pipx', which failed`; `null` for `success`. |
 | `role` | `requested`, `dependency`, or `bootstrap` (provider of a missing package manager). |
 | `method` | Manager or custom installer chosen, or `null`. |
 | `version` | `{"name": ..., "value": ...}` of the version installed or planned, or `null`. |

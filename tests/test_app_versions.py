@@ -258,7 +258,7 @@ class TestMethodsAndValues:
         assert api.install('tool@1.0').exit_code == 1
 
         assert host.installs == []
-        assert "No method can install 'tool' version '1.0'" in caplog.text
+        assert "Failed 'tool': no method can install version '1.0'" in caplog.text
         assert "pacman: 'pacman' cannot install a specific version" in caplog.text
         assert "flatpak: 'flatpak' cannot install a specific version" in caplog.text
 

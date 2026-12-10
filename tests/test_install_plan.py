@@ -63,7 +63,7 @@ class TestPlanner:
         assert [(result.name, str(result.outcome)) for result in plan.results] == [
             ('pipx', 'skipped'), ('httpie', 'skipped'),
         ]
-        assert 'Missing dependencies: python' in plan.result('pipx').reason
+        assert 'missing dependencies: python' in plan.result('pipx').reason
         assert "needs the 'pipx' manager" in plan.result('httpie').reason
 
     def test_dependency_cycle_fails_before_anything_runs(self, modules, host):
@@ -76,7 +76,7 @@ class TestPlanner:
 
         assert host.installs == []
         assert result.status == 'failed'
-        assert 'Dependency cycle detected: a -> b -> a' in result.get('a').reason
+        assert 'dependency cycle: a -> b -> a' in result.get('a').reason
 
     def test_unknown_target_fails(self, modules, host):
         api = load_inventory(modules, {})
@@ -115,7 +115,7 @@ class TestExecutor:
 
         outcomes = {app.name: str(app.outcome) for app in result.apps}
         assert outcomes == {'python': 'success', 'pipx': 'failed', 'httpie': 'not run', 'tmux': 'success'}
-        assert result.get('httpie').reason == "'httpie' was not installed because the 'pipx' manager could not be installed"
+        assert result.get('httpie').reason == "the 'pipx' manager could not be installed"
         assert ('httpie', 'pipx') not in host.installs
         assert result.status == 'failed'
 
@@ -219,7 +219,7 @@ class TestUninstallPlan:
         result = api.uninstall('htop', confirm=lambda plan: pytest.fail('nothing to confirm'))
 
         assert str(result.get('htop').outcome) == 'skipped'
-        assert result.get('htop').reason == "'htop' is not installed"
+        assert result.get('htop').reason == 'not installed'
         assert result.status == 'completed'
 
     def test_declined_removes_nothing(self, modules, host, monkeypatch):

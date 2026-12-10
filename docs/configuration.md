@@ -69,6 +69,7 @@ Nested settings use dotted keys. Nothing is created or opened.
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
 | `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
+| `OUTPUT_LINES` | `10` | Output lines of the running app shown above the install [progress](cli.md#progress) line. |
 | `LOG_RETENTION_DAYS` | `30` | Days a [session log](cli.md#session-logs) is kept; older ones are deleted when a new install or uninstall starts. `null` keeps every log. |
 
 ## Version Pins

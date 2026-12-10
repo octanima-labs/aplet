@@ -118,7 +118,30 @@ class SwitchPlan:
         return f"{self.app.name}: {self.recorded_label} -> {self.requested_label} ({direction})"
 
 
-class ConfirmationUnavailable(Exception):
+# Log records that state an app's result carry this attribute, so a terminal
+# renderer that shows the result itself can keep them off the console.
+RESULT_RECORD = 'aplet_result'
+
+
+def describe_result(result: AppResult) -> str:
+    """Return a log line such as ``Skipped 'tmux': already installed via 'pacman'``."""
+    label = {
+        Outcome.SKIPPED: 'Skipped', Outcome.FAILED: 'Failed', Outcome.NOT_RUN: 'Not run',
+        Outcome.INCOMPLETE: 'Incomplete', Outcome.SUCCESS: 'Done',
+    }[Outcome(result.outcome)]
+    reason = f": {result.reason}" if result.reason else ''
+    return f"{label} '{result.name}'{reason}"
+
+
+class RunAborted(Exception):
+    """The approved plan cannot start; the message is the reason.
+
+    Raised by a confirmation callback or a ``prepare`` hook (see
+    :meth:`AppInventory.install`); the run fails without changing anything.
+    """
+
+
+class ConfirmationUnavailable(RunAborted):
     """No one can approve the plan (no interactive terminal, ``--json``) and ``--yes`` was not given.
 
     Raised by a confirmation callback; the run fails without changing anything.
@@ -178,6 +201,20 @@ class PlanEntry:
             text += f" via {self.method}"
         return text
 
+    def header_label(self) -> str:
+        """Return the plan-header form: ``pipx[dep]``, ``pyenv[bootstrap]``, ``nodejs@22[upgrade 20.18.0 -> 22]``."""
+        marks = []
+        if self.role == DEPENDENCY:
+            marks.append('dep')
+        elif self.role == BOOTSTRAP:
+            marks.append('bootstrap')
+        if self.switch is not None:
+            direction = 'not comparable' if self.switch.direction == vs.UNKNOWN else self.switch.direction
+            marks.append(f"{direction} {self.switch.recorded_label} -> {self.switch.requested_label}")
+        if self.orphan is not None:
+            marks.append('orphan')
+        return self.label + ''.join(f"[{mark}]" for mark in marks)
+
     def result(self, outcome: Outcome, reason: str | None = None) -> AppResult:
         """Return an :class:`AppResult` for this entry with ``outcome``."""
         commands = None
@@ -202,7 +239,7 @@ class PlanEntry:
             outcome = Outcome.SUCCESS
         else:
             outcome = Outcome.FAILED
-        reason = None if outcome == Outcome.SUCCESS else (status.reason or f"'{self.app.name}' failed")
+        reason = None if outcome == Outcome.SUCCESS else (status.reason or 'failed')
         return self.result(outcome, reason)
 
 
@@ -243,6 +280,14 @@ class InstallPlan:
             app_result = entry.result(Outcome.NOT_RUN, reason)
             result.apps.append(app_result)
             session.emit(session.AppFinished(result=app_result))
+
+    def ready_event(self, *, uninstall: bool = False) -> 'session.PlanReady':
+        """Return the :class:`aplet.session.PlanReady` event that announces this plan."""
+        return session.PlanReady(
+            lines=tuple(self.describe_lines(uninstall=uninstall)),
+            targets=tuple(entry.header_label() for entry in self.entries),
+            names=tuple(entry.app.name for entry in self.entries),
+        )
 
     def describe_lines(self, *, uninstall: bool = False) -> list[str]:
         """Return one line per skipped or failed target, then one per planned app."""
@@ -926,7 +971,7 @@ class AppInventory:
         self._bootstrap_cache = {}
         for app in self._apps:
             app._set_inventory(self)
-        logger.success(f"{len(self._apps)} app(s) loaded")
+        logger.debug(f"{len(self._apps)} app(s) loaded")
         if strict:
             self._validate_dependencies()
         self._apply_recorded_state()
@@ -2115,7 +2160,7 @@ class AppInventory:
                 skipped.append(f"{label}: {reason}")
         declared = ', '.join(app.declared_version_names())
         pinned = ' (pinned in the VERSIONS setting)' if origin == 'pin' else ''
-        message = f"No method can install '{app.name}' version '{version_name}'{pinned}. Declared versions: {declared}"
+        message = f"no method can install version '{version_name}'{pinned}. Declared versions: {declared}"
         if skipped:
             message += f". Skipped methods: {'; '.join(skipped)}"
         return message
@@ -2240,7 +2285,7 @@ class AppInventory:
             from .managers import ManagerError
 
             action_label = 'install' if operation == 'install' else 'remove'
-            reason = f"Package-manager {operation} failed for '{app.name}' via '{manager_name}': {ut.error_text(exc)}"
+            reason = f"{manager_name} {operation} failed: {ut.error_text(exc)}"
             logger.error(f"Failed to {action_label} '{app.name}'")
             if isinstance(exc, (subprocess.CalledProcessError, ManagerError)):
                 # A known failure whose message explains it; a traceback adds nothing.
@@ -2383,14 +2428,12 @@ class AppInventory:
         try:
             status = Status.of(self._run_post_install(app, post_install_name, scripts[platform_key], context))
         except Exception as exc:
-            reason = f"Post-install '{post_install_name}' failed for '{app.name}': {ut.error_text(exc)}"
-            logger.error(reason)
+            logger.error(f"Post-install '{post_install_name}' failed for '{app.name}': {ut.error_text(exc)}")
             logger.debug('Traceback of the failed post-install', exc_info=True)
-            return Status(SCRIPT_ERROR, reason)
+            return Status(SCRIPT_ERROR, f"post-install '{post_install_name}' failed: {ut.error_text(exc)}")
         if status == SCRIPT_ERROR:
-            message = f"Post-install '{post_install_name}' failed for '{app.name}'"
-            logger.error(message)
-            return Status(SCRIPT_ERROR, status.reason or message)
+            logger.error(f"Post-install '{post_install_name}' failed for '{app.name}'")
+            return Status(SCRIPT_ERROR, status.reason or f"post-install '{post_install_name}' failed")
         return status
 
     def _run_post_install_hooks(
@@ -2488,7 +2531,7 @@ class AppInventory:
         if shutil.which(manager_name) is None:
             message += "; open a new shell and rerun the command"
         logger.error(message)
-        return Status(SCRIPT_ERROR, message)
+        return Status(SCRIPT_ERROR, message.split(': ', 1)[1])
 
     def _prepare_switch(
         self,
@@ -2547,9 +2590,9 @@ class AppInventory:
             return SCRIPT_OK, False
         if status != SCRIPT_OK:
             if status == SCRIPT_ERROR:
-                message = f"'{app.name}' was not switched: removing the installed version failed"
-                logger.error(message)
-                status = Status(SCRIPT_ERROR, f"{message}: {status.reason}" if getattr(status, 'reason', None) else message)
+                logger.error(f"'{app.name}' was not switched: removing the installed version failed")
+                reason = 'not switched: removing the installed version failed'
+                status = Status(SCRIPT_ERROR, f"{reason}: {status.reason}" if getattr(status, 'reason', None) else reason)
             return status, False
         self._record_uninstall(app)
         return SCRIPT_OK, False
@@ -2601,7 +2644,7 @@ class AppInventory:
         if direction == vs.EQUAL:
             if force:
                 return 'install', plan, None
-            return 'noop', plan, f"'{app.name}' is already installed at version '{plan.requested_label}'"
+            return 'noop', plan, f"already installed at version '{plan.requested_label}'"
         if direction == vs.UPGRADE or force:
             return 'switch', plan, None
         pinned = ' (pinned in the VERSIONS setting)' if request.origin == 'pin' else ''
@@ -2614,7 +2657,7 @@ class AppInventory:
         return (
             'refused',
             plan,
-            f"Not switching '{app.name}' to version '{request.name}'{pinned}: {reason}; rerun with --force to switch",
+            f"not switching to version '{request.name}'{pinned}: {reason}; rerun with --force to switch",
         )
 
     @staticmethod
@@ -2668,7 +2711,7 @@ class AppInventory:
                 plan.decide(str(target), Outcome.FAILED, ut.error_text(exc))
                 continue
             if app is None:
-                plan.decide(str(target), Outcome.FAILED, f"No match for '{target}': no inventory defines it")
+                plan.decide(str(target), Outcome.FAILED, 'no inventory defines it')
                 continue
             existing = plan.entry(app.name)
             if existing is not None:
@@ -2713,7 +2756,7 @@ class AppInventory:
         if decided is not None:
             return decided.outcome, decided.reason
         if name in stack:
-            return Outcome.FAILED, f"Dependency cycle detected: {' -> '.join((*stack, name))}"
+            return Outcome.FAILED, f"dependency cycle: {' -> '.join((*stack, name))}"
         stack = (*stack, name)
 
         def decide(outcome: Outcome, reason: str) -> tuple[Outcome, str]:
@@ -2733,12 +2776,12 @@ class AppInventory:
         bootstrap = None
         if installer is not None and role == REQUESTED:
             if installer not in app.installers:
-                return decide(Outcome.FAILED, f"Installer '{installer}' not available for '{name}'")
+                return decide(Outcome.FAILED, f"no installer named '{installer}'")
             reason = self.method_version_skip_reason(app, installer, request.name)
             if reason is not None:
                 return decide(
                     Outcome.FAILED,
-                    f"Cannot install '{name}' version '{request.name}' with installer '{installer}': {reason}",
+                    f"installer '{installer}' cannot install version '{request.name}': {reason}",
                 )
             method = installer
         else:
@@ -2747,7 +2790,7 @@ class AppInventory:
                 return decide(Outcome.FAILED, self._version_skip_report(app, request.name, request.origin))
             if method is None:
                 notes = self._unavailable_manager_notes(app)
-                reason = '; '.join([f"No installation method available for '{name}' on this host", *notes])
+                reason = '; '.join(['no installation method on this host', *notes])
                 cycle = any('provider cycle' in note for note in notes)
                 return decide(Outcome.FAILED if cycle else Outcome.SKIPPED, reason)
 
@@ -2757,7 +2800,7 @@ class AppInventory:
             if not needed:
                 return decide(
                     Outcome.SKIPPED,
-                    f"'{name}' needs the '{bootstrap.manager}' manager, which the '{provider.name}' app provides; "
+                    f"needs the '{bootstrap.manager}' manager, which the '{provider.name}' app provides; "
                     f"run 'aplet install --needed {name}' or 'aplet install {provider.name}'",
                 )
             outcome, reason = self._plan_app(
@@ -2767,7 +2810,7 @@ class AppInventory:
             if outcome is not None:
                 return decide(
                     Outcome.FAILED,
-                    f"'{name}' was not installed because the '{bootstrap.manager}' manager could not be installed: "
+                    f"the '{bootstrap.manager}' manager cannot be installed: "
                     f"{reason}",
                 )
             needs.append(provider.name)
@@ -2777,23 +2820,23 @@ class AppInventory:
             if bootstrap is None:
                 status, installed = self._installed_for_plan(app, method)
                 if status != SCRIPT_OK:
-                    return decide(Outcome.FAILED, status.reason or f"Failed to check whether '{name}' is installed")
+                    return decide(Outcome.FAILED, status.reason or 'could not check whether it is installed')
                 checked = True
             else:
                 # The manager is not there yet: only the recorded state and the probes can tell.
                 installed = app.installed if app.installed is not None else self._probe_app_via_probes(app)
             if installed is True and not force:
-                return decide(Outcome.SKIPPED, f"'{name}' is already installed via '{method}'")
+                return decide(Outcome.SKIPPED, f"already installed via '{method}'")
 
         missing, unresolved = self._missing_dependencies(app)
         if unresolved:
             return decide(
-                Outcome.FAILED, f"'{name}' depends on app(s) that no inventory defines: {', '.join(unresolved)}"
+                Outcome.FAILED, f"depends on app(s) that no inventory defines: {', '.join(unresolved)}"
             )
         if missing and not needed:
             return decide(
                 Outcome.SKIPPED,
-                f"Missing dependencies: {', '.join(dependency.name for dependency in missing)}; "
+                f"missing dependencies: {', '.join(dependency.name for dependency in missing)}; "
                 f"run 'aplet install --needed {name}' to install them first",
             )
         for dependency in missing:
@@ -2802,7 +2845,7 @@ class AppInventory:
                 role=DEPENDENCY, installer=None, force=force, needed=True, stack=stack,
             )
             if outcome is not None:
-                return decide(Outcome.FAILED, f"'{name}' needs '{dependency.name}', which cannot be installed: {reason}")
+                return decide(Outcome.FAILED, f"needs '{dependency.name}', which cannot be installed: {reason}")
             if dependency.name not in needs:
                 needs.append(dependency.name)
 
@@ -2828,17 +2871,19 @@ class AppInventory:
         noun: str,
         yes: bool,
         confirm: 'Callable[[InstallPlan], bool] | None',
+        prepare: 'Callable[[InstallPlan], None] | None' = None,
     ) -> bool:
-        """Ask for the plan's approval; on refusal, mark every planned app as not run in ``result``."""
-        if yes:
-            session.emit(session.PlanAnswered(approved=True, answer='--yes'))
-            return True
-        if confirm is None:
-            session.emit(session.PlanAnswered(approved=True, answer='approved by the caller'))
-            return True
+        """Ask for the plan's approval, then run ``prepare``; on refusal, mark every planned app as not run."""
         try:
-            approved = confirm(plan)
-        except ConfirmationUnavailable as exc:
+            if yes:
+                approved, answer = True, '--yes'
+            elif confirm is None:
+                approved, answer = True, 'approved by the caller'
+            else:
+                approved, answer = confirm(plan), 'confirmed'
+            if approved and prepare is not None:
+                prepare(plan)
+        except RunAborted as exc:
             reason = ut.error_text(exc)
             logger.error(f"Nothing was {noun}: {reason}")
             result.failure = reason
@@ -2846,7 +2891,7 @@ class AppInventory:
             plan.mark_not_run(result, reason)
             return False
         if approved:
-            session.emit(session.PlanAnswered(approved=True, answer='confirmed'))
+            session.emit(session.PlanAnswered(approved=True, answer=answer))
             return True
         logger.warning(f"Cancelled: nothing was {noun}")
         result.cancelled = True
@@ -2858,10 +2903,11 @@ class AppInventory:
     def _log_decisions(results: list[AppResult]) -> None:
         """Log each target decided while planning and report its result to the run."""
         for decided in results:
+            message = describe_result(decided)
             if decided.outcome == Outcome.FAILED:
-                logger.error(decided.reason)
+                logger.error(message, extra={RESULT_RECORD: True})
             else:
-                logger.warning(decided.reason)
+                logger.warning(message, extra={RESULT_RECORD: True})
             session.emit(session.AppFinished(result=decided))
 
     # Installing
@@ -2892,9 +2938,8 @@ class AppInventory:
             if status != SCRIPT_OK:
                 return status
             if installed is True and not force:
-                message = f"'{app.name}' is already installed via '{selected_method}'"
-                logger.warning(message)
-                return Status(SCRIPT_OK, message, outcome=Outcome.SKIPPED)
+                logger.warning(f"'{app.name}' is already installed via '{selected_method}'")
+                return Status(SCRIPT_OK, f"already installed via '{selected_method}'", outcome=Outcome.SKIPPED)
 
         if selected_method in app.managers:
             version_value = self.version_value_for(app, selected_method, version_name)
@@ -2974,12 +3019,9 @@ class AppInventory:
     @staticmethod
     def _blocked_reason(entry: 'PlanEntry', blocker: str, outcome: Outcome | None) -> str:
         if entry.bootstrap is not None and entry.bootstrap.provider.name == blocker:
-            return (
-                f"'{entry.app.name}' was not installed because the '{entry.bootstrap.manager}' manager "
-                f"could not be installed"
-            )
+            return f"the '{entry.bootstrap.manager}' manager could not be installed"
         what = 'failed' if outcome == Outcome.FAILED else 'did not run'
-        return f"'{entry.app.name}' needs '{blocker}', which {what}"
+        return f"needs '{blocker}', which {what}"
 
     def _run_plan(
         self,
@@ -3003,7 +3045,7 @@ class AppInventory:
                 )
                 if blocker is not None:
                     app_result = entry.result(Outcome.NOT_RUN, self._blocked_reason(entry, blocker, outcomes.get(blocker)))
-                    logger.error(app_result.reason)
+                    logger.error(describe_result(app_result), extra={RESULT_RECORD: True})
                 else:
                     session.emit(session.AppStarted(
                         name=name, label=entry.label, role=entry.role, method=entry.method
@@ -3035,6 +3077,7 @@ class AppInventory:
         yes: bool = False,
         confirm: 'Callable[[InstallPlan], bool] | None' = None,
         fail_fast: bool = False,
+        prepare: 'Callable[[InstallPlan], None] | None' = None,
     ) -> RunResult:
         """Plan the targets, get the plan approved, and install it.
 
@@ -3049,7 +3092,10 @@ class AppInventory:
         is called with the plan and returns whether it may run, or raises
         :class:`ConfirmationUnavailable` when no one can answer (the run
         fails and nothing is installed). Without ``confirm`` the caller
-        approves the plan by calling this method.
+        approves the plan by calling this method. Once approved, ``prepare``
+        is called with the plan (to obtain administrator rights, for
+        example); it raises :class:`RunAborted` to stop the run before
+        anything is installed.
 
         Apps then install in plan order. An app whose dependency or provider
         did not succeed is not run; with ``fail_fast`` the first failure stops
@@ -3069,6 +3115,7 @@ class AppInventory:
             yes: Approve the plan without asking.
             confirm: Asks the user to approve the plan.
             fail_fast: Stop at the first failed app.
+            prepare: Runs after approval, before the first app.
 
         Returns:
             The :class:`aplet.outcomes.RunResult` of the run.
@@ -3082,10 +3129,10 @@ class AppInventory:
         plan = self.plan_install(flattened, installer=installer, force=force, needed=needed)
         self._log_decisions(plan.results)
         result.apps.extend(plan.results)
-        session.emit(session.PlanReady(lines=tuple(plan.describe_lines())))
+        session.emit(plan.ready_event())
         if not plan.entries:
             return result
-        if not self._approve(plan, result, noun='installed', yes=yes, confirm=confirm):
+        if not self._approve(plan, result, noun='installed', yes=yes, confirm=confirm, prepare=prepare):
             return result
         warned_methods: set[str] = set()
         self._run_plan(
@@ -3114,7 +3161,7 @@ class AppInventory:
             if app is None:
                 orphan = self.get_orphan(lookup_target) if isinstance(lookup_target, str) else None
                 if orphan is None:
-                    plan.decide(str(target), Outcome.FAILED, f"No match for '{target}': no inventory defines it")
+                    plan.decide(str(target), Outcome.FAILED, 'no inventory defines it')
                     continue
                 if plan.entry(orphan.name) is None:
                     plan.add(PlanEntry(app=App(orphan.name), role=REQUESTED, method=orphan.method, orphan=orphan))
@@ -3122,7 +3169,7 @@ class AppInventory:
             if plan.entry(app.name) is not None or plan.result(app.name) is not None:
                 continue
             if not self.is_app_installed(app):
-                plan.decide(app.name, Outcome.SKIPPED, f"'{app.name}' is not installed")
+                plan.decide(app.name, Outcome.SKIPPED, 'not installed')
                 continue
             plan.add(PlanEntry(app=app, role=REQUESTED))
         return plan
@@ -3135,6 +3182,7 @@ class AppInventory:
         yes: bool = False,
         confirm: 'Callable[[InstallPlan], bool] | None' = None,
         fail_fast: bool = False,
+        prepare: 'Callable[[InstallPlan], None] | None' = None,
     ) -> RunResult:
         """Plan, approve, and uninstall each target, following the recorded install method when known.
 
@@ -3156,10 +3204,10 @@ class AppInventory:
         plan = self.plan_uninstall(flattened)
         self._log_decisions(plan.results)
         result.apps.extend(plan.results)
-        session.emit(session.PlanReady(lines=tuple(plan.describe_lines(uninstall=True))))
+        session.emit(plan.ready_event(uninstall=True))
         if not plan.entries:
             return result
-        if not self._approve(plan, result, noun='uninstalled', yes=yes, confirm=confirm):
+        if not self._approve(plan, result, noun='uninstalled', yes=yes, confirm=confirm, prepare=prepare):
             return result
         warned_methods: set[str] = set()
 
@@ -3205,20 +3253,19 @@ class AppInventory:
         selected_method = None
         if record is not None and record.installed and record.method is not None and record.source is not None:
             if record.source != app.source:
-                message = (
-                    f"'{app.name}' was installed from '{record.source}' through '{record.method}', "
+                reason = (
+                    f"installed from '{record.source}' through '{record.method}', "
                     f"but is now defined by '{app.source}'; no uninstaller was run"
                 )
-                logger.error(message)
-                return Status(SCRIPT_ERROR, message)
+                logger.error(f"'{app.name}' was {reason}")
+                return Status(SCRIPT_ERROR, reason)
             if record.method in app.uninstallers:
                 selected_method = record.method
         if selected_method is None:
             selected_method = self._select_uninstall_method(app)
         if selected_method is None:
-            message = f"No uninstallation method available for '{app.name}' on this host"
-            logger.error(message)
-            return Status(SCRIPT_ERROR, message)
+            logger.error(f"No uninstallation method available for '{app.name}' on this host")
+            return Status(SCRIPT_ERROR, 'no uninstallation method on this host')
         if venv is not None and selected_method != 'pip':
             self._warn_ignored_venv(selected_method, warned_methods)
         if selected_method in app.managers:
@@ -3259,12 +3306,12 @@ class AppInventory:
         if manager is not None and not manager.available_on_host():
             reason_for = getattr(manager, 'unavailable_reason', None)
             reason = (reason_for() if reason_for is not None else None) or 'it is not on the PATH'
-            message = (
-                f"'{app_name}' was installed through '{record.method}', which is unavailable ({reason}). "
+            short = (
+                f"installed through '{record.method}', which is unavailable ({reason}). "
                 f"If it is installed, open a new shell or add its directory to PATH, then rerun the command"
             )
-            logger.error(message)
-            return Status(SCRIPT_ERROR, message)
+            logger.error(f"'{app_name}' was {short}")
+            return Status(SCRIPT_ERROR, short)
         if venv is not None and record.method != 'pip':
             self._warn_ignored_venv(record.method, warned_methods)
         status, _ = self._run_manager_operation(
@@ -3292,12 +3339,9 @@ class AppInventory:
         if not orphan.via_manager:
             origin = f" from '{orphan.source}'" if orphan.source else ''
             method = f" through '{orphan.method}'" if orphan.method else ''
-            message = (
-                f"'{orphan.name}' has no definition in any inventory; it was installed{origin}{method}. "
-                f"Nothing was uninstalled"
-            )
-            logger.error(message)
-            return Status(SCRIPT_ERROR, message)
+            reason = f"no inventory defines it; it was installed{origin}{method}, so nothing was uninstalled"
+            logger.error(f"'{orphan.name}': {reason}")
+            return Status(SCRIPT_ERROR, reason)
         status = self._uninstall_recorded_package(
             orphan.name,
             orphan,

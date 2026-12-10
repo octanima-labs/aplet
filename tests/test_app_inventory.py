@@ -861,7 +861,7 @@ class TestAppInventory:
         api.install('demo')
 
         assert calls == []
-        assert 'Missing dependencies: git' in caplog.text
+        assert "Skipped 'demo': missing dependencies: git" in caplog.text
 
     def test_install_ignores_dependencies_that_are_already_installed(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -962,7 +962,7 @@ class TestAppInventory:
         api.install('first', needed=True)
 
         assert calls == []
-        assert 'Dependency cycle detected: first' in caplog.text
+        assert 'dependency cycle: first' in caplog.text
 
     def test_install_needed_does_not_apply_parent_installer_override_to_dependencies(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -1222,7 +1222,7 @@ class TestAppInventory:
         api.install('demo')
 
         assert calls == []
-        assert "'demo' is already installed via 'brew'" in caplog.text
+        assert "Skipped 'demo': already installed via 'brew'" in caplog.text
 
     def test_install_skips_explicit_installed_state_without_manager_check(self, modules, monkeypatch, caplog):
         api = modules.inventory.AppInventory()
@@ -1242,7 +1242,7 @@ class TestAppInventory:
         api.install('demo')
 
         assert calls == []
-        assert "'demo' is already installed via 'brew'" in caplog.text
+        assert "Skipped 'demo': already installed via 'brew'" in caplog.text
 
     def test_install_force_runs_even_when_selected_manager_reports_installed(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -1527,7 +1527,7 @@ class TestAppInventory:
         api.install('demo')
 
         assert calls == []
-        assert "'demo' is already installed via 'brew'" in caplog.text
+        assert "Skipped 'demo': already installed via 'brew'" in caplog.text
 
     def test_install_needed_runs_post_install_for_dependencies_and_parent(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -1616,7 +1616,7 @@ class TestAppInventory:
         api.install('demo')
 
         assert calls == []
-        assert "'demo' is already installed via 'linux'" in caplog.text
+        assert "Skipped 'demo': already installed via 'linux'" in caplog.text
 
     def test_install_status_check_failure_returns_error(self, modules, monkeypatch, caplog):
         api = modules.inventory.AppInventory()
@@ -1866,7 +1866,7 @@ class TestAppInventory:
 
         api.install('demo')
 
-        assert "No installation method available for 'demo' on this host" in caplog.text
+        assert "Skipped 'demo': no installation method on this host" in caplog.text
 
     def test_runtime_preference_orders_uninstallers_and_expands_custom_installers(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()

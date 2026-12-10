@@ -921,6 +921,7 @@ class Config:
     VALID_PREFERENCE_TOKENS = set(DEFAULT_PREFERENCE)
     ORIGIN_LABELS = {DEF: 'default', SYS: 'system', USR: 'user'}
     DEFAULT_LOG_RETENTION_DAYS = 30
+    DEFAULT_OUTPUT_LINES = 10
     data: dict[str, object] = {}
     obsolete_inventory_path: str | None = None
     obsolete_repo_dir: bool = False
@@ -934,7 +935,10 @@ class Config:
         ``ICON_OVERRIDES`` declares its empty sections so their structure
         shows in the commented defaults. ``VERSIONS`` maps app names to the
         version installed when none is requested (pins); pins from the system
-        and user files combine per app.
+        and user files combine per app. ``LOG_RETENTION_DAYS`` is how many
+        days session logs are kept (``null`` keeps them all), and
+        ``OUTPUT_LINES`` how many output lines of the running app the live
+        install display shows.
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
@@ -943,6 +947,7 @@ class Config:
             'VERSIONS': {},
             'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
             'LOG_RETENTION_DAYS': cls.DEFAULT_LOG_RETENTION_DAYS,
+            'OUTPUT_LINES': cls.DEFAULT_OUTPUT_LINES,
         }
 
     @classmethod
@@ -1076,7 +1081,24 @@ class Config:
         conf['LOG_RETENTION_DAYS'] = cls._normalize_retention(
             conf.get('LOG_RETENTION_DAYS', cls.DEFAULT_LOG_RETENTION_DAYS)
         )
+        conf['OUTPUT_LINES'] = cls._normalize_output_lines(conf.get('OUTPUT_LINES', cls.DEFAULT_OUTPUT_LINES))
         return conf
+
+    @classmethod
+    def _normalize_output_lines(cls, value: object) -> int:
+        """Validate ``OUTPUT_LINES``: a positive number of lines (``null`` means the default).
+
+        Raises:
+            TypeError: The value is not an integer.
+            ValueError: The value is zero or negative.
+        """
+        if value is None:
+            return cls.DEFAULT_OUTPUT_LINES
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError("[-] Config key 'OUTPUT_LINES' must be a whole number of lines")
+        if value < 1:
+            raise ValueError("[-] Config key 'OUTPUT_LINES' must be at least 1")
+        return value
 
     @staticmethod
     def _normalize_retention(value: object) -> int | None:

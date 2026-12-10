@@ -109,7 +109,7 @@ class TestCLI:
         result = self.run_result(modules)
 
         class FakeInventory:
-            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None, fail_fast=False):
+            def install(self, *targets, installer=None, force=False, venv=None, needed=False, yes=False, confirm=None, fail_fast=False, prepare=None):
                 calls.append((targets, installer, force, venv, needed, fail_fast))
                 return result
 
@@ -154,9 +154,7 @@ class TestCLI:
 
         assert modules.main._plan_confirmation(args, 'install')(self.plan(modules)) is True
         assert prompts == ['Confirm 2 install? [Y/n]:']
-        assert 'Targets (2):' in caplog.text
-        assert 'pyenv [bootstrap] via linux' in caplog.text
-        assert 'python@3.13 via pyenv' in caplog.text
+        assert [entry.header_label() for entry in self.plan(modules).entries] == ['pyenv[bootstrap]', 'python@3.13']
 
     def test_plan_prompt_declined(self, modules, monkeypatch):
         monkeypatch.setattr(modules.main.logger, 'prompt', lambda message: 'n')
@@ -222,7 +220,7 @@ class TestCLI:
         calls = []
 
         class FakeInventory:
-            def uninstall(inner, *targets, remove_repo=False, venv=None, yes=False, confirm=None):
+            def uninstall(inner, *targets, remove_repo=False, venv=None, yes=False, confirm=None, prepare=None):
                 calls.append((targets, remove_repo, venv, yes))
                 return self.run_result(modules, 'uninstall')
 
@@ -290,7 +288,7 @@ class TestCLI:
         document = json.loads(capsys.readouterr().out)
         assert document['status'] == 'failed'
 
-    def test_install_reports_the_session_log(self, modules, monkeypatch, caplog):
+    def test_install_summary_names_the_session_log(self, modules, monkeypatch, capsys):
         class FakeInventory:
             def install(inner, *targets, **kwargs):
                 return self.run_result(modules)
@@ -301,7 +299,9 @@ class TestCLI:
 
         logs = list(modules.main.session_log.sessions_dir().glob('*_install.log'))
         assert len(logs) == 1
-        assert f"Session log: {logs[0]}" in caplog.text
+        out = capsys.readouterr().out
+        assert '[+] Install completed' in out
+        assert f"Logs: {logs[0]}" in out
 
     def test_main_inventory_default_list_uses_availability_labels(self, modules, monkeypatch):
         printed = []
@@ -961,3 +961,35 @@ class TestCLI:
         assert modules.main.INVENTORY is None
         assert 'broken' not in caplog.text
         assert 'Sources         1' in capsys.readouterr().out
+
+
+class TestVerbosityAndSettings:
+    def test_quiet_and_verbose_are_exclusive(self, modules):
+        parser = modules.main.cli_parser()
+
+        assert parser.parse_args(['-q', 'install', 'demo']).quiet is True
+        assert parser.parse_args(['install', 'demo']).quiet is False
+        with pytest.raises(SystemExit):
+            parser.parse_args(['-q', '-v', 'install', 'demo'])
+
+    def test_output_lines_setting(self, modules):
+        normalize = modules.utils.Config._normalize
+
+        assert modules.utils.Config.data['OUTPUT_LINES'] == 10
+        assert normalize({'OUTPUT_LINES': 4})['OUTPUT_LINES'] == 4
+        assert normalize({'OUTPUT_LINES': None})['OUTPUT_LINES'] == 10
+        for value in (0, -2, 'ten', 2.5, True):
+            with pytest.raises((TypeError, ValueError), match='OUTPUT_LINES'):
+                normalize({'OUTPUT_LINES': value})
+
+    def test_inventory_loading_is_quiet_at_default_verbosity(self, modules, caplog):
+        caplog.set_level('INFO')
+        modules.inventory_path.write_text(
+            '### APLET INVENTORY ###\napps:\n  ok:\n    managers:\n      pacman:\n  broken:\n    commands: [bin/x]\n'
+        )
+
+        modules.inventory.AppInventory().load(modules.inventory_path)
+
+        assert 'Loading inventory' not in caplog.text
+        assert 'app(s) loaded' not in caplog.text
+        assert "Skipping app 'broken'" in caplog.text

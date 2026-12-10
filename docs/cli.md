@@ -5,14 +5,17 @@ Run the CLI as `python3 -m aplet ...` from the repository root, or as `aplet ...
 ## Global Options
 
 ```bash
-aplet [-v|-vv] <command> ...
+aplet [-v|-vv|-q] <command> ...
 ```
 
 Verbosity levels:
 
 - No `-v`: `INFO`
-- `-v`: `DEBUG`
+- `-v`: `DEBUG`; `install` and `uninstall` keep every output line on screen, read-only checks included.
 - `-vv` or higher: `TRACE`
+- `-q`: `install` and `uninstall` show only the progress, the finished apps, and the summary. It cannot be combined with `-v`.
+
+Whatever the verbosity, the [session log](#session-logs) of an install or uninstall records the whole run.
 
 ## Install
 
@@ -48,11 +51,8 @@ Before changing anything, Aplet resolves every target into a plan:
 Aplet then lists the plan and asks once, with yes as the default answer:
 
 ```text
-[*] Targets (4):
-  - pyenv [bootstrap] via arch
-  - python@3.13 via pyenv
-  - pipx [dep] via macos_linux
-  - httpie via pipx
+[-] tmux skipped: already installed via 'pacman'
+[*] Targets (4): pyenv[bootstrap] python@3.13 pipx[dep] httpie
 <<< Confirm 4 install? [Y/n]:
 ```
 
@@ -61,6 +61,57 @@ Aplet then lists the plan and asks once, with yes as the default answer:
 - `--yes` approves the plan without asking.
 - Without an interactive terminal (CI, redirected input) or with `--json`, nobody can answer: without `--yes`, Aplet installs nothing, says that `--yes` is needed, and exits with status 1.
 - The approved plan is followed as shown: each app installs with the method listed, even if another one becomes available during the run.
+- When the plan needs `sudo` (a package manager such as apt or pacman, a script that runs `sudo`, or a `patch_file` on a file you cannot write), Aplet asks for your password once, right after the confirmation, and keeps it valid until the run ends, so no password prompt interrupts the display. If sudo refuses, nothing is installed and the run fails. This applies to a regular user on Linux or macOS with an interactive terminal; as root, on Windows, or in CI (which needs passwordless `sudo`) nothing is asked in advance. A step that elevates another way, such as `pkexec`, still asks during the run.
+
+### Progress
+
+In an interactive terminal, Aplet shows a progress line and, above it, the latest lines (10 by default, see [`OUTPUT_LINES`](configuration.md#settings)) of the app being installed, dimmed. Each command appears as `$` followed by the exact command, `sudo` included, then its output; a `patch_file` appears with its `path`, `id`, and `content`:
+
+```text
+✓ pyenv (00:41)
+  $ pyenv install 3.13.1
+  Downloading Python-3.13.1.tar.xz...
+  Installing Python-3.13.1...
+⠹ Installing ━━━━━━━━━━━━╺━━━━━━━━━━━━━━━  1/4 0:03:12 python@3.13
+```
+
+- A finished app leaves one line with its mark and duration, and its output disappears. A failed or incomplete app leaves its last output lines on screen.
+- Warnings and errors raised while an app runs appear among its output.
+- `-v` keeps every output line, read-only checks such as `pacman -Q tmux` included; `-q` shows no output at all.
+
+When standard output is not a terminal (CI, a pipe), Aplet prints one plain line per event instead, without redrawing or colors:
+
+```text
+[*] Targets (2): tmux htop
+[*] tmux via pacman
+$ sudo pacman -S --noconfirm --needed tmux
+resolving dependencies...
+[+] tmux (00:04)
+[*] htop via pacman
+...
+```
+
+With `--json`, nothing but the JSON document is printed.
+
+### Summary
+
+Every run ends with a summary, also when it was cancelled:
+
+```text
+[!] Install failed
+    Logs: ~/.local/state/aplet/log/sessions/2026-12-10T09-12-03_install.log
+    Successful [2]: pyenv nodejs:node,npm,npx
+    Failed [1]:
+        pipx: installer 'macos_linux' failed at step 1/1 (cmd): $ pipx ensurepath exited with status 1
+    Skipped [1]:
+        tmux: already installed via 'pacman'
+    Not run [1]:
+        httpie: needs 'pipx', which failed
+```
+
+- The title is `Install completed`, `Install failed`, or `Install cancelled` (`Uninstall …` for uninstall).
+- Successful apps share one line; an app whose [commands](inventory.md#app-fields) differ from its name shows them, such as `nodejs:node,npm,npx`.
+- Every other app has its own line with its reason. The full output of each command is in the session log.
 
 ### Results and exit status
 
@@ -82,7 +133,7 @@ Commands that Aplet runs never read your keyboard: a command that asks a questio
 
 ### Session logs
 
-Every `aplet install` and `aplet uninstall` writes one log file, named after its start time and command, such as `~/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log` on Linux (see [](configuration.md) for other platforms). Aplet shows its path when the run ends. The log holds the whole run, whatever the verbosity: the plan and the answer, every command with its full output, exit status and duration, read-only checks included, the parameters of each `patch_file`, Aplet's messages, and each app's outcome.
+Every `aplet install` and `aplet uninstall` writes one log file, named after its start time and command, such as `~/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log` on Linux (see [](configuration.md) for other platforms). The run's [summary](#summary) shows its path. The log holds the whole run, whatever the verbosity: the plan and the answer, every command with its full output, exit status and duration, read-only checks included, the parameters of each `patch_file`, Aplet's messages, and each app's outcome.
 
 ```text
 2026-12-09T10:22:31.104+01:00 RUN    aplet 0.2.0 | argv: install tmux | platform: arch linux | admin: no

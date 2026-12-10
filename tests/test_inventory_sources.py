@@ -293,7 +293,7 @@ class TestLayeredCatalog:
 
         assert status.exit_code == 1
         assert installed == ['htop']
-        assert "'mytool' depends on app(s) that no inventory defines: neovim" in caplog.text
+        assert "Failed 'mytool': depends on app(s) that no inventory defines: neovim" in caplog.text
         assert api.get_app('mytool') is not None
 
     def test_listing_leaves_a_missing_user_inventory_uncreated(self, modules, monkeypatch, capsys):
@@ -408,7 +408,7 @@ class TestProvenanceAndOrphans:
 
         api.uninstall('mytool')
 
-        assert "'mytool' has no definition in any inventory; it was installed from 'user' through 'script'" in caplog.text
+        assert "'mytool': no inventory defines it; it was installed from 'user' through 'script'" in caplog.text
         assert api.state.path.read_text() == before
         assert [record.name for record in api.orphans] == ['mytool']
 

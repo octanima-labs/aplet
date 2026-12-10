@@ -332,7 +332,7 @@ class TestAvailability:
 
         assert api.install('tool').exit_code == 0
 
-        assert "No installation method available for 'tool'" in caplog.text
+        assert "Skipped 'tool': no installation method on this host" in caplog.text
         assert "Manager 'gitnest' is unavailable: gitnest is not installed" in caplog.text
         assert 'aplet install gitnest' not in caplog.text
 

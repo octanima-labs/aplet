@@ -260,7 +260,7 @@ class TestBootstrapPlan:
 
         assert not plan.ok and plan.reason == 'provider installed'
         assert host.installs == []
-        assert "No installation method available for 'tool'" in caplog.text
+        assert "Skipped 'tool': no installation method on this host" in caplog.text
         assert 'gitnest 0.3.0 is too old; gitnest 0.7.0 or later is required' in caplog.text
 
     def test_provider_not_installable_here(self, modules, host):
@@ -431,7 +431,7 @@ class TestBootstrapInstall:
 
         assert api.install('tool', 'htop', needed=True).exit_code == 1
 
-        assert "'tool' was not installed because the 'gitnest' manager could not be installed" in caplog.text
+        assert "Not run 'tool': the 'gitnest' manager could not be installed" in caplog.text
         assert ('htop', 'pacman') in host.installs
         assert ('tool', 'gitnest') not in host.installs
 
@@ -457,7 +457,7 @@ class TestBootstrapInstall:
         assert api.install('eslint').exit_code == 0
 
         assert host.installs == []
-        assert "'eslint' needs the 'npm' manager, which the 'nodejs' app provides" in caplog.text
+        assert "Skipped 'eslint': needs the 'npm' manager, which the 'nodejs' app provides" in caplog.text
         assert "'aplet install nodejs'" in caplog.text
 
     def test_no_method_names_every_missing_manager(self, modules, host, caplog):
@@ -465,7 +465,7 @@ class TestBootstrapInstall:
 
         api.install('tool', needed=True)
 
-        assert "No installation method available for 'tool'" in caplog.text
+        assert "Skipped 'tool': no installation method on this host" in caplog.text
         assert "Manager 'snap' is unavailable: not installed" in caplog.text
         assert "Manager 'flatpak' is unavailable: not installed" in caplog.text
 
@@ -477,7 +477,7 @@ class TestBootstrapInstall:
 
         api.install('tool', needed=True)
 
-        assert "No installation method available for 'tool'" in caplog.text
+        assert "Skipped 'tool': no installation method on this host" in caplog.text
         assert "its provider 'flatpak' cannot be installed on this host" in caplog.text
 
 
