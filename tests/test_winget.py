@@ -1,6 +1,7 @@
 import subprocess
 
 import pytest
+import yaml
 
 from tests.conftest import completed
 
@@ -30,7 +31,14 @@ def shell(modules, monkeypatch):
         code = state['codes'].pop(0) if state['codes'] else 0
         return completed(stdout='winget output', returncode=code)
 
+    def fake_run_args(args, **kwargs):
+        # Read-only queries run winget.exe directly, without the PowerShell wrapper.
+        state['commands'].append(' '.join(args))
+        code = state['codes'].pop(0) if state['codes'] else 0
+        return completed(stdout='winget output', returncode=code)
+
     monkeypatch.setattr(modules.managers.ut.Shell, 'run', fake_run)
+    monkeypatch.setattr(modules.managers.ut.Shell, 'run_args', fake_run_args)
     return state
 
 
@@ -181,6 +189,124 @@ class TestUninstallAndState:
         ]
 
 
+IDS = ['Git.Git', 'Mozilla.Firefox', 'OBSProject.OBSStudio']
+
+
+@pytest.fixture
+def module_query(modules, monkeypatch):
+    """Answer the module query and winget.exe queries; record every program run."""
+    state = {'calls': [], 'module': completed(stdout='["Git.Git","Mozilla.Firefox"]\r\n'), 'installed': {'Git.Git'}}
+
+    def fake_run_args(args, **kwargs):
+        state['calls'].append(list(args))
+        if args[0] in ('pwsh', 'powershell.exe'):
+            return state['module']
+        assert args[:3] == ['winget', 'list', '--id']
+        return completed(returncode=0 if args[3] in state['installed'] else NO_APPLICATIONS_FOUND)
+
+    monkeypatch.setattr(modules.managers.ut.Shell, 'run_args', fake_run_args)
+    monkeypatch.setattr(modules.managers.shutil, 'which', lambda name: None)
+    return state
+
+
+def entries(*ids):
+    return [({'candidate': package_id}, package_id) for package_id in ids]
+
+
+class TestListingPrefetch:
+    def test_one_module_query_answers_every_id(self, modules, module_query):
+        Winget = modules.managers.Winget
+
+        Winget.prefetch_installed(entries(*IDS))
+        answers = [Winget.is_installed_target({'candidate': package_id}, package_id) for package_id in IDS]
+
+        assert answers == [True, True, False]
+        assert len(module_query['calls']) == 1
+        executable, *options, script = module_query['calls'][0]
+        assert (executable, options) == ('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command'])
+        assert "Import-Module Microsoft.WinGet.Client -ErrorAction Stop" in script
+        assert "@('Git.Git','Mozilla.Firefox','OBSProject.OBSStudio')" in script
+        assert 'Get-WinGetPackage -Id $id -MatchOption Equals' in script and 'Where-Object Id -ceq $id' in script
+
+    def test_pwsh_is_preferred(self, modules, module_query, monkeypatch):
+        monkeypatch.setattr(modules.managers.shutil, 'which', lambda name: 'C:/pwsh/pwsh.exe' if name == 'pwsh' else None)
+
+        modules.managers.Winget.prefetch_installed(entries(*IDS))
+
+        assert module_query['calls'][0][0] == 'pwsh'
+
+    def test_ids_are_quoted_for_powershell(self, modules):
+        args = modules.managers.Winget.module_query_args(["O'Brien.Tool", 'A.B'])
+
+        assert "@('O''Brien.Tool','A.B')" in args[-1]
+
+    @pytest.mark.parametrize('reply', [
+        completed(returncode=1, stderr='Import-Module : no se encontró el módulo'),
+        completed(stdout='not json'),
+        completed(stdout='{"Id": "Git.Git"}'),
+        completed(stdout=''),
+    ])
+    def test_module_failure_falls_back_to_each_id(self, modules, module_query, reply):
+        module_query['module'] = reply
+        Winget = modules.managers.Winget
+
+        Winget.prefetch_installed(entries(*IDS))
+        answers = [Winget.is_installed_target({'candidate': package_id}, package_id) for package_id in IDS]
+
+        assert answers == [True, False, False]
+        assert [call[0] for call in module_query['calls']] == ['powershell.exe', 'winget', 'winget', 'winget']
+
+    def test_fewer_ids_ask_winget_directly(self, modules, module_query):
+        Winget = modules.managers.Winget
+
+        Winget.prefetch_installed(entries('Git.Git', 'Mozilla.Firefox'))
+
+        assert [call[:4] for call in module_query['calls']] == [
+            ['winget', 'list', '--id', 'Git.Git'],
+            ['winget', 'list', '--id', 'Mozilla.Firefox'],
+        ]
+        assert Winget.is_installed_target({'candidate': 'Git.Git'}, 'git') is True
+        assert len(module_query['calls']) == 2
+
+    def test_answered_ids_are_not_asked_again(self, modules, module_query):
+        Winget = modules.managers.Winget
+        Winget.prefetch_installed(entries(*IDS))
+
+        Winget.prefetch_installed(entries(*IDS, 'Mozilla.Firefox'))
+
+        assert len(module_query['calls']) == 1
+
+    def test_listing_runs_one_module_query(self, modules, module_query, monkeypatch, caplog, capsys):
+        modules.inventory_path.write_text(
+            'apps:\n'
+            '  git: {managers: {winget: {candidate: Git.Git}}}\n'
+            '  firefox: {managers: {winget: {candidate: Mozilla.Firefox}}}\n'
+            '  obs: {managers: {winget: {candidate: OBSProject.OBSStudio}}}\n'
+        )
+        modules.main.INVENTORY = modules.inventory.AppInventory().load(modules.inventory_path)
+        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda announce=True: ['winget'])
+        monkeypatch.setattr(modules.inventory.AppInventory, '_is_installed_via_path', lambda self, app: False)
+
+        assert modules.main.main(['-vv', 'inv', 'list', '--all']) == 0
+
+        traced = [record.getMessage() for record in caplog.records if record.getMessage().startswith('cmd: ')]
+        assert len(traced) == 1 and 'Get-WinGetPackage' in traced[0] and 'OBSProject.OBSStudio' in traced[0]
+        assert [call[0] for call in module_query['calls']] == ['powershell.exe']
+        rows = capsys.readouterr().out.splitlines()
+        assert [row.split('\t')[:2] for row in rows] == [['✓', 'firefox'], ['✓', 'git'], ['', 'obs']]
+
+    @pytest.mark.parametrize('output, expected', [
+        ('[]', [False, False]),
+        ('"Git.Git"', [True, False]),
+        ('\ufeff["Git.Git","Mozilla.Firefox"]', [True, True]),
+        ('WARNING: something\r\n["mozilla.firefox"]\r\n', [False, False]),
+    ])
+    def test_parse_module_output(self, modules, output, expected):
+        result = modules.managers.Winget.parse_module_output(output, ['Git.Git', 'Mozilla.Firefox'])
+
+        assert list(result.values()) == expected
+
+
 class TestUpdateAndUpgrade:
     def test_update_refreshes_sources(self, modules, shell):
         modules.managers.Winget.update()
@@ -249,6 +375,28 @@ class TestBundledInventory:
         'firefox': 'Mozilla.Firefox',
         'obs': 'OBSProject.OBSStudio',
     }
+
+    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
+    def test_winget_client_installs_the_module_on_windows_only(self, modules, monkeypatch, filename):
+        api = modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+        app = api.get_app('winget-client')
+        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda announce=True: ['winget'])
+
+        assert (list(app.installers), list(app.uninstallers), list(app.probes)) == (['win'], ['win'], ['win'])
+        raw = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', filename).read_text())['apps']['winget-client']
+        installer = raw['installers']['win'][0]['cmd']
+        assert 'Install-Module -Name Microsoft.WinGet.Client' in installer
+        assert '-Scope CurrentUser' in installer and '-Force' in installer
+        assert 'Uninstall-Module -Name Microsoft.WinGet.Client' in raw['uninstallers']['win'][0]['cmd']
+
+        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'win'})
+        assert api._ordered_available_methods(app) == ['win']
+        assert api._probe_available(app, 'win') is True
+        assert api._available_uninstall_method_names(app) == {'win'}
+
+        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
+        assert api._ordered_available_methods(app) == []
+        assert api._probe_available(app, 'win') is False
 
     @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
     def test_bundled_apps_declare_winget_ids(self, modules, filename):

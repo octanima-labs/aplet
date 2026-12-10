@@ -91,6 +91,7 @@ class DetectionCache:
     _NO_LIST = object()
     _entries: dict[tuple[str, Hashable], object] = {}
     _key_locks: dict[tuple[str, Hashable], threading.Lock] = {}
+    _answers: dict[tuple[str, Hashable], bool | None] = {}
     _lock = threading.Lock()
 
     @classmethod
@@ -129,6 +130,20 @@ class DetectionCache:
         return value
 
     @classmethod
+    def store_answers(cls, manager: type['_PackageManager'], answers: dict[Hashable, bool | None]) -> None:
+        """Remember per-package answers of ``manager``, for managers without a list (see :meth:`answer`)."""
+        with cls._lock:
+            cls._answers.update(((manager.NAME, key), value) for key, value in answers.items())
+
+    @classmethod
+    def answer(cls, manager: type['_PackageManager'], key: Hashable) -> tuple[bool, bool | None]:
+        """Return ``(found, installed)`` for the per-package answer stored for ``key``."""
+        with cls._lock:
+            if (manager.NAME, key) not in cls._answers:
+                return False, None
+            return True, cls._answers[(manager.NAME, key)]
+
+    @classmethod
     def is_cached(cls, manager: type['_PackageManager'], scope: Hashable = None) -> bool:
         """Return whether ``manager`` and ``scope`` were already looked up in this command."""
         with cls._lock:
@@ -143,6 +158,7 @@ class DetectionCache:
         with cls._lock:
             cls._entries.clear()
             cls._key_locks.clear()
+            cls._answers.clear()
         Gitnest.clear_cache()
         ut.Platform.forget_package_managers()
 
@@ -216,6 +232,17 @@ class _PackageManager:
         cls._trace_cmd(cmd)
         with session.read_only():
             return ut.Shell.run(cmd, **kwargs)
+
+    @classmethod
+    def _run_read_args(cls, args: list[str], **kwargs):
+        """Run the program ``args`` without a shell, as a read-only check (see :meth:`_run_read_cmd`).
+
+        The command is shown quoted as the host would (``list2cmdline`` on Windows).
+        """
+        display = subprocess.list2cmdline(args) if os.name == 'nt' else shlex.join(args)
+        cls._trace_cmd(display)
+        with session.read_only():
+            return ut.Shell.run_args(args, display=display, **kwargs)
 
     @classmethod
     def available_on_host(cls) -> bool:
@@ -364,12 +391,15 @@ class _PackageManager:
         return cls._query_installed_target(target_mgr, candidate)
 
     @classmethod
-    def prefetch_installed(cls, target_mgr: dict[str, str], candidate: str) -> None:
-        """Read what later install-state checks of ``candidate`` need, so they run no command.
+    def prefetch_installed(cls, entries: list[tuple[dict[str, str], str]]) -> None:
+        """Read what later install-state checks of ``entries`` need, so they run no command.
 
-        Listings call it for many entries at once, from worker threads; it
-        must only read the host.
+        ``entries`` holds every ``(target_mgr, candidate)`` of the apps a
+        listing shows for this manager and one package scope. Listings call
+        it from a worker thread per manager and scope; it must only read the
+        host. The default reads the scope's installed-package list.
         """
+        target_mgr, candidate = entries[0]
         DetectionCache.packages(cls, cls.snapshot_scope(target_mgr, candidate))
 
     @classmethod
@@ -1757,10 +1787,11 @@ class Winget(_WindowsPackageManager):
     exactly, runs silently without prompts, and accepts the package and source
     agreements.
 
-    WinGet reports outcomes as HRESULT exit codes. Commands run through
-    PowerShell, which reduces a native exit code to ``1``, so each command ends
-    with ``exit $LASTEXITCODE``; the code is masked to unsigned 32 bits and
-    mapped to an outcome:
+    WinGet reports outcomes as HRESULT exit codes. Installs, uninstalls and
+    source commands run through PowerShell, which reduces a native exit code to
+    ``1``, so each ends with ``exit $LASTEXITCODE``; install-state queries run
+    ``winget.exe`` directly. The code is masked to unsigned 32 bits and mapped
+    to an outcome:
 
     - ``0``, :attr:`PACKAGE_ALREADY_INSTALLED`, and :attr:`UPDATE_NOT_APPLICABLE`
       mean the package is installed (install and upgrade succeed).
@@ -1769,6 +1800,10 @@ class Winget(_WindowsPackageManager):
     - :attr:`NO_APPLICATIONS_FOUND` from ``winget list`` means not installed.
     - Anything else raises :class:`WingetError`; :attr:`ERROR_CANCELLED` (the
       elevation prompt was declined or could not be shown) carries a hint.
+
+    Listings ask about all their package IDs in one query through the WinGet
+    PowerShell module when it is installed (:meth:`prefetch_installed`); WinGet
+    queries never run concurrently, since concurrent ones return wrong answers.
 
     Installs run no separate source refresh: WinGet refreshes its own source
     cache. :meth:`update` refreshes it on request and :meth:`upgrade` installs
@@ -1948,17 +1983,125 @@ class Winget(_WindowsPackageManager):
         """Return whether WinGet reports the entry's exact package ID as installed.
 
         Packages installed outside WinGet count when WinGet recognizes them.
+        Uses the answer a listing prefetched (:meth:`prefetch_installed`) when
+        there is one, otherwise asks WinGet (:meth:`_query_package_id`).
         Returns ``None`` when WinGet fails for another reason.
         """
         package_id = target_mgr['candidate']
-        cmd = f"winget list {cls._id_args(package_id)} --disable-interactivity --accept-source-agreements"
-        code, _ = cls._run_winget(cmd, read=True)
+        found, installed = DetectionCache.answer(cls, package_id)
+        if found:
+            return installed
+        return cls._query_package_id(package_id)
+
+    @classmethod
+    def _query_package_id(cls, package_id: str) -> bool | None:
+        """Ask ``winget list --id ID --exact`` whether ``package_id`` is installed.
+
+        ``winget.exe`` runs directly, without a PowerShell wrapper, so its
+        exit code arrives unchanged: ``0`` means installed,
+        :attr:`NO_APPLICATIONS_FOUND` not installed, anything else ``None``.
+        """
+        args = ['winget', 'list', '--id', package_id, '--exact', '--disable-interactivity', '--accept-source-agreements']
+        code = cls._run_read_args(args, check=False).returncode & 0xFFFFFFFF
         if code == 0:
             return True
         if code == cls.NO_APPLICATIONS_FOUND:
             return False
         logger.debug(f"Unable to query winget for '{package_id}': exit code 0x{code:08X}")
         return None
+
+    # Listing prefetch through the WinGet PowerShell module
+
+    MODULE = 'Microsoft.WinGet.Client'
+    # Below this many IDs, one PowerShell start plus the module load (about 2.3 s)
+    # costs more than asking winget.exe about each ID (about 0.7 s each).
+    BATCH_MIN_IDS = 3
+    MODULE_TIMEOUT = 300
+
+    @classmethod
+    def prefetch_installed(cls, entries: list[tuple[dict, str]]) -> None:
+        """Answer, before a listing's checks, whether each entry's package ID is installed.
+
+        With :attr:`BATCH_MIN_IDS` or more unanswered IDs, asks about all of
+        them in one query through the WinGet PowerShell module
+        (:meth:`_query_module`). Without the module, when that query fails, or
+        with fewer IDs, asks ``winget.exe`` about each ID, one at a time:
+        concurrent WinGet queries return wrong answers. Answers are stored in
+        :class:`DetectionCache`, where :meth:`_query_installed_target` finds them.
+        """
+        ids = list(dict.fromkeys(str(target_mgr['candidate']) for target_mgr, _ in entries if target_mgr.get('candidate')))
+        ids = [package_id for package_id in ids if not DetectionCache.answer(cls, package_id)[0]]
+        if not ids:
+            return
+        answers = cls._query_module(ids) if len(ids) >= cls.BATCH_MIN_IDS else None
+        if answers is not None:
+            DetectionCache.store_answers(cls, answers)
+            return
+        for package_id in ids:
+            DetectionCache.store_answers(cls, {package_id: cls._query_package_id(package_id)})
+
+    @staticmethod
+    def _powershell_string(value: str) -> str:
+        """Return ``value`` as a single-quoted PowerShell string literal."""
+        return "'" + value.replace("'", "''") + "'"
+
+    @classmethod
+    def module_query_args(cls, ids: list[str]) -> list[str]:
+        """Return the PowerShell command that prints, as a JSON array, which of ``ids`` are installed.
+
+        Each ID is matched exactly and case-sensitively, like
+        ``winget list --id ID --exact``. Runs in ``pwsh`` when it is on
+        ``PATH`` (it loads modules installed from either PowerShell edition),
+        otherwise in ``powershell.exe``.
+        """
+        quoted = ','.join(cls._powershell_string(package_id) for package_id in ids)
+        script = (
+            "$ProgressPreference = 'SilentlyContinue'; "
+            f"Import-Module {cls.MODULE} -ErrorAction Stop; "
+            f"$found = foreach ($id in @({quoted})) {{ "
+            "if (Get-WinGetPackage -Id $id -MatchOption Equals -ErrorAction SilentlyContinue | Where-Object Id -ceq $id) { $id } "
+            "}; ConvertTo-Json -Compress @($found)"
+        )
+        executable = 'pwsh' if shutil.which('pwsh') else 'powershell.exe'
+        return [executable, '-NoProfile', '-NonInteractive', '-Command', script]
+
+    @classmethod
+    def _query_module(cls, ids: list[str]) -> dict[str, bool] | None:
+        """Ask about ``ids`` in one query through the WinGet PowerShell module.
+
+        Returns:
+            Whether each ID is installed, or ``None`` when the module is
+            missing, cannot be loaded, or the query fails in any other way.
+        """
+        try:
+            result = cls._run_read_args(cls.module_query_args(ids), check=False, timeout=cls.MODULE_TIMEOUT)
+            if result.returncode != 0:
+                raise RuntimeError(f"exit code {result.returncode}: {(result.stderr or '').strip()[:200]}")
+            return cls.parse_module_output(result.stdout, ids)
+        except Exception as exc:  # Any failure means asking winget.exe about each ID, as before.
+            logger.debug(f"The {cls.MODULE} query failed ({exc}); asking winget about each package")
+            return None
+
+    @staticmethod
+    def parse_module_output(output: str, ids: list[str]) -> dict[str, bool]:
+        """Return whether each of ``ids`` is in the JSON array printed by :meth:`module_query_args`.
+
+        The last non-empty line holds the array; a byte-order mark and a bare
+        string (one ID) are accepted. Matching is case-sensitive.
+
+        Raises:
+            ValueError: The output holds no JSON array of strings.
+        """
+        lines = [line.strip().lstrip('﻿') for line in (output or '').splitlines() if line.strip().lstrip('﻿')]
+        if not lines:
+            raise ValueError('the module query printed nothing')
+        data = json.loads(lines[-1])
+        if isinstance(data, str):
+            data = [data]
+        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+            raise ValueError('the module query printed no JSON array of IDs')
+        found = set(data)
+        return {package_id: package_id in found for package_id in ids}
 
     # Sources, upgrades, and repos
 
@@ -3427,7 +3570,7 @@ class Gitnest(_PackageManager):
         return bool(cls._load_records().get(key))
 
     @classmethod
-    def prefetch_installed(cls, target_mgr: dict, candidate: str) -> None:
+    def prefetch_installed(cls, entries: list[tuple[dict, str]]) -> None:
         """Load gitnest's install records, which answer every gitnest check (see :meth:`_load_records`)."""
         cls._load_records()
 

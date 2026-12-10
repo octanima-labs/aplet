@@ -181,6 +181,7 @@ apps:
   composer: "🎼"
   ruby: "💎"
   gem: "💎"
+  winget-client: "📦"
 
 keywords:
   app: "📦"

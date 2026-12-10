@@ -1804,9 +1804,10 @@ class AppInventory:
     def prefetch_install_state(self, apps) -> None:
         """Read, concurrently, the installed-package lists that checking ``apps`` will need.
 
-        For apps without a recorded install state, each distinct manager and
-        package scope of their manager entries is read once, in a worker
-        thread that first checks the manager is available. Later checks
+        For apps without a recorded install state, the manager entries are
+        grouped by manager and package scope; each group is handed to its
+        manager's ``prefetch_installed`` once, in a worker thread that first
+        checks the manager is available. Later checks
         (:meth:`is_app_installed`) then run no command for those managers.
         Failures are left to those checks, which ask per package as before.
         Only reads the host; meant for listings, not install runs.
@@ -1817,7 +1818,7 @@ class AppInventory:
         from .managers import DetectionCache
 
         managers = _get_managers()
-        jobs: dict[tuple[str, object], Callable[[], None]] = {}
+        groups: dict[tuple[str, object], tuple[object, list[tuple[dict, str]]]] = {}
         for app in apps:
             if app.installed is not None:
                 continue
@@ -1831,14 +1832,15 @@ class AppInventory:
                 except (TypeError, ValueError):
                     continue
                 key = (manager_name, scope)
-                if key in jobs or DetectionCache.is_cached(manager, scope):
+                if key not in groups and DetectionCache.is_cached(manager, scope):
                     continue
-                jobs[key] = self._prefetch_job(manager, target_mgr, candidate)
+                groups.setdefault(key, (manager, []))[1].append((target_mgr, candidate))
+        jobs = [self._prefetch_job(manager, entries) for manager, entries in groups.values()]
         if not jobs:
             return
         pool = ThreadPoolExecutor(max_workers=min(self.PREFETCH_WORKERS, len(jobs)), thread_name_prefix='aplet-detect')
         try:
-            futures = [pool.submit(contextvars.copy_context().run, job) for job in jobs.values()]
+            futures = [pool.submit(contextvars.copy_context().run, job) for job in jobs]
             for future in futures:
                 future.result()
         except KeyboardInterrupt:
@@ -1847,11 +1849,11 @@ class AppInventory:
         pool.shutdown(wait=True)
 
     @staticmethod
-    def _prefetch_job(manager, target_mgr: dict, candidate: str) -> Callable[[], None]:
+    def _prefetch_job(manager, entries: list[tuple[dict, str]]) -> Callable[[], None]:
         def job() -> None:
             try:
                 if manager.available_on_host():
-                    manager.prefetch_installed(target_mgr, candidate)
+                    manager.prefetch_installed(entries)
             except Exception as exc:  # The later check asks again and reports as before.
                 logger.debug(f"Prefetching the installed {manager.NAME} packages failed: {exc}")
 

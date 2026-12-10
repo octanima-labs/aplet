@@ -71,7 +71,7 @@ On a bare host, `aplet install --needed APP` for an app that needs gitnest runs 
 
 - The bundled `pipx` app depends on `pyenv` and installs pipx with `pip install --user` on pyenv's global Python, on every platform. pyenv's Python is not "externally managed" (PEP 668), so this works on Arch, Debian 12+, and other systems whose Python refuses user installs, and pipx apps can use any Python you add with pyenv (`pyenv install 3.12`, then `pipx install --python 3.12 APP`).
 - The bundled `pyenv` app installs what pyenv needs on each platform (on Linux, `curl`, `git`, and the build packages; on Windows, nothing extra), installs pyenv, builds Python 3.14 (on Windows, pyenv-win downloads it), and sets it as the global version. Building Python takes several minutes, and Aplet shows no output while it runs; a failed build is reported without pyenv's error, which pyenv keeps in a `/tmp/python-build.*.log` file.
-- On Windows, the bundled `pyenv` app installs pyenv-win (running its installer with the execution policy bypassed for that script only) and the bundled `pipx` app adds pip's user scripts directory (for example `%APPDATA%\Python\Python314\Scripts`) to your user `PATH`. Windows blocks PowerShell scripts by default, including pyenv-win's `pyenv.ps1`: run `pyenv.bat`, or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` as pyenv-win recommends. On Windows the bundled `git` app installs Git for Windows through winget when Chocolatey is missing.
+- On Windows, the bundled `pyenv` app installs pyenv-win (running its installer with the execution policy bypassed for that script only) and the bundled `pipx` app adds pip's user scripts directory (for example `%APPDATA%\Python\Python314\Scripts`) to your user `PATH`. Windows blocks PowerShell scripts by default, including pyenv-win's `pyenv.ps1`: run `pyenv.bat`, or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` as pyenv-win recommends. On Windows the bundled `git` app installs Git for Windows through winget when Chocolatey is missing, and the bundled `winget-client` app installs WinGet's PowerShell module, which speeds up listings (see [Faster install detection](#faster-install-detection)).
 - pipx needs a global pyenv version. If you already use pyenv without one, run `pyenv global VERSION` first; otherwise the pipx install reaches the system Python and fails.
 - pipx runs on the pyenv version that was global when it was installed. Removing that version with `pyenv uninstall` breaks pipx and its apps; reinstall pipx (`aplet install -f pipx`) and run `pipx reinstall-all`.
 
@@ -246,11 +246,34 @@ winget fields:
 - Every command matches the ID exactly, runs the installer silently without prompts, and accepts the package and source agreements on your behalf.
 - Installing a package that is already installed counts as installed. An install that needs a restart counts as installed, and Aplet warns that Windows must restart to finish it.
 - `aplet install -f APP` reinstalls the package (`winget install --force`).
-- An app counts as installed when WinGet reports its ID as installed (`winget list --id ID --exact`), also when it was installed by hand or by another tool that WinGet recognizes. Uninstalling removes it the same way.
+- An app counts as installed when WinGet reports its ID as installed (`winget list --id ID --exact`), also when it was installed by hand or by another tool that WinGet recognizes. Uninstalling removes it the same way. Listings check every WinGet app with one query when the WinGet PowerShell module is installed (see [Faster install detection](#faster-install-detection)), otherwise one app at a time.
 - Installs run no separate source refresh; WinGet refreshes its own sources.
 - WinGet sources are not managed by Aplet: add custom sources with `winget source add` yourself (it needs administrator rights).
 - Aplet does not elevate winget. Installers that need administrator rights show the Windows elevation prompt; when it is declined or cannot be shown, the install fails with a hint to run Aplet from an elevated terminal or to set `scope: user` when the package supports it.
 - In custom installer and uninstaller actions, a `winget` key takes a list of exact package IDs.
+
+### Faster install detection
+
+Listings (`aplet inv`, `inv list`, `inv search`, `inv show`) check whether each WinGet app is installed. Without help, Aplet asks `winget` about each app in turn, which takes about a second per app. With WinGet's PowerShell module, `Microsoft.WinGet.Client`, Aplet asks about all of them in one query with the same answers: on a test host with the 15 bundled WinGet apps, `aplet inv list --all` took 8 seconds instead of 15. Aplet uses the module automatically once it is installed, and works without it. Installs and uninstalls do not use it.
+
+Install the module with Aplet:
+
+```powershell
+aplet install winget-client
+```
+
+It installs the module for your user only, without administrator rights and without questions; `aplet uninstall winget-client` removes it.
+
+To install it yourself instead, also for your user only and without administrator rights:
+
+- From Windows PowerShell (`powershell.exe`, built into Windows), which both PowerShell editions then load:
+
+  ```powershell
+  Install-Module Microsoft.WinGet.Client -Scope CurrentUser
+  ```
+
+  Keep `-Scope CurrentUser`: Windows PowerShell's default installs for all users, which needs administrator rights. It may first ask to install the NuGet provider and to trust the PowerShell Gallery; answer yes to both.
+- From PowerShell 7 (`pwsh`), the same command or `Install-PSResource Microsoft.WinGet.Client`. Aplet then runs the module through `pwsh`, which must stay installed.
 
 ### Order and availability
 

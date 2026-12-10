@@ -283,7 +283,7 @@ class TestPrefetch:
         seen = []
         monkeypatch.setattr(
             modules.managers.Pacman, 'prefetch_installed',
-            classmethod(lambda cls, target_mgr, candidate: seen.append(modules.managers.session.current())),
+            classmethod(lambda cls, entries: seen.append(modules.managers.session.current())),
         )
         marker = object()
         token = modules.managers.session._CURRENT.set(marker)
@@ -293,6 +293,20 @@ class TestPrefetch:
             modules.managers.session._CURRENT.reset(token)
 
         assert seen == [marker]
+
+    def test_one_job_per_manager_and_scope_receives_all_its_entries(self, modules, monkeypatch):
+        api = self._inventory(modules, monkeypatch)
+        received = []
+        monkeypatch.setattr(
+            modules.managers.Pacman, 'prefetch_installed',
+            classmethod(lambda cls, entries: received.append(sorted(candidate for _, candidate in entries))),
+        )
+        monkeypatch.setattr(modules.managers.Pipx, 'prefetch_installed', classmethod(lambda cls, entries: None))
+        monkeypatch.setattr(modules.managers.Yay, 'prefetch_installed', classmethod(lambda cls, entries: None))
+
+        api.prefetch_install_state(api.apps)
+
+        assert received == [['bash', 'docker docker-compose', 'sh', 'steam']]
 
     def test_custom_installer_run_forgets_the_lists(self, modules, monkeypatch):
         api = self._inventory(modules, monkeypatch)
@@ -396,6 +410,19 @@ class TestDetectionCache:
 
         assert Winget.is_installed_target({'candidate': 'Git.Git'}, 'Git.Git') is True
         assert Winget.is_installed_target({'candidate': 'Mozilla.Firefox'}, 'Mozilla.Firefox') is False
+
+    def test_answers_are_stored_and_cleared_with_the_lists(self, modules):
+        managers = modules.managers
+        managers.DetectionCache.store_answers(managers.Winget, {'Git.Git': True, 'Mozilla.Firefox': False})
+
+        assert managers.DetectionCache.answer(managers.Winget, 'Git.Git') == (True, True)
+        assert managers.DetectionCache.answer(managers.Winget, 'Mozilla.Firefox') == (True, False)
+        assert managers.DetectionCache.answer(managers.Winget, 'OBSProject.OBSStudio') == (False, None)
+        assert managers.DetectionCache.answer(managers.Choco, 'Git.Git') == (False, None)
+
+        managers.DetectionCache.clear()
+
+        assert managers.DetectionCache.answer(managers.Winget, 'Git.Git') == (False, None)
 
     def test_clear_reads_the_list_again_and_forgets_gitnest_records(self, modules, monkeypatch):
         calls = _shell(monkeypatch, modules, {'rpm -qa': 'git\n'})

@@ -267,6 +267,35 @@ apps:
         - cd ~/.local/share/snapd && makepkg -si
         - sudo systemctl enable --now snapd.socket
         - sudo systemctl enable --now snapd.apparmor.service # Confinement (app sandboxing)
+  winget-client:
+    # WinGet's PowerShell module. Aplet uses it, when installed, to check all the
+    # WinGet apps of a listing in one query instead of one winget call per app.
+    candidate: winget-client
+    category: [system, package-management, windows]
+    tags: [windows, powershell, cli]
+    installers:
+      win:
+      - cmd: |
+          # Current user only: no administrator rights. -Force answers the NuGet provider and gallery prompts.
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object Version -ge '2.8.5.201')) {
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+          }
+          Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force -AllowClobber
+    uninstallers:
+      win:
+      - cmd: Uninstall-Module -Name Microsoft.WinGet.Client -AllVersions -Force
+    probes:
+      win:
+      - cmd: |
+          # Same visibility as Aplet's module query: Windows PowerShell's module path, then PowerShell 7's.
+          if (Get-Module -ListAvailable -Name Microsoft.WinGet.Client) { exit 0 }
+          if (Get-Command pwsh -ErrorAction SilentlyContinue) {
+            pwsh -NoProfile -Command 'if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) { exit 1 }'
+            exit $LASTEXITCODE
+          }
+          exit 1
   flameshot:
     candidate: flameshot
     category: [productivity, utilities, screenshots]
