@@ -483,46 +483,49 @@ class TestBootstrapInstall:
 
 class TestListings:
     @pytest.fixture
-    def listed(self, modules, host, monkeypatch):
-        """Run ``aplet inv ARGS`` on a catalog where ``tool`` is reachable only by bootstrapping gitnest."""
+    def listed(self, modules, host, monkeypatch, capsys):
+        """Run ``aplet inv ARGS`` on a catalog where ``tool`` is reachable only by bootstrapping gitnest.
+
+        Returns the plain rows (or detail blocks) keyed by app name.
+        """
         host.tool('pipx')
         host.tool('pacman')
         write_inventory(modules, {
             'gitnest': {'managers': {'pipx': None}},
             'tool': gitnest_entry(),
-            'joplin': {'managers': {'gitnest': {'candidate': 'github/laurent22/joplin'}, 'pacman': None}},
+            'joplin': {'managers': {'gitnest': {'candidate': 'github/o/joplin'}, 'pacman': None}},
             'nodejs': {'provides': ['npm'], 'installers': LINUX_INSTALLER},
         })
-        printed = []
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values or []))
 
         def run(*args):
-            printed.clear()
             monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', *args])
             modules.main.INVENTORY = None
             modules.main.main()
-            return {line.split(' ', 1)[0].split('\n', 1)[0]: line for line in printed[0]}
+            out = capsys.readouterr().out.rstrip('\n')
+            if '--details' in args or '-d' in args:
+                return {block.split('\n', 1)[0]: block for block in out.split('\n\n')}
+            return {line.split('\t')[1]: line.split('\t')[2:] for line in out.splitlines()}
 
         return run
 
     def test_bootstrap_only_app_is_installable(self, listed):
-        labels = listed()
+        rows = listed('list', '--all')
 
-        assert labels['tool'] == 'tool (+gitnest)'
-        assert labels['joplin'] == 'joplin (pacman)'
+        assert rows['tool'] == ['+gitnest']
+        assert rows['joplin'] == ['pacman']
 
     def test_all_methods_marks_bootstrappable_managers(self, listed):
-        labels = listed('list', '--all')
+        rows = listed('list', '--all', '--all-methods')
 
-        assert labels['tool'] == 'tool (+gitnest)'
-        assert labels['joplin'] == 'joplin (pacman, +gitnest)'
+        assert rows['tool'] == ['+gitnest', '']
+        assert rows['joplin'] == ['pacman, +gitnest', '']
 
     def test_details_name_the_provider_and_provides(self, listed):
         details = listed('search', '-d', '-n', 'tool')['tool']
         nodejs = listed('search', '-d', '-n', 'nodejs')['nodejs']
 
-        assert "  - managers: gitnest (installs 'gitnest' first)" in details
-        assert '  - provides: npm' in nodejs
+        assert "  managers      gitnest (installs 'gitnest' first)" in details
+        assert '  provides      npm' in nodejs
 
 
 class TestUninstallWithoutManager:

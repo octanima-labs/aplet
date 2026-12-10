@@ -165,7 +165,7 @@ class TestLayeredCatalog:
         register(modules, ('base', base), ('alice', alice))
         load(modules)
 
-        run_cli(modules, monkeypatch, 'inv')
+        run_cli(modules, monkeypatch, 'inv', 'list', '--all')
 
         out = capsys.readouterr().out
         assert 'htop' in out and 'neovim' in out and 'mytool' in out
@@ -219,11 +219,11 @@ class TestLayeredCatalog:
         register(modules, ('base', base))
         load(modules)
 
-        run_cli(modules, monkeypatch, 'inv', 'list', '--details')
+        run_cli(modules, monkeypatch, 'inv', 'list', '--details', '--all')
 
         out = capsys.readouterr().out
-        assert '  - source: user' in out
-        assert '  - overrides: base' in out
+        assert '  source        user' in out
+        assert '  overrides     base' in out
 
     def test_clash_between_sources_warns_on_every_run(self, modules, caplog):
         base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
@@ -302,7 +302,7 @@ class TestLayeredCatalog:
         register(modules, ('base', base))
         load(modules)
 
-        run_cli(modules, monkeypatch, 'inv')
+        run_cli(modules, monkeypatch, 'inv', 'list', '--all')
 
         assert 'htop' in capsys.readouterr().out
         assert not modules.inventory_path.exists()
@@ -353,24 +353,15 @@ class TestProvenanceAndOrphans:
         assert docker.installed is True
         assert docker.source == 'bob'
 
-    def test_orphans_are_listed_in_every_view(self, modules, monkeypatch, capsys):
+    def test_orphans_follow_every_list(self, modules, monkeypatch, capsys):
         modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim', manager={})
         write_inventory(modules.inventory_path, {'htop': {}})
         inventory = load(modules)
         assert [record.name for record in inventory.orphans] == ['neovim']
 
-        for args in (['inv'], ['inv', 'list', '--installed'], ['inv', 'list', '--tags'], ['inv', 'list', '--all']):
+        for args in (['inv'], ['inv', 'list', '--all'], ['inv', 'list', '--details'], ['inv', 'list', '--all-methods']):
             run_cli(modules, monkeypatch, *args)
-            assert "neovim (orphaned: installed from 'alice' via apt)" in capsys.readouterr().out
-
-        run_cli(modules, monkeypatch, 'inv', 'list', '--details')
-        out = capsys.readouterr().out
-        assert '  - status: orphaned' in out and '  - source: alice' in out
-
-        for args in (['inv', 'list', '--categories'], ['inv', 'list', '--tag-groups']):
-            run_cli(modules, monkeypatch, *args)
-            out = capsys.readouterr().out
-            assert 'orphaned (1)' in out and 'neovim' in out
+            assert "[!] 1 orphaned app: neovim (installed from 'alice' via apt)" in capsys.readouterr().err
 
     def test_unregistered_source_turns_installed_apps_into_orphans(self, modules, monkeypatch, capsys):
         # helix: an app that no bundled inventory defines either.
@@ -384,7 +375,7 @@ class TestProvenanceAndOrphans:
         load(modules)
         run_cli(modules, monkeypatch, 'inv')
 
-        assert "helix (orphaned: installed from 'alice' via apt)" in capsys.readouterr().out
+        assert "helix (installed from 'alice' via apt)" in capsys.readouterr().err
         assert alice.exists()
 
     def test_orphan_installed_with_a_manager_can_be_uninstalled(self, modules, monkeypatch):

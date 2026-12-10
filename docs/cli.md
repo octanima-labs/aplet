@@ -208,7 +208,74 @@ aplet inv rm firefox
 aplet inv new ~/shared/alice.yml
 ```
 
-Listings combine apps from every inventory source and from your user inventory. Apps recorded as installed that no inventory defines anymore are listed as `orphaned`.
+Listings combine apps from every inventory source and from your user inventory.
+
+### Listing Apps
+
+`aplet inv list` (and `aplet inv` alone) lists the **installed** apps: catalog apps detected as installed on this host, whether Aplet installed them or not. `--all` lists every catalog app.
+
+```text
+$ aplet inv list --all
+[*] Showing all 7 apps (3 installed)
+INSTALLED  NAME     METHOD
+✓          bat      pacman
+           docker   +yay
+✓          git      gitnest
+           pyenv    x:arch
+✓          nodejs   none
+[!] 1 orphaned app: neovim (installed from 'alice' via apt)
+x: custom installer or uninstaller   +: manager Aplet installs first
+```
+
+- `METHOD` is the method Aplet would use now: for an installed app, the one `aplet uninstall` would use (the method recorded at install time when known); otherwise the one `aplet install APP` would use, taking a pinned version into account. `none` means Aplet would use none, including when an uninstall would be refused because another inventory now defines the app.
+- `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A legend line explains the markers shown.
+- Apps are sorted by name. Apps recorded as installed that no inventory defines anymore (orphaned) are named after the table.
+- Every piece of information is written as text or symbols; colors only reinforce it, so the output reads the same with `NO_COLOR`.
+
+| Option | Effect |
+|---|---|
+| `-a`, `--all` | List every catalog app and add the `INSTALLED` column (`✓`). |
+| `-A`, `--all-methods` | Replace `METHOD` with `METHODS` (usable on this host, in preference order, starting with the method `METHOD` would show) and `UNAVAILABLE METHODS`. For an installed app they are uninstall methods. |
+| `-i`, `--icons` | Add the `ICON` column (see [icons](configuration.md#icons)). |
+| `-d`, `--details` | Show one block per app instead of the table. Cannot be combined with `--all-methods`. |
+| `--json` | Print one JSON document (see below). |
+
+When standard output is not a terminal, each app is one line of tab-separated cells, without header, colors, or the legend, and the orphan note goes to standard error:
+
+```bash
+aplet inv list | wc -l              # number of installed apps
+aplet inv list --all | cut -f2      # every app name
+```
+
+`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, and `overrides` when the definition hides other inventories. Empty values show `none`.
+
+```text
+git
+  installed     yes
+  method        pacman (recorded)
+  methods       pacman, gitnest
+  unavailable   apt, dnf, zypper, brew, choco
+  versions      latest (default)
+  …
+```
+
+`aplet inv search` filters by partial name or candidate (`-n`), category path prefix (`-c`), and tags (`-t`); `-e` requires every given filter to match. Matches use the same table, always with the `INSTALLED` column, and accept `--all-methods`, `--icons`, `--details`, and `--json`. `--show-tags` adds a `TAGS` column. Search results leave orphaned apps out.
+
+```bash
+aplet inv search -n code --show-tags
+aplet inv search -d -n sublime
+```
+
+With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, and `package`.
+
+Options removed in this release, and what replaces them:
+
+| Old option | Now |
+|---|---|
+| `inv list -a`, `--all` (every defined method) | `inv list -A`, `--all-methods` |
+| `inv list -I`, `--installed` | the default |
+| `inv list -t`, `--tags` | `inv search --show-tags` |
+| `inv list -c`, `--categories`; `-T`, `--tag-groups`; `--show-tags`; `--show-methods` | removed; a future interactive view replaces them |
 
 ### Editing Inventories
 
@@ -239,18 +306,6 @@ aplet inv source rm alice
 - `add NAME PATH` registers a local inventory file as the highest-priority source, below your user inventory. `add builtin` without a path registers the bundled inventory.
 - `rm NAME` unregisters the source. Its file and installed apps are untouched; installed apps it defined appear as orphaned.
 - `list` shows each source from lowest to highest priority with its location, app count, and load status, followed by your user inventory.
-
-List views:
-
-```bash
-aplet inv list --details
-aplet inv list --categories
-aplet inv list --categories --show-tags --show-methods
-aplet inv list --tags
-aplet inv list --tag-groups
-aplet inv list --all
-aplet inv list --icons
-```
 
 ## Info
 

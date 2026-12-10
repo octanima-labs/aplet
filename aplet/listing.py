@@ -1,0 +1,435 @@
+"""Inventory listings: the table, plain rows, detail blocks, and JSON of ``aplet inv list`` and ``search``.
+
+Every output is built from the same :class:`AppView` per app, so they always
+agree:
+
+- :func:`table` for an interactive terminal: a borderless Rich table whose
+  columns depend on the options (see :func:`columns`).
+- :func:`plain_rows` when standard output is not a terminal: one line per app,
+  cells separated by tabs, no header and no colors.
+- :func:`detail_blocks` for ``--details``: one block of aligned
+  ``key  value`` lines per app.
+- :func:`to_json` for ``--json``.
+
+Colors only reinforce what the text says: installed apps carry ``✓``,
+unavailable methods have their own column, custom installers are written
+``x:NAME`` and managers Aplet installs first ``+NAME``.
+"""
+
+from dataclasses import dataclass, field
+
+from rich.table import Table
+from rich.text import Text
+
+from .state import InstallRecord
+
+
+INSTALLED = 'INSTALLED'
+ICON = 'ICON'
+NAME = 'NAME'
+METHOD = 'METHOD'
+METHODS = 'METHODS'
+UNAVAILABLE = 'UNAVAILABLE METHODS'
+TAGS = 'TAGS'
+
+INSTALLED_MARK = '✓'
+NONE = 'none'
+# U+FE0F asks for the emoji presentation; terminals disagree on its width.
+VARIATION_SELECTOR = '️'
+
+DETAIL_KEYS = (
+    'installed', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
+    'uninstallers', 'post_install', 'probes', 'dependencies', 'provides', 'preference',
+    'category', 'tags', 'commands', 'source', 'overrides',
+)
+KEY_WIDTH = max(len(key) for key in DETAIL_KEYS)
+
+
+@dataclass(frozen=True)
+class AppView:
+    """What the listings show about one catalog app.
+
+    For an installed app the method fields describe uninstall methods;
+    otherwise install methods (see :meth:`aplet.inventory.AppInventory.method_overview`).
+
+    Attributes:
+        name: App name.
+        installed: Whether the app is detected as installed on this host.
+        managed: Whether Aplet has an install record for the app.
+        method: The method Aplet would use now, or ``None``.
+        method_recorded: Whether ``method`` comes from the install record.
+        methods: Methods usable on this host, in preference order, starting with ``method``.
+        unavailable_methods: Other defined methods.
+        custom_methods: Names among the methods that are custom installers or uninstallers.
+        bootstrap: Managers Aplet would install first, mapped to their provider app.
+        icon: Icon shown with ``--icons``, or ``None``.
+        versions: Declared version names.
+        default_version: Version installed when none is requested.
+        pinned_version: Version pinned in ``VERSIONS``, or ``None``.
+        versions_label: Version names with the default and the pin marked.
+        managers: Declared package managers.
+        installers: Custom installer names.
+        uninstallers: Custom uninstaller names.
+        post_install: Post-install script names (``MANAGER/NAME`` for manager-specific ones).
+        probes: Probe names.
+        dependencies: Apps installed first with ``--needed``.
+        provides: Package managers the app installs.
+        preference: Per-app method preference.
+        category: Category path.
+        tags: Tags.
+        commands: Commands the app puts on the ``PATH``.
+        source: Layer that defines the app.
+        overrides: Lower-priority layers whose definition this one hides.
+    """
+
+    name: str
+    installed: bool
+    managed: bool
+    method: str | None
+    method_recorded: bool = False
+    methods: tuple[str, ...] = ()
+    unavailable_methods: tuple[str, ...] = ()
+    custom_methods: frozenset[str] = frozenset()
+    bootstrap: dict[str, str] = field(default_factory=dict)
+    icon: str | None = None
+    versions: tuple[str, ...] = ()
+    default_version: str = 'latest'
+    pinned_version: str | None = None
+    versions_label: str = ''
+    managers: tuple[str, ...] = ()
+    installers: tuple[str, ...] = ()
+    uninstallers: tuple[str, ...] = ()
+    post_install: tuple[str, ...] = ()
+    probes: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
+    provides: tuple[str, ...] = ()
+    preference: tuple[str, ...] = ()
+    category: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    commands: tuple[str, ...] = ()
+    source: str | None = None
+    overrides: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OrphanView:
+    """An app recorded as installed that no inventory layer defines."""
+
+    name: str
+    source: str | None = None
+    method: str | None = None
+    package: str | None = None
+
+    def origin(self) -> str:
+        """Describe where the app was installed from, e.g. ``installed from 'alice' via apt``."""
+        parts = []
+        if self.source:
+            parts.append(f"from '{self.source}'")
+        if self.method:
+            parts.append(f"via {self.method}")
+        return f"installed {' '.join(parts)}" if parts else ''
+
+
+def _icon(resolver, app) -> str | None:
+    icon = resolver.app_icon(app) if resolver is not None else None
+    return icon.replace(VARIATION_SELECTOR, '') or None if icon else None
+
+
+def build_view(inventory, app, *, icon_resolver=None) -> AppView:
+    """Return the :class:`AppView` of ``app``, probing whether it is installed."""
+    from . import utils as ut
+
+    installed = inventory.is_app_installed(app)
+    record = inventory.state.record(app.name)
+    choice, methods, unavailable, bootstrap = inventory.method_overview(app, installed)
+    custom = set(app.uninstallers if installed else app.installers)
+    post_install = [
+        *app.post_install,
+        *(f'{manager}/{name}' for manager, scripts in app.manager_post_install.items() for name in scripts),
+    ]
+    commands = app.effective_commands(choice.method)
+    return AppView(
+        name=app.name,
+        installed=installed,
+        managed=record is not None and record.installed,
+        method=choice.method,
+        method_recorded=choice.recorded and choice.method is not None,
+        methods=tuple(methods),
+        unavailable_methods=tuple(unavailable),
+        custom_methods=frozenset(name for name in (*methods, *unavailable) if name in custom),
+        bootstrap={name: provider for name, provider in bootstrap.items() if name in methods},
+        icon=_icon(icon_resolver, app),
+        versions=tuple(app.versions),
+        default_version=app.default_version,
+        pinned_version=ut.Config.version_pin(app.name),
+        versions_label=app.versions_label(),
+        managers=tuple(app.managers),
+        installers=tuple(app.installers),
+        uninstallers=tuple(app.uninstallers),
+        post_install=tuple(post_install),
+        probes=tuple(app.probes),
+        dependencies=tuple(app.dependencies),
+        provides=tuple(app.provides),
+        preference=tuple(app.preference),
+        category=tuple(app.category),
+        tags=tuple(app.tags),
+        commands=tuple(commands),
+        source=app.source,
+        overrides=tuple(app.hidden_sources),
+    )
+
+
+def build_views(inventory, apps, *, icon_resolver=None) -> list[AppView]:
+    """Return the views of ``apps`` sorted by name, case-insensitively."""
+    views = [build_view(inventory, app, icon_resolver=icon_resolver) for app in apps]
+    return sorted(views, key=lambda view: (view.name.casefold(), view.name))
+
+
+def build_orphans(records: list[InstallRecord]) -> list[OrphanView]:
+    """Return the views of orphaned install records sorted by name."""
+    views = [OrphanView(record.name, record.source, record.method, record.package) for record in records]
+    return sorted(views, key=lambda view: (view.name.casefold(), view.name))
+
+
+def columns(*, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False) -> list[str]:
+    """Return the table columns, in display order, for the given options.
+
+    Args:
+        installed: Show the ``INSTALLED`` column (``--all`` and search).
+        icons: Show the ``ICON`` column.
+        all_methods: Show ``METHODS`` and ``UNAVAILABLE METHODS`` instead of ``METHOD``.
+        tags: Show the ``TAGS`` column (search ``--show-tags``).
+    """
+    result = []
+    if installed:
+        result.append(INSTALLED)
+    if icons:
+        result.append(ICON)
+    result.append(NAME)
+    result.extend([METHODS, UNAVAILABLE] if all_methods else [METHOD])
+    if tags:
+        result.append(TAGS)
+    return result
+
+
+def _method_label(view: AppView, name: str) -> str:
+    if name in view.custom_methods:
+        return f'x:{name}'
+    if name in view.bootstrap:
+        return f'+{name}'
+    return name
+
+
+def _method_text(view: AppView, name: str, *, unavailable: bool = False) -> Text:
+    if unavailable:
+        style = 'red'
+    elif name in view.custom_methods:
+        style = 'yellow'
+    elif name in view.bootstrap:
+        style = 'magenta'
+    else:
+        style = 'cyan'
+    return Text(_method_label(view, name), style=style)
+
+
+def _join(items: list[Text]) -> Text:
+    return Text(', ').join(items)
+
+
+def _name_text(view: AppView) -> Text:
+    return Text(view.name, style='bold green' if view.installed else 'bold')
+
+
+def _cell(view: AppView, column: str) -> Text:
+    if column == INSTALLED:
+        return Text(INSTALLED_MARK, style='green') if view.installed else Text('')
+    if column == ICON:
+        return Text(view.icon or '')
+    if column == NAME:
+        return _name_text(view)
+    if column == METHOD:
+        return _method_text(view, view.method) if view.method else Text(NONE, style='dim')
+    if column == METHODS:
+        return _join([_method_text(view, name) for name in view.methods])
+    if column == UNAVAILABLE:
+        return _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
+    if column == TAGS:
+        return Text(', '.join(view.tags), style='green')
+    raise ValueError(f'unknown listing column: {column}')
+
+
+def table(views: list[AppView], column_names: list[str]) -> Table:
+    """Return the borderless table of ``views`` with ``column_names``."""
+    result = Table(box=None, show_edge=False, pad_edge=False, header_style='bold')
+    for name in column_names:
+        wraps = name in (METHODS, UNAVAILABLE, TAGS)
+        result.add_column(
+            name,
+            justify='center' if name == INSTALLED else 'left',
+            no_wrap=not wraps,
+            overflow='fold' if wraps else 'ellipsis',
+        )
+    for view in views:
+        result.add_row(*(_cell(view, name) for name in column_names))
+    return result
+
+
+def plain_rows(views: list[AppView], column_names: list[str]) -> list[str]:
+    """Return one tab-separated line per view, without header or colors."""
+    return ['\t'.join(_cell(view, name).plain for name in column_names) for view in views]
+
+
+def _value(items, *, empty: str = NONE) -> Text:
+    return Text(', '.join(items)) if items else Text(empty, style='dim')
+
+
+def _detail_lines(view: AppView) -> list[tuple[str, Text]]:
+    if view.method:
+        method = _method_text(view, view.method)
+        if view.method_recorded:
+            method.append(' (recorded)', style='dim')
+    else:
+        method = Text(NONE, style='dim')
+    managers = [
+        f"{name} (installs '{view.bootstrap[name]}' first)" if name in view.bootstrap else name
+        for name in view.managers
+    ]
+    lines = [
+        ('installed', Text('yes', style='green') if view.installed else Text('no')),
+        ('method', method),
+        ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else Text(NONE, style='dim')),
+        ('unavailable', _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
+            if view.unavailable_methods else Text(NONE, style='dim')),
+        ('versions', Text(view.versions_label)),
+        ('managers', _value(managers)),
+        ('installers', _value(view.installers)),
+        ('uninstallers', _value(view.uninstallers)),
+        ('post_install', _value(view.post_install)),
+        ('probes', _value(view.probes)),
+        ('dependencies', _value(view.dependencies)),
+        ('provides', _value(view.provides)),
+        ('preference', _value(view.preference)),
+        ('category', Text(' > '.join(view.category)) if view.category else Text(NONE, style='dim')),
+        ('tags', _value(view.tags)),
+    ]
+    if view.commands and list(view.commands) != [view.name]:
+        lines.append(('commands', _value(view.commands)))
+    lines.append(('source', Text(view.source) if view.source else Text(NONE, style='dim')))
+    if view.overrides:
+        lines.append(('overrides', _value(view.overrides)))
+    return lines
+
+
+def detail_block(view: AppView) -> Text:
+    """Return the detail block of ``view``: its name, then one aligned ``key  value`` line per field."""
+    block = Text()
+    if view.icon:
+        block.append(f'{view.icon} ')
+    block.append_text(_name_text(view))
+    for key, value in _detail_lines(view):
+        block.append(f'\n  {key.ljust(KEY_WIDTH)}  ', style='green')
+        block.append_text(value)
+    return block
+
+
+def detail_blocks(views: list[AppView]) -> list[Text]:
+    """Return the detail block of every view; callers separate them with an empty line."""
+    return [detail_block(view) for view in views]
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def list_header(*, shown: int, installed: int, all_apps: bool) -> str:
+    """Return the first line of ``aplet inv list``.
+
+    Args:
+        shown: Number of listed apps, orphans included.
+        installed: Number of installed apps among them, orphans included.
+        all_apps: Whether ``--all`` was given.
+    """
+    if all_apps:
+        return f"[*] Showing all {_plural(shown, 'app')} ({installed} installed)"
+    return f"[*] Showing {shown} installed {'app' if shown == 1 else 'apps'}"
+
+
+def search_header(*, shown: int, installed: int) -> str:
+    """Return the first line of ``aplet inv search``."""
+    return f"[*] Showing {shown} matching {'app' if shown == 1 else 'apps'} ({installed} installed)"
+
+
+def empty_hint(catalog_size: int) -> str:
+    """Return the line shown when the default listing finds no installed app."""
+    return f"[*] No installed apps; 'aplet inv list --all' shows all {_plural(catalog_size, 'app')}"
+
+
+def orphan_note(orphans: list[OrphanView]) -> str | None:
+    """Return the ``[!]`` note naming the orphaned apps, or ``None`` when there are none."""
+    if not orphans:
+        return None
+    items = ', '.join(f'{orphan.name} ({orphan.origin()})' if orphan.origin() else orphan.name for orphan in orphans)
+    return f"[!] {_plural(len(orphans), 'orphaned app')}: {items}"
+
+
+def legend(views: list[AppView], column_names: list[str] | None = None) -> str | None:
+    """Return the legend for the ``x:`` and ``+`` markers the listing shows, or ``None``.
+
+    With ``column_names`` (a table), only the methods shown in those columns
+    count; without it (detail blocks), every method does.
+    """
+    shown: list[str] = []
+    for view in views:
+        if column_names is None or METHODS in column_names:
+            shown.extend(_method_label(view, name) for name in (*view.methods, *view.unavailable_methods))
+        elif METHOD in column_names and view.method:
+            shown.append(_method_label(view, view.method))
+    parts = []
+    if any(label.startswith('x:') for label in shown):
+        parts.append('x: custom installer or uninstaller')
+    if any(label.startswith('+') for label in shown):
+        parts.append('+: manager Aplet installs first')
+    return '   '.join(parts) or None
+
+
+def app_json(view: AppView) -> dict:
+    """Return the JSON object of one app (see the json-output spec)."""
+    return {
+        'name': view.name,
+        'installed': view.installed,
+        'managed': view.managed,
+        'method': view.method,
+        'methods': list(view.methods),
+        'unavailable_methods': list(view.unavailable_methods),
+        'custom_methods': [name for name in (*view.methods, *view.unavailable_methods) if name in view.custom_methods],
+        'bootstrap': dict(view.bootstrap),
+        'versions': {
+            'declared': list(view.versions),
+            'default': view.default_version,
+            'pinned': view.pinned_version,
+        },
+        'managers': list(view.managers),
+        'installers': list(view.installers),
+        'uninstallers': list(view.uninstallers),
+        'post_install': list(view.post_install),
+        'probes': list(view.probes),
+        'dependencies': list(view.dependencies),
+        'provides': list(view.provides),
+        'preference': list(view.preference),
+        'category': list(view.category),
+        'tags': list(view.tags),
+        'commands': list(view.commands),
+        'source': view.source,
+        'overrides': list(view.overrides),
+    }
+
+
+def to_json(views: list[AppView], orphans: list[OrphanView] | None = None) -> dict:
+    """Return the ``result`` of the listing's JSON document; ``orphans`` only for ``inv list``."""
+    result: dict = {'apps': [app_json(view) for view in views]}
+    if orphans is not None:
+        result['orphans'] = [
+            {'name': orphan.name, 'source': orphan.source, 'method': orphan.method, 'package': orphan.package}
+            for orphan in orphans
+        ]
+    return result

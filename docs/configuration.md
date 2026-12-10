@@ -68,7 +68,7 @@ Nested settings use dotted keys. Nothing is created or opened.
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
-| `ICON_OVERRIDES` | empty sections | Icons for `aplet inv list --icons`; see [Icons](#icons). |
+| `ICON_OVERRIDES` | empty sections | Icons for the `ICON` column of `aplet inv list --icons`; see [Icons](#icons). |
 | `OUTPUT_LINES` | `10` | Output lines of the running app shown above the install [progress](cli.md#progress) line. |
 | `LOG_RETENTION_DAYS` | `30` | Days a [session log](cli.md#session-logs) is kept; older ones are deleted when a new install or uninstall starts. `null` keeps every log. |
 
@@ -193,14 +193,14 @@ Rules:
 - App-level `preference` is prepended to global `PREFERENCE`.
 - `custom_installers` expands to all declared custom installers not already explicitly listed.
 - Only methods available on the current host are considered.
-- If no methods are available, inventory listing shows `<app> (installation unavailable)`.
+- If no methods are available, `aplet inv list` shows `none` in the `METHOD` column.
 - `aplet install -f ...` skips already-installed checks and runs the selected install command anyway. This is not guaranteed to be a true reinstall for every manager or custom installer.
 
 ## Icons
 
-`aplet inventory list --icons` can prepend icons to apps, categories, and tag labels depending on the selected list view.
+`aplet inventory list --icons` and `aplet inventory search --icons` add an `ICON` column with each app's icon. The `categories` and `tags` sections and the `category` and `tag` defaults are kept for future grouped views; listings do not use them yet.
 
-Built-in app and keyword icon mappings live in `aplet/resources/icons.yml`.
+Built-in app and keyword icon mappings live in `aplet/resources/icons.yml`. Every built-in icon is a single emoji two terminal cells wide, so the table stays aligned. Aplet removes the emoji variation selector (U+FE0F) from icons before showing them, because terminals disagree on its width; an icon such as `⚙️` then shows in its text style. Prefer emoji that are wide without it, such as `🔧` instead of `🛠️`.
 
 Your config file can override those defaults with a nested `ICON_OVERRIDES` section:
 
@@ -209,14 +209,14 @@ ICON_OVERRIDES:
   defaults:
     app: "📦"
     category: "📁"
-    tag: "🏷️"
+    tag: "🔖"
 
   apps:
     firefox: "🦊"
     vscode: ""
 
   categories:
-    development: "🛠️"
+    development: "🔧"
 
   tags:
     recommended: "👍"

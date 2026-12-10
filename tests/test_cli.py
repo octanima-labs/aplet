@@ -55,12 +55,10 @@ class TestCLI:
         assert args.venv == '/tmp/demo'
 
     def test_cli_parser_parses_inventory_subcommands(self, modules):
-        list_args = modules.main.cli_parser().parse_args(['inv', 'list', '--tags', '--installed'])
-        all_args = modules.main.cli_parser().parse_args(['inv', 'list', '--all'])
-        tree_args = modules.main.cli_parser().parse_args(['inv', 'list', '--categories', '--show-tags', '--show-methods'])
-        tag_group_args = modules.main.cli_parser().parse_args(['inv', 'list', '--tag-groups'])
+        list_args = modules.main.cli_parser().parse_args(['inv', 'list', '-a', '-A', '-i', '--json'])
+        details_args = modules.main.cli_parser().parse_args(['inv', 'list', '--details'])
         search_args = modules.main.cli_parser().parse_args([
-            'inv', 'search', '-d', '-n', 'http', '-c', 'dev > editors', '-t', 'favorite', 'cli', '-e'
+            'inv', 'search', '-d', '-n', 'http', '-c', 'dev > editors', '-t', 'favorite', 'cli', '-e', '--show-tags', '-i',
         ])
         rm_args = modules.main.cli_parser().parse_args(['inv', 'rm', '-f', 'demo'])
         edit_args = modules.main.cli_parser().parse_args(['inv', 'edit'])
@@ -68,22 +66,16 @@ class TestCLI:
 
         assert list_args.cmd == 'inv'
         assert list_args.inv_cmd == 'list'
-        assert list_args.tags is True
-        assert list_args.installed is True
-        assert all_args.inv_cmd == 'list'
-        assert all_args.all is True
-        assert tree_args.inv_cmd == 'list'
-        assert tree_args.categories is True
-        assert tree_args.show_tags is True
-        assert tree_args.show_methods is True
-        assert tag_group_args.inv_cmd == 'list'
-        assert tag_group_args.tag_groups is True
+        assert (list_args.all, list_args.all_methods, list_args.icons, list_args.json) == (True, True, True, True)
+        assert list_args.details is False
+        assert details_args.details is True and details_args.all is False
         assert search_args.inv_cmd == 'search'
         assert search_args.details is True
         assert search_args.name == ['http']
         assert search_args.category == ['dev > editors']
         assert search_args.tags == ['favorite', 'cli']
         assert search_args.exclusive is True
+        assert (search_args.show_tags, search_args.icons, search_args.all_methods) == (True, True, False)
         assert rm_args.cmd == 'inv'
         assert rm_args.inv_cmd == 'rm'
         assert rm_args.name == 'demo'
@@ -303,203 +295,6 @@ class TestCLI:
         assert '[+] Install completed' in out
         assert f"Logs: {logs[0]}" in out
 
-    def test_main_inventory_default_list_uses_availability_labels(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                state = 'installed' if installed else 'missing'
-                return f"{state} demo ({', '.join(methods)})"
-
-        class FakeInventory:
-            _apps = [FakeApp()]
-
-            def _ordered_available_methods_for_status(self, app, installed):
-                return ['brew', 'linux'] if installed else ['apt']
-
-            def _custom_method_names_for_status(self, app, installed):
-                return {'linux'} if installed else set()
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
-
-            def is_app_installed(self, app):
-                return True
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed demo (brew, linux)']]
-
-    def test_main_inventory_list_installed_filters_apps(self, modules, monkeypatch):
-        printed = []
-        calls = []
-
-        class FakeApp:
-            def __init__(self, name):
-                self.name = name
-
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                return f"{self.name} ({', '.join(methods)}) installed={installed}"
-
-        installed_app = FakeApp('installed-demo')
-        missing_app = FakeApp('missing-demo')
-
-        class FakeInventory:
-            _apps = [installed_app, missing_app]
-
-            def _ordered_available_methods_for_status(self, app, installed):
-                return ['brew']
-
-            def _custom_method_names_for_status(self, app, installed):
-                return set()
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
-
-            def is_app_installed(self, app):
-                calls.append(app)
-                return app is installed_app
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--installed'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed-demo (brew) installed=True']]
-        assert calls == [installed_app, missing_app]
-
-    def test_main_inventory_list_all_uses_defined_methods(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                return f"demo methods={','.join(methods)} available={','.join(sorted(available_methods))} installed={installed}"
-
-        class FakeInventory:
-            _apps = [FakeApp()]
-
-            def _ordered_defined_methods_for_status(self, app, installed):
-                return ['brew', 'linux']
-
-            def _available_method_names_for_status(self, app, installed):
-                return {'brew'}
-
-            def _custom_method_names_for_status(self, app, installed):
-                return {'linux'}
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
-
-            def is_app_installed(self, app):
-                return True
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--all'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['demo methods=brew,linux available=brew installed=True']]
-
-    def test_main_inventory_list_all_respects_installed_filter(self, modules, monkeypatch):
-        printed = []
-        calls = []
-
-        class FakeApp:
-            def __init__(self, name):
-                self.name = name
-
-            def inventory_all_methods_label(self, methods, available_methods, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                return f'{self.name} installed={installed}'
-
-        installed_app = FakeApp('installed-demo')
-        missing_app = FakeApp('missing-demo')
-
-        class FakeInventory:
-            _apps = [installed_app, missing_app]
-
-            def _ordered_defined_methods_for_status(self, app, installed):
-                return ['brew']
-
-            def _available_method_names_for_status(self, app, installed):
-                return {'brew'}
-
-            def _custom_method_names_for_status(self, app, installed):
-                return set()
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
-
-            def is_app_installed(self, app):
-                calls.append(app)
-                return app is installed_app
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--all', '--installed'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed-demo installed=True']]
-        assert calls == [installed_app, missing_app]
-
-    def test_main_inventory_list_tags_uses_tag_labels(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_tag_label(self, *, installed=False):
-                state = 'installed' if installed else 'missing'
-                return f'{state} demo [favorite, cli]'
-
-        class FakeInventory:
-            _apps = [FakeApp()]
-
-            def is_app_installed(self, app):
-                return True
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--tags'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed demo [favorite, cli]']]
-
-    def test_main_inventory_list_tags_respects_installed_filter_without_rechecking(self, modules, monkeypatch):
-        printed = []
-        calls = []
-
-        class FakeApp:
-            def __init__(self, name):
-                self.name = name
-
-            def inventory_tag_label(self, *, installed=False):
-                return f'{self.name} installed={installed}'
-
-        installed_app = FakeApp('installed-demo')
-        missing_app = FakeApp('missing-demo')
-
-        class FakeInventory:
-            _apps = [installed_app, missing_app]
-
-            def is_app_installed(self, app):
-                calls.append(app)
-                return app is installed_app
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--tags', '--installed'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed-demo installed=True']]
-        assert calls == [installed_app, missing_app]
-
     def test_main_inventory_search_requires_at_least_one_filter(self, modules, monkeypatch, caplog):
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search'])
 
@@ -507,96 +302,21 @@ class TestCLI:
 
         assert "Specify at least one search filter with --name, --category, or --tags" in caplog.text
 
-    def test_main_inventory_search_prints_availability_labels(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                return f"demo ({', '.join(methods)})"
+    def test_main_inventory_search_passes_every_filter(self, modules, monkeypatch, capsys):
+        calls = []
 
         class FakeInventory:
             def search_apps(self, names=None, categories=None, tags=None, exclusive=False):
-                assert names == ['http']
-                assert categories == ['dev > cli']
-                assert tags == ['favorite']
-                assert exclusive is True
-                return [FakeApp()]
-
-            def is_app_installed(self, app):
-                return False
-
-            def _ordered_available_methods_for_status(self, app, installed):
-                return ['brew', 'linux']
-
-            def _custom_method_names_for_status(self, app, installed):
-                return {'linux'}
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
+                calls.append((names, categories, tags, exclusive))
+                return []
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'http', '-c', 'dev > cli', '-t', 'favorite', '-e'])
         monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
 
-        modules.main.main()
+        assert modules.main.main() == 0
 
-        assert printed == [['demo (brew, linux)']]
-
-    def test_main_inventory_search_prints_uninstall_labels_for_installed_apps(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_label(self, methods=None, *, installed=False, custom_methods=None, bootstrap_methods=None):
-                return f"installed={installed} methods={', '.join(methods)} custom={', '.join(sorted(custom_methods))}"
-
-        class FakeInventory:
-            def search_apps(self, names=None, categories=None, tags=None, exclusive=False):
-                return [FakeApp()]
-
-            def is_app_installed(self, app):
-                return True
-
-            def _ordered_available_methods_for_status(self, app, installed):
-                return ['linux', 'brew']
-
-            def _custom_method_names_for_status(self, app, installed):
-                return {'linux'}
-
-            def _bootstrap_method_names_for_status(self, app, installed):
-                return set()
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'demo'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['installed=True methods=linux, brew custom=linux']]
-
-    def test_main_inventory_search_prints_detailed_results(self, modules, monkeypatch):
-        printed = []
-
-        class FakeApp:
-            def inventory_details(self, *, installed=False, bootstrap=None):
-                return 'demo\n  - managers: brew\n  - installers: None\n  - preference: auto\n  - category: dev\n  - tags: favorite'
-
-        class FakeInventory:
-            def search_apps(self, names=None, categories=None, tags=None, exclusive=False):
-                return [FakeApp()]
-
-            def is_app_installed(self, app):
-                return False
-
-            def _bootstrap_providers_for_status(self, app, installed):
-                return {}
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-d', '-n', 'demo'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main.ut.Display, 'print_list', lambda values=None: printed.append(values if values is not None else []))
-
-        modules.main.main()
-
-        assert printed == [['demo\n  - managers: brew\n  - installers: None\n  - preference: auto\n  - category: dev\n  - tags: favorite']]
+        assert calls == [(['http'], ['dev > cli'], ['favorite'], True)]
+        assert capsys.readouterr().out == ''
 
     def test_main_inventory_edit_opens_default_inventory_path(self, modules, monkeypatch):
         import edital
@@ -706,154 +426,6 @@ class TestCLI:
         modules.main.main()
 
         assert f"Source must contain exactly one inventory item: '{source}'" in caplog.text
-
-    def test_main_inventory_list_categories_renders_tree(self, modules, monkeypatch):
-        printed = []
-
-        class FakeInventory:
-            _apps = []
-
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
-                assert apps == []
-                assert show_tags is False
-                assert show_methods is False
-                assert icon_resolver is None
-                assert show_installed is True
-                assert installed_states is None
-                return 'tree-object'
-
-        class FakeConsole:
-            def print(self, value):
-                printed.append(value)
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--categories'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main, 'Console', lambda: FakeConsole())
-
-        modules.main.main()
-
-        assert printed == ['tree-object']
-
-    def test_main_inventory_list_categories_passes_tree_modifiers(self, modules, monkeypatch):
-        printed = []
-
-        class FakeInventory:
-            _apps = []
-
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
-                assert apps == []
-                assert show_tags is True
-                assert show_methods is True
-                assert icon_resolver is None
-                assert show_installed is True
-                assert installed_states is None
-                return 'tree-object'
-
-        class FakeConsole:
-            def print(self, value):
-                printed.append(value)
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--categories', '--show-tags', '--show-methods'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main, 'Console', lambda: FakeConsole())
-
-        modules.main.main()
-
-        assert printed == ['tree-object']
-
-    def test_main_inventory_list_categories_installed_filters_tree_apps(self, modules, monkeypatch):
-        printed = []
-        installed_app = object()
-        missing_app = object()
-        calls = []
-
-        class FakeInventory:
-            _apps = [installed_app, missing_app]
-
-            def is_app_installed(self, app):
-                calls.append(app)
-                return app is installed_app
-
-            def render_category_tree(self, apps=None, show_tags=False, show_methods=False, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
-                assert apps == [installed_app]
-                assert installed_states == {installed_app: True, missing_app: False}
-                return 'tree-object'
-
-        class FakeConsole:
-            def print(self, value):
-                printed.append(value)
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--categories', '--installed'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main, 'Console', lambda: FakeConsole())
-
-        modules.main.main()
-
-        assert printed == ['tree-object']
-        assert calls == [installed_app, missing_app]
-
-    def test_main_inventory_list_tag_groups_renders_panels(self, modules, monkeypatch):
-        printed = []
-
-        class FakeInventory:
-            _apps = []
-
-            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
-                assert apps == []
-                assert icon_resolver is None
-                assert show_installed is True
-                assert installed_states is None
-                return 'tag-panels'
-
-        class FakeConsole:
-            def print(self, value):
-                printed.append(value)
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--tag-groups'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main, 'Console', lambda: FakeConsole())
-
-        modules.main.main()
-
-        assert printed == ['tag-panels']
-
-    def test_main_inventory_list_tag_groups_installed_filters_panel_apps(self, modules, monkeypatch):
-        printed = []
-        installed_app = object()
-        missing_app = object()
-        calls = []
-
-        class FakeInventory:
-            _apps = [installed_app, missing_app]
-
-            def is_app_installed(self, app):
-                calls.append(app)
-                return app is installed_app
-
-            def render_tag_groups(self, apps=None, icon_resolver=None, *, show_installed=False, installed_states=None, orphans=None):
-                assert apps == [installed_app]
-                assert installed_states == {installed_app: True, missing_app: False}
-                return 'tag-panels'
-
-        class FakeConsole:
-            def print(self, value):
-                printed.append(value)
-
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--tag-groups', '--installed'])
-        monkeypatch.setattr(modules.main, 'INVENTORY', FakeInventory())
-        monkeypatch.setattr(modules.main, 'Console', lambda: FakeConsole())
-
-        modules.main.main()
-
-        assert printed == ['tag-panels']
-        assert calls == [installed_app, missing_app]
-
-    def test_main_inventory_list_rejects_tree_modifiers_without_categories(self, modules, monkeypatch, caplog):
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'list', '--show-tags'])
-
-        modules.main.main()
-
-        assert '--show-tags and --show-methods can only be used with --categories' in caplog.text
 
     def test_cli_parser_parses_new_basic(self, modules):
         args = modules.main.cli_parser().parse_args(['inv', 'new', 'path.yml'])

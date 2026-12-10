@@ -73,18 +73,20 @@ Avoid using `python3 -m aplet install ...` for routine smoke tests because insta
 
 ## Examples
 
-List inventory entries:
+List installed apps, or every app in the inventory:
 
 ```bash
 aplet inv
-aplet inv list --categories --show-tags
+aplet inv list --all
+aplet inv list --all --all-methods --icons
+aplet inv list --json
 ```
 
 Search inventory entries:
 
 ```bash
 aplet inv search -n firefox neovim
-aplet inv search -c "development > editors" -t favorite
+aplet inv search -c "development > editors" -t favorite --show-tags
 ```
 
 Install and uninstall apps from the inventory:

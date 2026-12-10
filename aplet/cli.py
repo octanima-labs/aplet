@@ -5,9 +5,11 @@ import sys
 import yaml
 
 from rich.console import Console
+from rich.text import Text
 
 from . import elevation
 from . import jsonout
+from . import listing
 from . import render
 from . import session
 from . import session_log
@@ -19,8 +21,6 @@ from .inventory import (
     InstallPlan,
     check_inventory_text,
     is_inventory_file,
-    orphan_details,
-    orphan_label,
 )
 from .inventory_file import InventoryFile
 from .outcomes import EXIT_CODES, CANCELLED, RunResult
@@ -229,6 +229,38 @@ def _add_inventory_target_argument(parser: ArgumentParser) -> None:
     )
 
 
+def _add_listing_arguments(parser: ArgumentParser) -> None:
+    """Add the display options shared by ``inv list`` and ``inv search``."""
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument(
+        '-A',
+        '--all-methods',
+        action='store_true',
+        help='replace METHOD with METHODS (usable here, in preference order) and UNAVAILABLE METHODS',
+    )
+    view.add_argument(
+        '-d',
+        '--details',
+        action='store_true',
+        help=(
+            'show one block per app: installed state, methods, versions, managers, installers, '
+            'uninstallers, post-install scripts, probes, dependencies, provides, preference, '
+            'category, tags, commands, and source'
+        ),
+    )
+    parser.add_argument(
+        '-i',
+        '--icons',
+        action='store_true',
+        help='add the ICON column',
+    )
+    parser.add_argument(
+        '--json',
+        action='store_true',
+        help='print the apps as one JSON document; display options do not change it',
+    )
+
+
 def cli_parser() -> ArgumentParser:
     parser = ArgumentParser(
         prog='aplet',
@@ -362,8 +394,8 @@ def cli_parser() -> ArgumentParser:
         description=(
             'List inventory entries, search by name/category/tag, modify your '
             'inventory, or manage inventory sources. Apps from every source and '
-            'from your user inventory are combined. With no subcommand, all '
-            'entries are shown.'
+            'from your user inventory are combined. With no subcommand, the '
+            'installed apps are listed, as with `aplet inventory list`.'
         ),
         epilog=(
             'Examples:\n'
@@ -386,98 +418,62 @@ def cli_parser() -> ArgumentParser:
 
     inv_list_parser = inv_subparsers.add_parser(
         'list',
-        help='list all inventory entries',
+        help='list installed apps (all apps with --all)',
         description=(
-            'List all app entries from every inventory layer, plus orphaned apps: '
-            'apps recorded as installed that no inventory defines anymore.'
+            'List the installed apps: catalog apps detected as installed on this host, '
+            'whether or not Aplet installed them. With --all, list every catalog app.\n'
+            '\n'
+            'The table shows NAME and METHOD: the method `aplet uninstall` would use '
+            'for an installed app (the recorded install method when known), or the '
+            'method `aplet install` would use otherwise; `none` when Aplet would use '
+            'none. Custom installers and uninstallers are written x:NAME; a manager '
+            'Aplet installs first is written +NAME. Apps recorded as installed that '
+            'no inventory defines anymore (orphaned apps) are named after the table.\n'
+            '\n'
+            'When standard output is not a terminal, each app is one line of '
+            'tab-separated cells, without header or colors.'
         ),
         epilog=(
             'Examples:\n'
             '  aplet inventory list\n'
-            '  aplet inventory list --details\n'
-            '  aplet inventory list --categories\n'
-            '  aplet inventory list --categories --show-tags\n'
-            '  aplet inventory list --categories --show-methods\n'
-            '  aplet inventory list --tags\n'
-            '  aplet inventory list --tag-groups\n'
             '  aplet inventory list --all\n'
-            '  aplet inv list'
+            '  aplet inventory list --all --all-methods --icons\n'
+            '  aplet inventory list --details\n'
+            '  aplet inventory list --json\n'
+            '  aplet inv list --all | cut -f2'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
-    inv_list_view_group = inv_list_parser.add_mutually_exclusive_group()
-    inv_list_view_group.add_argument(
-        '-d',
-        '--details',
-        action='store_true',
-        help='show managers, installers, uninstallers, post-install scripts, probes, installed state, dependencies, category, and tags for each app',
-    )
-    inv_list_view_group.add_argument(
-        '-c',
-        '--categories',
-        action='store_true',
-        help='show apps grouped by category hierarchy',
-    )
-    inv_list_view_group.add_argument(
-        '-t',
-        '--tags',
-        action='store_true',
-        help='show tags for each app on a single line',
-    )
-    inv_list_view_group.add_argument(
-        '-T',
-        '--tag-groups',
-        action='store_true',
-        help='show tags grouped with their related apps',
-    )
-    inv_list_view_group.add_argument(
+    inv_list_parser.add_argument(
         '-a',
         '--all',
         action='store_true',
-        help='show all defined installation methods, including unavailable ones',
+        help='list every catalog app and add the INSTALLED column (✓)',
     )
-    inv_list_parser.add_argument(
-        '--show-tags',
-        action='store_true',
-        help='when used with --categories, append tags to app leaves',
-    )
-    inv_list_parser.add_argument(
-        '--show-methods',
-        action='store_true',
-        help='when used with --categories, append available methods to app leaves',
-    )
-    inv_list_parser.add_argument(
-        '-i',
-        '--icons',
-        action='store_true',
-        help='show icons for apps, categories, or tags depending on the selected list view',
-    )
-    inv_list_parser.add_argument(
-        '-I',
-        '--installed',
-        action='store_true',
-        help='show only installed apps',
-    )
+    _add_listing_arguments(inv_list_parser)
 
     inv_search_parser = inv_subparsers.add_parser(
         'search',
         help='search inventory entries',
-        description='Search apps by partial name, category path prefix, or tags.',
+        description=(
+            'Search apps by partial name, category path prefix, or tags. Matches are '
+            'shown in the table of `aplet inventory list --all`, with the INSTALLED column.'
+        ),
         epilog=(
             'Examples:\n'
             '  aplet inventory search -n http\n'
             '  aplet inventory search -c "dev > editors"\n'
-            '  aplet inventory search -t recommended favorite\n'
+            '  aplet inventory search -t recommended favorite --show-tags\n'
             '  aplet inventory search -n code -t favorite --exclusive\n'
             '  aplet inv search -d -n sublime'
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
+    _add_listing_arguments(inv_search_parser)
     inv_search_parser.add_argument(
-        '-d',
-        '--details',
+        '--show-tags',
         action='store_true',
-        help='show managers, installers, uninstallers, post-install scripts, probes, installed state, dependencies, category, and tags for each app',
+        help='add the TAGS column',
     )
     inv_search_parser.add_argument(
         '-n',
@@ -654,8 +650,9 @@ def cli_parser() -> ArgumentParser:
             '                           priority first; manage with `aplet inv source add|rm|list`\n'
             '  DEFAULT_PACKAGE_MANAGER  package manager to prefer, or null to detect it\n'
             '  PREFERENCE               installation method order\n'
-            '  ICON_OVERRIDES           icons for `aplet inv list --icons`; sections defaults,\n'
-            '                           apps, categories, tags, keywords; "" disables an icon\n'
+            '  ICON_OVERRIDES           icons for `aplet inv list --icons` (sections defaults,\n'
+            '                           apps, keywords) and for future grouped views\n'
+            '                           (categories, tags); "" disables an icon\n'
             '\n'
             'Examples:\n'
             '  aplet conf\n'
@@ -699,130 +696,95 @@ def cli_parser() -> ArgumentParser:
     return parser
 
 
-def _print_inventory_apps(apps, detailed: bool = False, tag_labels: bool = False) -> None:
-    if not apps:
-        ut.Display.print_list()
+def _listing_error(args, command: str, message: str) -> int:
+    """Report a listing that cannot run: a JSON ``failed`` document with ``--json``, else a warning."""
+    if getattr(args, 'json', False):
+        jsonout.emit(jsonout.envelope(command, 'failed', {'apps': [], 'reason': message}))
+        return 1
+    logger.warning(message)
+    return 0
+
+
+def _show_listing(args, views, orphans, *, header: str, column_names: list[str]) -> None:
+    """Print a listing as a table or detail blocks (see :mod:`aplet.listing`).
+
+    In an interactive terminal the listing starts with ``header`` and ends
+    with the orphan note and the marker legend. Otherwise only the rows (or
+    blocks) go to standard output, without colors, and the orphan note goes
+    to standard error.
+    """
+    details = getattr(args, 'details', False)
+    note = listing.orphan_note(orphans)
+    if not sys.stdout.isatty():
+        if details:
+            text = '\n\n'.join(block.plain for block in listing.detail_blocks(views))
+        else:
+            text = '\n'.join(listing.plain_rows(views, column_names))
+        if text:
+            print(text)
+        if note:
+            print(note, file=sys.stderr)
         return
-    installed_states = [INVENTORY.is_app_installed(app) for app in apps]
-    if detailed:
-        ut.Display.print_list([
-            _inventory_details(app, installed=installed)
-            for app, installed in zip(apps, installed_states)
-        ])
-        return
-    if tag_labels:
-        ut.Display.print_list([
-            app.inventory_tag_label(installed=installed)
-            for app, installed in zip(apps, installed_states)
-        ])
-        return
-    ut.Display.print_list([
-        app.inventory_label(
-            INVENTORY._ordered_available_methods_for_status(app, installed),
-            installed=installed,
-            custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
-            bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
-        )
-        for app, installed in zip(apps, installed_states)
-    ])
+    console = Console(highlight=False)
+    console.print(Text(header))
+    if views and details:
+        for index, block in enumerate(listing.detail_blocks(views)):
+            if index:
+                console.print()
+            console.print(block)
+    elif views:
+        console.print(listing.table(views, column_names))
+    if note:
+        console.print(Text(note, style='yellow'))
+    legend = listing.legend(views, None if details else column_names)
+    if legend:
+        console.print(Text(legend, style='dim'))
 
 
-def _inventory_detail_with_icon(app, icon_resolver: ut.IconResolver, *, installed: bool = False) -> str:
-    details = _inventory_details(app, installed=installed)
-    lines = details.splitlines()
-    if not lines:
-        return details
-    lines[0] = icon_resolver.iconify_app_label(app, lines[0])
-    return '\n'.join(lines)
+def _handle_list(args) -> int:
+    """Show ``aplet inv list``: the installed apps, or every catalog app with ``--all``.
+
+    Also used for ``aplet inv`` without a subcommand, whose arguments carry
+    none of the listing options.
+    """
+    all_apps = getattr(args, 'all', False)
+    as_json = getattr(args, 'json', False)
+    icons = getattr(args, 'icons', False) and not as_json
+    views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
+    if not all_apps:
+        views = [view for view in views if view.installed]
+    orphans = listing.build_orphans(INVENTORY.orphans)
+    if as_json:
+        jsonout.emit(jsonout.envelope('inventory list', 'completed', listing.to_json(views, orphans)))
+        return 0
+    installed = sum(view.installed for view in views) + len(orphans)
+    if not all_apps and installed == 0:
+        header = listing.empty_hint(len(INVENTORY.apps))
+    else:
+        header = listing.list_header(shown=len(views) + len(orphans), installed=installed, all_apps=all_apps)
+    column_names = listing.columns(installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False))
+    _show_listing(args, views, orphans, header=header, column_names=column_names)
+    return 0
 
 
-def _inventory_details(app, *, installed: bool) -> str:
-    """Return the detail view of ``app``, naming the provider of each manager it must install first."""
-    return app.inventory_details(installed=installed, bootstrap=INVENTORY._bootstrap_providers_for_status(app, installed))
-
-
-def _installed_state_map(apps):
-    installed_states = {}
-    for app in apps:
-        if app not in installed_states:
-            installed_states[app] = INVENTORY.is_app_installed(app)
-    return installed_states
-
-
-def _installed_state_list(apps, installed_state_map=None):
-    if installed_state_map is None:
-        return [INVENTORY.is_app_installed(app) for app in apps]
-    return [installed_state_map[app] if app in installed_state_map else INVENTORY.is_app_installed(app) for app in apps]
-
-
-def _filter_inventory_apps(apps, *, installed_only: bool = False, installed_state_map=None):
-    if not installed_only:
-        return list(apps)
-    if installed_state_map is None:
-        return [app for app in apps if INVENTORY.is_app_installed(app)]
-    return [app for app in apps if installed_state_map.get(app, False)]
-
-
-def _print_inventory_list(
-    apps,
-    *,
-    detailed: bool = False,
-    tag_labels: bool = False,
-    icons: bool = False,
-    all_methods: bool = False,
-    installed_state_map=None,
-    orphans=(),
-) -> None:
-    if not apps and not orphans:
-        ut.Display.print_list()
-        return
-    icon_resolver = ut.IconResolver() if icons else None
-    installed_states = _installed_state_list(apps, installed_state_map)
-    orphan_values = [orphan_details(record) if detailed else orphan_label(record) for record in orphans]
-    if detailed:
-        values = [
-            _inventory_detail_with_icon(app, icon_resolver, installed=installed)
-            if icon_resolver else _inventory_details(app, installed=installed)
-            for app, installed in zip(apps, installed_states)
-        ]
-        ut.Display.print_list(values + orphan_values)
-        return
-    if tag_labels:
-        values = [
-            app.inventory_tag_label(installed=installed)
-            for app, installed in zip(apps, installed_states)
-        ]
-        if icon_resolver:
-            values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-        ut.Display.print_list(values + orphan_values)
-        return
-    if all_methods:
-        values = [
-            app.inventory_all_methods_label(
-                INVENTORY._ordered_defined_methods_for_status(app, installed),
-                INVENTORY._available_method_names_for_status(app, installed),
-                installed=installed,
-                custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
-                bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
-            )
-            for app, installed in zip(apps, installed_states)
-        ]
-        if icon_resolver:
-            values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-        ut.Display.print_list(values + orphan_values)
-        return
-    values = [
-        app.inventory_label(
-            INVENTORY._ordered_available_methods_for_status(app, installed),
-            installed=installed,
-            custom_methods=INVENTORY._custom_method_names_for_status(app, installed),
-            bootstrap_methods=INVENTORY._bootstrap_method_names_for_status(app, installed),
-        )
-        for app, installed in zip(apps, installed_states)
-    ]
-    if icon_resolver:
-        values = [icon_resolver.iconify_app_label(app, label) for app, label in zip(apps, values)]
-    ut.Display.print_list(values + orphan_values)
+def _handle_search(args) -> int:
+    """Show ``aplet inv search``: the matching apps, with the INSTALLED column."""
+    command = 'inventory search'
+    if args.name is None and args.category is None and args.tags is None:
+        return _listing_error(args, command, 'Specify at least one search filter with --name, --category, or --tags')
+    try:
+        matches = INVENTORY.search_apps(names=args.name, categories=args.category, tags=args.tags, exclusive=args.exclusive)
+    except (TypeError, ValueError) as exc:
+        return _listing_error(args, command, ut.error_text(exc))
+    icons = args.icons and not args.json
+    views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
+    if args.json:
+        jsonout.emit(jsonout.envelope(command, 'completed', listing.to_json(views)))
+        return 0
+    header = listing.search_header(shown=len(views), installed=sum(view.installed for view in views))
+    column_names = listing.columns(installed=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags)
+    _show_listing(args, views, [], header=header, column_names=column_names)
+    return 0
 
 
 def _handle_new(args):
@@ -1088,102 +1050,8 @@ def _main(argv: list[str] | None = None) -> int:
             return 0
 
         if ARGS.inv_cmd == 'search':
-            if ARGS.name is None and ARGS.category is None and ARGS.tags is None:
-                logger.warning('Specify at least one search filter with --name, --category, or --tags')
-                return 0
-            try:
-                matches = INVENTORY.search_apps(
-                    names=ARGS.name,
-                    categories=ARGS.category,
-                    tags=ARGS.tags,
-                    exclusive=ARGS.exclusive,
-                )
-            except (TypeError, ValueError) as exc:
-                logger.warning(ut.error_text(exc))
-                return 0
-            _print_inventory_apps(matches, detailed=ARGS.details)
-            return 0
-
-        if ARGS.inv_cmd == 'list' and (ARGS.show_tags or ARGS.show_methods) and not ARGS.categories:
-            logger.warning('--show-tags and --show-methods can only be used with --categories')
-            return 0
-
-        installed_state_map = (
-            _installed_state_map(INVENTORY._apps)
-            if getattr(ARGS, 'installed', False) else None
-        )
-
-        list_apps = _filter_inventory_apps(
-            INVENTORY._apps,
-            installed_only=getattr(ARGS, 'installed', False),
-            installed_state_map=installed_state_map,
-        )
-        orphans = list(getattr(INVENTORY, 'orphans', []))
-
-        if ARGS.inv_cmd == 'list' and ARGS.categories:
-            icon_resolver = ut.IconResolver() if ARGS.icons else None
-            Console().print(
-                INVENTORY.render_category_tree(
-                    apps=list_apps,
-                    show_tags=ARGS.show_tags,
-                    show_methods=ARGS.show_methods,
-                    icon_resolver=icon_resolver,
-                    show_installed=True,
-                    installed_states=installed_state_map,
-                    orphans=orphans,
-                )
-            )
-            return 0
-
-        if ARGS.inv_cmd == 'list' and ARGS.tag_groups:
-            icon_resolver = ut.IconResolver() if ARGS.icons else None
-            Console().print(
-                INVENTORY.render_tag_groups(
-                    apps=list_apps,
-                    icon_resolver=icon_resolver,
-                    show_installed=True,
-                    installed_states=installed_state_map,
-                    orphans=orphans,
-                )
-            )
-            return 0
-
-        if ARGS.inv_cmd == 'list' and ARGS.details:
-            _print_inventory_list(
-                list_apps,
-                detailed=True,
-                icons=ARGS.icons,
-                installed_state_map=installed_state_map,
-                orphans=orphans,
-            )
-            return 0
-
-        if ARGS.inv_cmd == 'list' and ARGS.tags:
-            _print_inventory_list(
-                list_apps,
-                tag_labels=True,
-                icons=ARGS.icons,
-                installed_state_map=installed_state_map,
-                orphans=orphans,
-            )
-            return 0
-
-        if ARGS.inv_cmd == 'list' and ARGS.all:
-            _print_inventory_list(
-                list_apps,
-                all_methods=True,
-                icons=ARGS.icons,
-                installed_state_map=installed_state_map,
-                orphans=orphans,
-            )
-            return 0
-
-        _print_inventory_list(
-            list_apps,
-            icons=getattr(ARGS, 'icons', False),
-            installed_state_map=installed_state_map,
-            orphans=orphans,
-        )
+            return _handle_search(ARGS)
+        return _handle_list(ARGS)
     elif ARGS.cmd == 'install':
         return _run_apps(ARGS, 'install', lambda prepare: INVENTORY.install(
             *ARGS.targets,

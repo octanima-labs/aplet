@@ -1,10 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from rich.console import Group
-from rich.panel import Panel
-from rich.text import Text
-from rich.tree import Tree
 import re
 import shlex
 import shutil
@@ -53,6 +49,26 @@ class BootstrapPlan:
     ok: bool = False
     reason: str | None = None
     cycle: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class MethodChoice:
+    """The method an install or uninstall of an app would use now.
+
+    Attributes:
+        method: Manager or custom installer/uninstaller name, or ``None``
+            when Aplet would use none.
+        recorded: ``True`` when the choice comes from the app's install
+            record rather than from its current definition.
+        bootstrap: For an install through a manager Aplet must install
+            first, that manager's plan; ``None`` otherwise.
+        reason: Why no method is used, when ``method`` is ``None``.
+    """
+
+    method: str | None
+    recorded: bool = False
+    bootstrap: BootstrapPlan | None = None
+    reason: str | None = None
 
 
 def _dedupe_preserve_order(values: list[str]) -> list[str]:
@@ -360,42 +376,6 @@ def _manager_failure_message(operation: str, app_name: str, manager_name: str, e
     return message
 
 
-def orphan_origin(record: InstallRecord) -> str:
-    """Describe where an orphaned app was installed from, e.g. ``from 'alice' via apt``."""
-    parts: list[str] = []
-    if record.source:
-        parts.append(f"from '{record.source}'")
-    if record.method:
-        parts.append(f"via {record.method}")
-    return ' '.join(parts)
-
-
-def orphan_status(record: InstallRecord) -> str:
-    """Return the status text shown next to an orphaned app."""
-    origin = orphan_origin(record)
-    return f"orphaned: installed {origin}" if origin else 'orphaned'
-
-
-def orphan_label(record: InstallRecord) -> str:
-    """Return the one-line list label for an orphaned app."""
-    return f"{ut.Display.bold_green(record.name)} ({ut.Display.color_red(orphan_status(record))})"
-
-
-def orphan_details(record: InstallRecord) -> str:
-    """Return the detailed list entry for an orphaned app."""
-    def line(key: str, value: str | None) -> str:
-        shown = ut.Display.color_value(value) if value else ut.Display.color_dim('unknown')
-        return f"  - {ut.Display.color_key(key)}: {shown}"
-
-    return '\n'.join([
-        ut.Display.bold_green(record.name),
-        f"  - {ut.Display.color_key('status')}: {ut.Display.color_red('orphaned')}",
-        line('source', record.source),
-        line('method', record.method),
-        line('package', record.package),
-    ])
-
-
 class App:
     """A single application entry from an Aplet inventory.
 
@@ -496,158 +476,6 @@ class App:
                 return _dedupe_preserve_order(names)
         return [self.name]
 
-    def inventory_name_label(self, installed: bool = False) -> str:
-        return ut.Display.bold_green(self.name) if installed else ut.Display.bold(self.name)
-
-    def inventory_label(
-        self,
-        methods: list[str] | None = None,
-        *,
-        installed: bool = False,
-        custom_methods: set[str] | None = None,
-        bootstrap_methods: set[str] | None = None,
-    ) -> str:
-        """Return the one-line list label: the app name and the methods that can handle it.
-
-        ``bootstrap_methods`` are managers to install first; they are shown
-        as ``+name`` (see :meth:`rendered_methods_label`).
-        """
-        if methods is None:
-            methods = [*self.managers.keys(), *self.installers.keys()]
-        if custom_methods is None:
-            custom_methods = set(self.installers)
-        app_name = self.inventory_name_label(installed=installed)
-        if not methods:
-            unavailable_label = 'uninstall unavailable' if installed else 'installation unavailable'
-            return f"{app_name} ({ut.Display.color_dim(unavailable_label)})"
-        rendered = self.rendered_methods_label(methods, custom_methods=custom_methods, bootstrap_methods=bootstrap_methods)
-        return f"{app_name} ({rendered})"
-
-    def inventory_all_methods_label(
-        self,
-        methods: list[str],
-        available_methods: set[str],
-        *,
-        installed: bool = False,
-        custom_methods: set[str] | None = None,
-        bootstrap_methods: set[str] | None = None,
-    ) -> str:
-        """Return the list label with every defined method, marking unavailable and bootstrap ones."""
-        if custom_methods is None:
-            custom_methods = set(self.installers)
-        app_name = self.inventory_name_label(installed=installed)
-        if not methods:
-            unavailable_label = 'uninstall unavailable' if installed else 'installation unavailable'
-            return f"{app_name} ({ut.Display.color_dim(unavailable_label)})"
-        rendered = self.rendered_methods_availability_label(
-            methods, available_methods, custom_methods=custom_methods, bootstrap_methods=bootstrap_methods
-        )
-        return f"{app_name} ({rendered})"
-
-    def rendered_methods_label(
-        self,
-        methods: list[str],
-        *,
-        custom_methods: set[str] | None = None,
-        bootstrap_methods: set[str] | None = None,
-    ) -> str:
-        """Render method names: custom installers as ``x:name``, managers to install first as ``+name``."""
-        if custom_methods is None:
-            custom_methods = set(self.installers)
-        bootstrap_methods = bootstrap_methods or set()
-        rendered_methods: list[str] = []
-        for name in methods:
-            if name in custom_methods:
-                rendered_methods.append(ut.Display.color_special(f"x:{name}"))
-            elif name in bootstrap_methods:
-                rendered_methods.append(ut.Display.color_warning(f"+{name}"))
-            else:
-                rendered_methods.append(ut.Display.color_value(name))
-        return ', '.join(rendered_methods)
-
-    def rendered_methods_availability_label(
-        self,
-        methods: list[str],
-        available_methods: set[str],
-        *,
-        custom_methods: set[str] | None = None,
-        bootstrap_methods: set[str] | None = None,
-    ) -> str:
-        """Render every method, unavailable ones in red and managers to install first as ``+name``."""
-        if custom_methods is None:
-            custom_methods = set(self.installers)
-        bootstrap_methods = bootstrap_methods or set()
-        rendered_methods: list[str] = []
-        for name in methods:
-            method_label = f"x:{name}" if name in custom_methods else name
-            if name in bootstrap_methods and name not in available_methods:
-                rendered_methods.append(ut.Display.color_warning(f"+{name}"))
-            elif name not in available_methods:
-                rendered_methods.append(ut.Display.color_red(method_label))
-            elif name in custom_methods:
-                rendered_methods.append(ut.Display.color_special(method_label))
-            else:
-                rendered_methods.append(ut.Display.color_value(method_label))
-        return ', '.join(rendered_methods)
-
-    def _inventory_detail_value(self, value: str, *, dim: bool = False) -> str:
-        return ut.Display.color_dim(value) if dim else ut.Display.color_value(value)
-
-    def _inventory_detail_line(self, key: str, value: str, *, dim: bool = False) -> str:
-        return f"  - {ut.Display.color_key(key)}: {self._inventory_detail_value(value, dim=dim)}"
-
-    def inventory_details(self, *, installed: bool = False, bootstrap: dict[str, str] | None = None) -> str:
-        """Return the multi-line detail view of the entry.
-
-        Args:
-            installed: Whether the app is installed, which colors its name.
-            bootstrap: Managers of this app that must be installed first,
-                mapped to the app that provides each one; they are shown as
-                ``MANAGER (installs 'PROVIDER' first)``.
-        """
-        app_name = self.inventory_name_label(installed=installed)
-        bootstrap = bootstrap or {}
-        managers = ', '.join(
-            f"{name} (installs '{bootstrap[name]}' first)" if name in bootstrap else name
-            for name in self.managers
-        ) if self.managers else 'None'
-        provides = ', '.join(self.provides) if self.provides else 'None'
-        installers = ', '.join(self.installers.keys()) if self.installers else 'None'
-        uninstallers = ', '.join(self.uninstallers.keys()) if self.uninstallers else 'None'
-        post_install_names = [
-            *self.post_install.keys(),
-            *(f'{manager}/{key}' for manager, scripts in self.manager_post_install.items() for key in scripts),
-        ]
-        post_install = ', '.join(post_install_names) if post_install_names else 'None'
-        probes = ', '.join(self.probes.keys()) if self.probes else 'None'
-        dependencies = ', '.join(self.dependencies) if self.dependencies else 'None'
-        preference = ', '.join(self.preference) if self.preference else 'auto'
-        category = ' > '.join(self.category) if self.category else 'None'
-        tags = ', '.join(self.tags) if self.tags else 'None'
-        versions = self.versions_label()
-        origin = ''
-        if self.commands and self.commands != [self.name]:
-            origin += f"\n{self._inventory_detail_line('commands', ', '.join(self.commands))}"
-        if self.source is not None:
-            origin += f"\n{self._inventory_detail_line('source', self.source)}"
-        if self.hidden_sources:
-            origin += f"\n{self._inventory_detail_line('overrides', ', '.join(self.hidden_sources))}"
-        return (
-            f"{app_name}\n"
-            f"{self._inventory_detail_line('versions', versions, dim=not self.versions)}\n"
-            f"{self._inventory_detail_line('managers', managers, dim=not self.managers)}\n"
-            f"{self._inventory_detail_line('installers', installers, dim=not self.installers)}\n"
-            f"{self._inventory_detail_line('uninstallers', uninstallers, dim=not self.uninstallers)}\n"
-            f"{self._inventory_detail_line('post_install', post_install, dim=not post_install_names)}\n"
-            f"{self._inventory_detail_line('probes', probes, dim=not self.probes)}\n"
-            f"{self._inventory_detail_line('dependencies', dependencies, dim=not self.dependencies)}\n"
-            f"{self._inventory_detail_line('provides', provides, dim=not self.provides)}\n"
-            f"{self._inventory_detail_line('preference', preference, dim=not self.preference)}\n"
-            f"{self._inventory_detail_line('category', category, dim=not self.category)}\n"
-            f"{self._inventory_detail_line('tags', tags, dim=not self.tags)}"
-            f"{origin}"
-        )
-
     def versions_label(self) -> str:
         """Return the declared version names with the default and the pin marked.
 
@@ -671,14 +499,6 @@ class App:
     def declared_version_names(self) -> list[str]:
         """Return ``latest`` followed by every other declared version name."""
         return [LATEST, *(name for name in self.versions if name != LATEST)]
-
-    def inventory_tag_label(self, *, installed: bool = False) -> str:
-        app_name = self.inventory_name_label(installed=installed)
-        tags = ', '.join(ut.Display.color_key(tag) for tag in self.tags) if self.tags else ut.Display.color_dim('no-tags')
-        return f"{app_name} [{tags}]"
-
-    def is_custom_installer_only(self) -> bool:
-        return bool(self.installers) and not bool(self.managers)
 
     def _set_inventory(self, inventory) -> None:
         self._inventory = inventory
@@ -1370,268 +1190,6 @@ class AppInventory:
             detail = ut.error_text(exc)
             raise type(exc)(f"[-] Inventory entry '{app_name}' {kind} '{script_name}': {detail}") from exc
 
-    def list_apps(self, detailed: bool = False) -> list[str]:
-        if detailed:
-            return [app.inventory_label(self._ordered_available_methods(app)) for app in self._apps]
-        return [app.name for app in self._apps]
-
-    def list_app_details(self) -> list[str]:
-        return [app.inventory_details() for app in self._apps]
-
-    def list_app_tags(self) -> list[str]:
-        return [app.inventory_tag_label() for app in self._apps]
-
-    def _installed_state_map(self, apps: list[App]) -> dict[App, bool]:
-        installed_states: dict[App, bool] = {}
-        for app in apps:
-            if app not in installed_states:
-                installed_states[app] = self.is_app_installed(app)
-        return installed_states
-
-    def build_tag_groups(self, apps: list[App] | None = None) -> dict[str, list[App]]:
-        groups: dict[str, list[App]] = {}
-        untagged: list[App] = []
-
-        source_apps = self._apps if apps is None else apps
-        for app in sorted(source_apps, key=lambda item: item.name):
-            if not app.tags:
-                untagged.append(app)
-                continue
-            for tag in app.tags:
-                groups.setdefault(tag, []).append(app)
-
-        return {'tags': groups, 'untagged': untagged}
-
-    def render_tag_groups(
-        self,
-        apps: list[App] | None = None,
-        icon_resolver=None,
-        *,
-        show_installed: bool = False,
-        installed_states: dict[App, bool] | None = None,
-        orphans: list[InstallRecord] | None = None,
-    ) -> Group:
-        source_apps = self._apps if apps is None else apps
-        tag_groups = self.build_tag_groups(apps=source_apps)
-        if installed_states is None:
-            installed_states = self._installed_state_map(source_apps) if show_installed else {}
-        panels: list[Panel] = []
-
-        def render_app_names(apps: list[App]) -> Text:
-            label = Text(style='white')
-            for index, app in enumerate(apps):
-                if index > 0:
-                    label.append(', ', style='white')
-                style = 'bold green' if show_installed and installed_states.get(app, False) else 'bold white'
-                label.append(app.name, style=style)
-            return label
-
-        for tag_name in sorted(tag_groups['tags']):
-            apps = sorted(tag_groups['tags'][tag_name], key=lambda item: item.name)
-            title = f'{tag_name} ({len(apps)})'
-            if icon_resolver is not None:
-                title = icon_resolver.iconify_label(icon_resolver.tag_icon(tag_name), title)
-            panels.append(
-                Panel(
-                    render_app_names(apps),
-                    title=Text(title, style='bold cyan'),
-                    title_align='left',
-                    border_style='cyan',
-                )
-            )
-
-        if tag_groups['untagged']:
-            title = f"untagged ({len(tag_groups['untagged'])})"
-            if icon_resolver is not None:
-                title = icon_resolver.iconify_label(icon_resolver.tag_icon('untagged'), title)
-            panels.append(
-                Panel(
-                    render_app_names(tag_groups['untagged']),
-                    title=Text(title, style='bold yellow'),
-                    title_align='left',
-                    border_style='yellow',
-                )
-            )
-
-        if orphans:
-            label = Text(style='white')
-            for index, record in enumerate(sorted(orphans, key=lambda item: item.name)):
-                if index > 0:
-                    label.append(', ', style='white')
-                label.append(record.name, style='bold green')
-            panels.append(
-                Panel(
-                    label,
-                    title=Text(f'orphaned ({len(orphans)})', style='bold red'),
-                    title_align='left',
-                    border_style='red',
-                )
-            )
-
-        if not panels:
-            panels.append(
-                Panel(
-                    Text('<empty list>', style='dim'),
-                    title=Text('tag-groups (0)', style='bold dim'),
-                    title_align='left',
-                    border_style='dim',
-                )
-            )
-
-        return Group(*panels)
-
-    def _new_category_tree_node(self) -> dict[str, object]:
-        return {'children': {}, 'apps': [], 'total_apps': 0}
-
-    def _populate_category_tree_counts(self, node: dict[str, object]) -> int:
-        total_apps = len(node['apps'])
-        for child in node['children'].values():
-            total_apps += self._populate_category_tree_counts(child)
-        node['total_apps'] = total_apps
-        return total_apps
-
-    def _tree_category_label(self, name: str, total_apps: int, *, uncategorized: bool = False, icon_resolver=None) -> Text:
-        label = Text(style='bold yellow' if uncategorized else 'bold cyan')
-        category_name = name
-        if icon_resolver is not None:
-            category_name = icon_resolver.iconify_label(icon_resolver.category_icon(name), name)
-        label.append(category_name)
-        label.append(f' ({total_apps})', style='dim')
-        return label
-
-    def _tree_app_label(
-        self,
-        app: App,
-        show_tags: bool = False,
-        show_methods: bool = False,
-        icon_resolver=None,
-        *,
-        show_installed: bool = False,
-        installed: bool | None = None,
-    ) -> Text:
-        installed_state = installed
-        if installed_state is None and (show_installed or show_methods):
-            installed_state = self.is_app_installed(app)
-        label = Text()
-        if icon_resolver is not None:
-            icon = icon_resolver.app_icon(app)
-            if icon:
-                label.append(f'{icon} ')
-        label.append(app.name, style='bold green' if show_installed and installed_state else 'bold')
-        if app.is_custom_installer_only():
-            label.append(' [custom]', style='yellow')
-        if show_methods:
-            methods = self._ordered_available_methods_for_status(app, installed_state)
-            if methods:
-                label.append(
-                    f" ({app.rendered_methods_label(methods, custom_methods=self._custom_method_names_for_status(app, installed_state), bootstrap_methods=self._bootstrap_method_names_for_status(app, installed_state))})",
-                    style='dim',
-                )
-            else:
-                unavailable_label = 'uninstall unavailable' if installed_state else 'installation unavailable'
-                label.append(f' ({unavailable_label})', style='dim')
-        if show_tags and app.tags:
-            label.append(f" [{', '.join(app.tags)}]", style='green')
-        return label
-
-    def build_category_tree(self, apps: list[App] | None = None) -> dict[str, object]:
-        tree: dict[str, dict[str, object]] = {}
-        uncategorized: list[App] = []
-
-        source_apps = self._apps if apps is None else apps
-        for app in sorted(source_apps, key=lambda item: item.name):
-            if not app.category:
-                uncategorized.append(app)
-                continue
-            node: dict[str, dict[str, object]] = tree
-            for segment in app.category:
-                category_node = node.setdefault(segment, self._new_category_tree_node())
-                node = category_node['children']
-            category_node['apps'].append(app)
-
-        total_apps = len(uncategorized)
-        for category_node in tree.values():
-            total_apps += self._populate_category_tree_counts(category_node)
-
-        return {
-            'categories': tree,
-            'uncategorized': uncategorized,
-            'uncategorized_total_apps': len(uncategorized),
-            'total_apps': total_apps,
-        }
-
-    def render_category_tree(
-        self,
-        apps: list[App] | None = None,
-        show_tags: bool = False,
-        show_methods: bool = False,
-        icon_resolver=None,
-        *,
-        show_installed: bool = False,
-        installed_states: dict[App, bool] | None = None,
-        orphans: list[InstallRecord] | None = None,
-    ) -> Tree:
-        source_apps = self._apps if apps is None else apps
-        orphans = sorted(orphans or [], key=lambda item: item.name)
-        tree_data = self.build_category_tree(apps=source_apps)
-        if installed_states is None:
-            installed_states = self._installed_state_map(source_apps) if show_installed or show_methods else {}
-        root_label = Text('apps', style='bold')
-        root_label.append(f" ({tree_data['total_apps'] + len(orphans)})", style='dim')
-        root = Tree(root_label)
-
-        def add_nodes(parent: Tree, nodes: dict[str, dict[str, object]]) -> None:
-            for category_name in sorted(nodes):
-                category_node = nodes[category_name]
-                branch = parent.add(
-                    self._tree_category_label(
-                        category_name,
-                        category_node['total_apps'],
-                        icon_resolver=icon_resolver,
-                    )
-                )
-                add_nodes(branch, category_node['children'])
-                for app in sorted(category_node['apps'], key=lambda item: item.name):
-                    branch.add(
-                        self._tree_app_label(
-                            app,
-                            show_tags=show_tags,
-                            show_methods=show_methods,
-                            icon_resolver=icon_resolver,
-                            show_installed=show_installed,
-                            installed=installed_states.get(app),
-                        )
-                    )
-
-        add_nodes(root, tree_data['categories'])
-        if tree_data['uncategorized']:
-            branch = root.add(
-                self._tree_category_label(
-                    'uncategorized',
-                    tree_data['uncategorized_total_apps'],
-                    uncategorized=True,
-                    icon_resolver=icon_resolver,
-                )
-            )
-            for app in tree_data['uncategorized']:
-                branch.add(
-                    self._tree_app_label(
-                        app,
-                        show_tags=show_tags,
-                        show_methods=show_methods,
-                        icon_resolver=icon_resolver,
-                        show_installed=show_installed,
-                        installed=installed_states.get(app),
-                    )
-                )
-        if orphans:
-            branch = root.add(Text('orphaned', style='bold red').append(f' ({len(orphans)})', style='dim'))
-            for record in orphans:
-                leaf = Text(record.name, style='bold green')
-                leaf.append(f' ({orphan_status(record)})', style='red')
-                branch.add(leaf)
-        return root
-
     def search(self, name: str) -> App | None:
         for app in self._apps:
             if app.name == name or app.candidate == name:
@@ -2005,42 +1563,6 @@ class AppInventory:
         available = self._available_uninstall_methods(app)
         return set(available['managers']) | set(available['uninstallers'])
 
-    def _ordered_available_methods_for_status(self, app: App, installed: bool) -> list[str]:
-        """Return the methods a listing shows: uninstall methods, else install methods.
-
-        An app that is not installed and has no directly available method
-        lists its bootstrappable managers instead, as :meth:`_select_install_plan`
-        would use them.
-        """
-        if installed:
-            return self._ordered_available_uninstall_methods(app)
-        return self._ordered_available_methods(app) or self._bootstrap_methods(app)
-
-    def _bootstrap_method_names_for_status(self, app: App, installed: bool) -> set[str]:
-        """Return the app's bootstrappable managers, or nothing when it is installed."""
-        return set() if installed else set(self._bootstrap_methods(app))
-
-    def _bootstrap_providers_for_status(self, app: App, installed: bool) -> dict[str, str]:
-        """Map each bootstrappable manager of an app that is not installed to its provider's name."""
-        if installed:
-            return {}
-        return {name: self._bootstrap_plan(name).provider.name for name in self._bootstrap_methods(app)}
-
-    def _ordered_defined_methods_for_status(self, app: App, installed: bool) -> list[str]:
-        if installed:
-            return self._ordered_defined_uninstall_methods(app)
-        return self._ordered_defined_methods(app)
-
-    def _available_method_names_for_status(self, app: App, installed: bool) -> set[str]:
-        if installed:
-            return self._available_uninstall_method_names(app)
-        return self._available_method_names(app)
-
-    def _custom_method_names_for_status(self, app: App, installed: bool) -> set[str]:
-        if installed:
-            return set(app.uninstallers)
-        return set(app.installers)
-
     def _ordered_available_uninstall_methods(self, app: App) -> list[str]:
         available = self._available_uninstall_methods(app)
         available_managers = set(available['managers'])
@@ -2068,6 +1590,88 @@ class AppInventory:
     def _select_uninstall_method(self, app: App) -> str | None:
         methods = self._ordered_available_uninstall_methods(app)
         return methods[0] if methods else None
+
+    def uninstall_choice(self, app: App) -> MethodChoice:
+        """Return the method ``aplet uninstall`` would use for ``app`` now, without running anything.
+
+        In order: the recorded package manager (``None`` with a reason when
+        that manager is unavailable on this host); a refusal when the app was
+        installed through a custom installer from another layer than the one
+        defining it now; the recorded custom uninstaller; then the first
+        available uninstall method in preference order.
+        """
+        record = self._state.record(app.name)
+        if record is not None and record.installed and record.via_manager:
+            reason = self._recorded_manager_unavailable(record)
+            if reason is not None:
+                return MethodChoice(None, recorded=True, reason=reason)
+            return MethodChoice(record.method, recorded=True)
+        if record is not None and record.installed and record.method is not None and record.source is not None:
+            if record.source != app.source:
+                return MethodChoice(None, recorded=True, reason=(
+                    f"installed from '{record.source}' through '{record.method}', "
+                    f"but is now defined by '{app.source}'; no uninstaller was run"
+                ))
+            if record.method in app.uninstallers:
+                return MethodChoice(record.method, recorded=True)
+        method = self._select_uninstall_method(app)
+        if method is None:
+            return MethodChoice(None, reason='no uninstallation method on this host')
+        return MethodChoice(method)
+
+    def install_choice(self, app: App) -> MethodChoice:
+        """Return the method ``aplet install APP`` would use for ``app`` now, without running anything.
+
+        The version is the one such an install would request (see
+        :meth:`effective_version`). A manager Aplet must install first is
+        returned with its :class:`BootstrapPlan`.
+        """
+        method, bootstrap = self._select_install_plan(app, version_name=self.effective_version(app).name)
+        if method is None:
+            return MethodChoice(None, reason='no installation method on this host')
+        return MethodChoice(method, bootstrap=bootstrap)
+
+    def method_overview(self, app: App, installed: bool) -> tuple[MethodChoice, list[str], list[str], dict[str, str]]:
+        """Summarize the methods of ``app`` as listings show them.
+
+        For an installed app every value describes uninstall methods;
+        otherwise install methods.
+
+        Returns:
+            ``(choice, methods, unavailable, bootstrap)``: the method Aplet
+            would use now (:meth:`uninstall_choice` or :meth:`install_choice`);
+            the methods usable on this host in preference order, starting with
+            the chosen one (managers Aplet can install first included); the
+            other defined methods; and each manager Aplet would install first,
+            mapped to the name of its provider app.
+        """
+        if installed:
+            choice = self.uninstall_choice(app)
+            defined = self._ordered_defined_uninstall_methods(app)
+            usable = self._available_uninstall_method_names(app)
+            bootstrap: dict[str, str] = {}
+        else:
+            choice = self.install_choice(app)
+            defined = self._ordered_defined_methods(app)
+            bootstrap = {name: self._bootstrap_plan(name).provider.name for name in self._bootstrap_methods(app)}
+            usable = self._available_method_names(app) | set(bootstrap)
+        methods = [name for name in defined if name in usable]
+        if choice.method is not None:
+            methods = [choice.method, *(name for name in methods if name != choice.method)]
+        unavailable = [name for name in defined if name not in methods]
+        return choice, methods, unavailable, bootstrap
+
+    def _recorded_manager_unavailable(self, record: InstallRecord) -> str | None:
+        """Explain why the manager recorded in ``record`` cannot run on this host, or return ``None``."""
+        manager = _get_managers().get(record.method)
+        if manager is None or manager.available_on_host():
+            return None
+        reason_for = getattr(manager, 'unavailable_reason', None)
+        reason = (reason_for() if reason_for is not None else None) or 'it is not on the PATH'
+        return (
+            f"installed through '{record.method}', which is unavailable ({reason}). "
+            f"If it is installed, open a new shell or add its directory to PATH, then rerun the command"
+        )
 
     def _bootstrap_plan(self, manager_name: str, visiting: tuple[str, ...] = ()) -> BootstrapPlan:
         """Tell whether ``manager_name`` can be installed before it is used (see :class:`BootstrapPlan`).
@@ -3250,22 +2854,14 @@ class AppInventory:
                 logger.success(f"Removed '{app.name}'")
             return status
 
-        selected_method = None
-        if record is not None and record.installed and record.method is not None and record.source is not None:
-            if record.source != app.source:
-                reason = (
-                    f"installed from '{record.source}' through '{record.method}', "
-                    f"but is now defined by '{app.source}'; no uninstaller was run"
-                )
-                logger.error(f"'{app.name}' was {reason}")
-                return Status(SCRIPT_ERROR, reason)
-            if record.method in app.uninstallers:
-                selected_method = record.method
+        choice = self.uninstall_choice(app)
+        selected_method = choice.method
         if selected_method is None:
-            selected_method = self._select_uninstall_method(app)
-        if selected_method is None:
-            logger.error(f"No uninstallation method available for '{app.name}' on this host")
-            return Status(SCRIPT_ERROR, 'no uninstallation method on this host')
+            if choice.recorded:
+                logger.error(f"'{app.name}' was {choice.reason}")
+            else:
+                logger.error(f"No uninstallation method available for '{app.name}' on this host")
+            return Status(SCRIPT_ERROR, choice.reason)
         if venv is not None and selected_method != 'pip':
             self._warn_ignored_venv(selected_method, warned_methods)
         if selected_method in app.managers:
@@ -3302,14 +2898,8 @@ class AppInventory:
         installed by a bootstrap, in a shell whose ``PATH`` does not include
         it yet), nothing runs and the reason is reported.
         """
-        manager = _get_managers().get(record.method)
-        if manager is not None and not manager.available_on_host():
-            reason_for = getattr(manager, 'unavailable_reason', None)
-            reason = (reason_for() if reason_for is not None else None) or 'it is not on the PATH'
-            short = (
-                f"installed through '{record.method}', which is unavailable ({reason}). "
-                f"If it is installed, open a new shell or add its directory to PATH, then rerun the command"
-            )
+        short = self._recorded_manager_unavailable(record)
+        if short is not None:
             logger.error(f"'{app_name}' was {short}")
             return Status(SCRIPT_ERROR, short)
         if venv is not None and record.method != 'pip':

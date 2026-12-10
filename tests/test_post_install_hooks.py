@@ -196,20 +196,25 @@ class TestInstallFlow:
         assert calls == []
 
 
+def details(modules, app, api=None):
+    """Return the plain detail block of ``app`` as ``aplet inv list --details`` shows it."""
+    listing = modules.main.listing
+    api = api or modules.inventory.AppInventory()
+    return listing.detail_block(listing.build_view(api, app)).plain
+
+
 class TestListing:
     def test_details_list_app_and_manager_hooks(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.managers.ut.Display, 'supports_color', lambda: False)
         app = modules.inventory.App('demo')
         app.add_post_install(script(modules, 'linux'))
         app.add_manager_post_install('gitnest', script(modules, 'linux'))
         app.add_manager_post_install('gitnest', script(modules, 'win'))
 
-        assert '  - post_install: linux, gitnest/linux, gitnest/win\n' in app.inventory_details()
+        assert '  post_install  linux, gitnest/linux, gitnest/win\n' in details(modules, app)
 
     def test_details_show_none_without_hooks(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.managers.ut.Display, 'supports_color', lambda: False)
 
-        assert '  - post_install: None\n' in modules.inventory.App('demo').inventory_details()
+        assert '  post_install  none\n' in details(modules, modules.inventory.App('demo'))
 
 
 class TestBundledInventories:

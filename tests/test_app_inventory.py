@@ -364,7 +364,7 @@ class TestAppInventory:
         else:
             raise AssertionError('Expected self dependency to fail')
 
-    def test_list_apps_detailed_uses_runtime_preference_order(self, modules, monkeypatch):
+    def test_method_overview_uses_runtime_preference_order(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
         app = modules.inventory.App('demo', preference=['flatpak', 'arch'])
         app.add_manager('brew', candidate='--cask demo')
@@ -387,9 +387,11 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew', 'flatpak'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
 
-        assert api.list_apps(detailed=True) == ['demo (flatpak, x:arch, brew, x:linux)']
+        choice, methods, unavailable, _ = api.method_overview(app, installed=False)
 
-    def test_list_apps_detailed_marks_unavailable_apps(self, modules, monkeypatch):
+        assert (choice.method, methods, unavailable) == ('flatpak', ['flatpak', 'arch', 'brew', 'linux'], [])
+
+    def test_method_overview_without_usable_method(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
         app = modules.inventory.App('demo')
         app.add_manager('brew', candidate='--cask demo')
@@ -397,7 +399,9 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['apt'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
 
-        assert api.list_apps(detailed=True) == ['demo (installation unavailable)']
+        choice, methods, unavailable, _ = api.method_overview(app, installed=False)
+
+        assert (choice.method, methods, unavailable) == (None, [], ['brew'])
 
     def test_parse_app_item_builds_app_from_single_inventory_entry(self, modules):
         api = modules.inventory.AppInventory()
@@ -431,30 +435,6 @@ class TestAppInventory:
         assert app.probes['brew'] is None
         assert [action.type for action in app.probes['linux'].actions] == ['cmd']
 
-    def test_inventory_details_include_category_and_tags(self, modules):
-        app = modules.inventory.App(
-            'demo',
-            category=['dev', 'editors'],
-            tags=['favorite', 'cli'],
-            preference=['brew'],
-        )
-        app.add_manager('brew', candidate='--cask demo')
-
-        assert app.inventory_details() == (
-            'demo\n'
-            '  - versions: latest (default)\n'
-            '  - managers: brew\n'
-            '  - installers: None\n'
-            '  - uninstallers: None\n'
-            '  - post_install: None\n'
-            '  - probes: None\n'
-            '  - dependencies: None\n'
-            '  - provides: None\n'
-            '  - preference: brew\n'
-            '  - category: dev > editors\n'
-            '  - tags: favorite, cli'
-        )
-
     def test_search_apps_matches_partial_name_category_prefix_and_tags(self, modules):
         api = modules.inventory.AppInventory()
         first = modules.inventory.App('httpie', category=['dev', 'cli'], tags=['favorite'])
@@ -480,161 +460,6 @@ class TestAppInventory:
 
         assert [app.name for app in api.search_apps(names=['http'], tags=['favorite'])] == ['httpie', 'http-server', 'vlc']
         assert [app.name for app in api.search_apps(names=['http'], tags=['favorite'], exclusive=True)] == ['httpie']
-
-    def test_build_category_tree_groups_apps_and_uncategorized(self, modules):
-        api = modules.inventory.AppInventory()
-        api.add_app(modules.inventory.App('httpie', category=['dev', 'cli']))
-        api.add_app(modules.inventory.App('zed', category=['dev', 'editors']))
-        api.add_app(modules.inventory.App('helix', category=['dev', 'editors']))
-        api.add_app(modules.inventory.App('vlc', category=['media']))
-        api.add_app(modules.inventory.App('misc-tool'))
-
-        tree = api.build_category_tree()
-
-        assert sorted(tree['categories']) == ['dev', 'media']
-        assert tree['categories']['dev']['total_apps'] == 3
-        assert tree['categories']['dev']['children']['editors']['total_apps'] == 2
-        assert tree['categories']['media']['total_apps'] == 1
-        assert tree['uncategorized_total_apps'] == 1
-        assert tree['total_apps'] == 5
-        assert sorted(tree['categories']['dev']['children']) == ['cli', 'editors']
-        assert [app.name for app in tree['categories']['dev']['children']['cli']['apps']] == ['httpie']
-        assert [app.name for app in tree['categories']['dev']['children']['editors']['apps']] == ['helix', 'zed']
-        assert [app.name for app in tree['categories']['media']['apps']] == ['vlc']
-        assert [app.name for app in tree['uncategorized']] == ['misc-tool']
-
-    def test_render_category_tree_uses_counts_and_custom_annotations(self, modules):
-        api = modules.inventory.AppInventory()
-        api.add_app(modules.inventory.App('docker', category=['dev', 'containers']))
-        api.add_app(modules.inventory.App('httpie', category=['dev', 'cli']))
-        custom_app = modules.inventory.App('script-tool')
-        custom_app.add_installer(
-            modules.runners.Script.from_data(
-                'linux',
-                [{'cmd': ['echo demo']}],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        api.add_app(custom_app)
-        api.add_app(modules.inventory.App('misc-tool'))
-
-        tree = api.render_category_tree()
-
-        assert tree.label.plain == 'apps (4)'
-        assert [child.label.plain for child in tree.children] == ['dev (2)', 'uncategorized (2)']
-        assert [child.label.plain for child in tree.children[0].children] == ['cli (1)', 'containers (1)']
-        assert [child.label.plain for child in tree.children[0].children[0].children] == ['httpie']
-        assert [child.label.plain for child in tree.children[0].children[1].children] == ['docker']
-        assert [child.label.plain for child in tree.children[1].children] == ['misc-tool', 'script-tool [custom]']
-
-    def test_render_category_tree_can_show_tags_and_methods(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('httpie', category=['dev', 'cli'], tags=['cli', 'http'])
-        app.add_manager('brew', candidate='httpie')
-        api.add_app(app)
-        custom_app = modules.inventory.App('script-tool', category=['dev', 'cli'], tags=['automation'])
-        custom_app.add_installer(
-            modules.runners.Script.from_data(
-                'linux',
-                [{'cmd': ['echo demo']}],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        api.add_app(custom_app)
-        unavailable = modules.inventory.App('offline-tool', category=['dev', 'cli'])
-        unavailable.add_manager('brew', candidate='offline-tool')
-        api.add_app(unavailable)
-        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-
-        tree = api.render_category_tree(show_tags=True, show_methods=True)
-
-        leaves = [child.label.plain for child in tree.children[0].children[0].children]
-        assert leaves == [
-            'httpie (brew) [cli, http]',
-            'offline-tool (brew)',
-            'script-tool [custom] (x:linux) [automation]',
-        ]
-
-    def test_render_category_tree_show_methods_marks_unavailable_apps(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('demo', category=['dev'])
-        app.add_manager('brew', candidate='demo')
-        api.add_app(app)
-        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['apt'])
-        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-
-        tree = api.render_category_tree(show_methods=True)
-
-        assert [child.label.plain for child in tree.children[0].children] == ['demo (installation unavailable)']
-
-    def test_render_category_tree_show_methods_uses_uninstall_methods_for_installed_apps(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('demo', category=['dev'], installed=True, preference=['linux', 'brew'])
-        app.add_manager('brew', candidate='demo')
-        app.add_installer(
-            modules.runners.Script.from_data(
-                'arch',
-                [{'cmd': ['echo install demo']}],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        app.add_uninstaller(
-            modules.runners.Script.from_data(
-                'linux',
-                [{'cmd': ['echo remove demo']}],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        api.add_app(app)
-        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
-
-        tree = api.render_category_tree(show_methods=True)
-
-        assert [child.label.plain for child in tree.children[0].children] == ['demo (x:linux, brew)']
-
-    def test_render_category_tree_show_methods_marks_uninstall_unavailable_for_installed_apps(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        app = modules.inventory.App('demo', category=['dev'], installed=True)
-        app.add_installer(
-            modules.runners.Script.from_data(
-                'linux',
-                [{'cmd': ['echo install demo']}],
-                allowed_manager_actions=modules.managers.IMPLEMENTED,
-            )
-        )
-        api.add_app(app)
-        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-
-        tree = api.render_category_tree(show_methods=True)
-
-        assert [child.label.plain for child in tree.children[0].children] == ['demo [custom] (uninstall unavailable)']
-
-    def test_render_category_tree_reuses_installed_state_per_app(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        demo = modules.inventory.App('demo', category=['dev'])
-        demo.add_manager('brew', candidate='demo')
-        tool = modules.inventory.App('tool', category=['dev'])
-        tool.add_manager('brew', candidate='tool')
-        api.add_app(demo)
-        api.add_app(tool)
-        monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
-        monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux'})
-
-        calls = {'demo': 0, 'tool': 0}
-
-        def fake_is_app_installed(app):
-            calls[app.name] += 1
-            return app.name == 'demo'
-
-        monkeypatch.setattr(api, 'is_app_installed', fake_is_app_installed)
-
-        tree = api.render_category_tree(show_methods=True, show_installed=True)
-
-        assert [child.label.plain for child in tree.children[0].children] == ['demo (brew)', 'tool (brew)']
-        assert calls == {'demo': 1, 'tool': 1}
 
     def test_is_app_installed_checks_available_manager_methods(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -719,68 +544,6 @@ class TestAppInventory:
 
         assert api.is_app_installed(app) is True
         assert calls == ['demo', 'demo-cli']
-
-    def test_build_tag_groups_sorts_tags_and_collects_untagged(self, modules):
-        api = modules.inventory.AppInventory()
-        api.add_app(modules.inventory.App('brave', tags=['browser', 'gui']))
-        api.add_app(modules.inventory.App('firefox', tags=['browser']))
-        api.add_app(modules.inventory.App('tmux', tags=['cli']))
-        api.add_app(modules.inventory.App('misc-tool'))
-
-        groups = api.build_tag_groups()
-
-        assert sorted(groups['tags']) == ['browser', 'cli', 'gui']
-        assert [app.name for app in groups['tags']['browser']] == ['brave', 'firefox']
-        assert [app.name for app in groups['tags']['cli']] == ['tmux']
-        assert [app.name for app in groups['tags']['gui']] == ['brave']
-        assert [app.name for app in groups['untagged']] == ['misc-tool']
-
-    def test_render_tag_groups_renders_panels_with_counts(self, modules):
-        api = modules.inventory.AppInventory()
-        api.add_app(modules.inventory.App('brave', tags=['browser', 'gui']))
-        api.add_app(modules.inventory.App('firefox', tags=['browser']))
-        api.add_app(modules.inventory.App('misc-tool'))
-
-        renderable = api.render_tag_groups()
-        panels = list(renderable.renderables)
-
-        assert [panel.title.plain for panel in panels] == ['browser (2)', 'gui (1)', 'untagged (1)']
-        assert [panel.renderable.plain for panel in panels] == [
-            'brave, firefox',
-            'brave',
-            'misc-tool',
-        ]
-
-    def test_render_tag_groups_reuses_installed_state_for_multi_tag_apps(self, modules, monkeypatch):
-        api = modules.inventory.AppInventory()
-        brave = modules.inventory.App('brave', tags=['browser', 'gui'])
-        firefox = modules.inventory.App('firefox', tags=['browser'])
-        api.add_app(brave)
-        api.add_app(firefox)
-
-        calls = {'brave': 0, 'firefox': 0}
-
-        def fake_is_app_installed(app):
-            calls[app.name] += 1
-            return app.name == 'brave'
-
-        monkeypatch.setattr(api, 'is_app_installed', fake_is_app_installed)
-
-        renderable = api.render_tag_groups(show_installed=True)
-        panels = list(renderable.renderables)
-
-        assert [panel.renderable.plain for panel in panels] == ['brave, firefox', 'brave']
-        assert calls == {'brave': 1, 'firefox': 1}
-
-    def test_render_tag_groups_shows_empty_state_when_inventory_has_no_apps(self, modules):
-        api = modules.inventory.AppInventory()
-
-        renderable = api.render_tag_groups()
-        panels = list(renderable.renderables)
-
-        assert len(panels) == 1
-        assert panels[0].title.plain == 'tag-groups (0)'
-        assert panels[0].renderable.plain == '<empty list>'
 
     def test_add_app_warns_on_duplicate_without_force(self, modules, caplog):
         api = modules.inventory.AppInventory()
@@ -1794,9 +1557,9 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
         monkeypatch.setitem(modules.managers.ut.Config.data, 'PREFERENCE', ['custom_installers', 'brew'])
 
-        assert api._ordered_available_methods_for_status(app, installed=True) == ['linux', 'brew']
-        assert api._ordered_defined_methods_for_status(app, installed=True) == ['linux', 'brew']
-        assert api._custom_method_names_for_status(app, installed=True) == {'linux'}
+        choice, methods, unavailable, _ = api.method_overview(app, installed=True)
+
+        assert (choice.method, methods, unavailable) == ('linux', ['linux', 'brew'], [])
 
     def test_status_methods_use_installers_when_app_is_not_installed(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()
@@ -1819,9 +1582,9 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['brew'])
         monkeypatch.setattr(modules.managers.ut.Platform, 'host_install_tokens', lambda: {'linux', 'arch'})
 
-        assert api._ordered_available_methods_for_status(app, installed=False) == ['linux', 'brew']
-        assert api._ordered_defined_methods_for_status(app, installed=False) == ['linux', 'brew']
-        assert api._custom_method_names_for_status(app, installed=False) == {'linux'}
+        choice, methods, unavailable, _ = api.method_overview(app, installed=False)
+
+        assert (choice.method, methods, unavailable) == ('linux', ['linux', 'brew'], [])
 
     def test_available_installers_use_linux_family_tokens_from_id_like(self, modules, monkeypatch):
         api = modules.inventory.AppInventory()

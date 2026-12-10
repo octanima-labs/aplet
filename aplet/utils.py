@@ -1341,7 +1341,7 @@ Config._bind()  # resolve Config.FILE at import; deferred loading keeps this fre
 class IconResolver:
     DEFAULT_APP_ICON = '📦'
     DEFAULT_CATEGORY_ICON = '📁'
-    DEFAULT_TAG_ICON = '🏷️'
+    DEFAULT_TAG_ICON = '🔖'
 
     def __init__(self, overrides: dict | None = None):
         if overrides is None:
@@ -1422,10 +1422,3 @@ class IconResolver:
             return icon
         return self._defaults.get('tag') or None
 
-    def iconify_label(self, icon: str | None, label: str) -> str:
-        if not icon:
-            return label
-        return f'{icon} {label}'
-
-    def iconify_app_label(self, app, label: str) -> str:
-        return self.iconify_label(self.app_icon(app), label)

@@ -55,6 +55,13 @@ class TestFallbacks:
         assert app.effective_commands('pacman') == ['tmux']
 
 
+def details(modules, app, api=None):
+    """Return the plain detail block of ``app`` as ``aplet inv list --details`` shows it."""
+    listing = modules.main.listing
+    api = api or modules.inventory.AppInventory()
+    return listing.detail_block(listing.build_view(api, app)).plain
+
+
 class TestListing:
     def test_detailed_listing_shows_differing_commands(self, modules):
         inventory = load(modules, {
@@ -62,9 +69,8 @@ class TestListing:
             'tmux': {'commands': 'tmux', 'managers': {'pacman': None}},
         })
 
-        assert 'commands' in inventory.get_app('nodejs').inventory_details()
-        assert 'node, npm, npx' in inventory.get_app('nodejs').inventory_details()
-        assert 'commands' not in inventory.get_app('tmux').inventory_details()
+        assert '  commands      node, npm, npx\n' in details(modules, inventory.get_app('nodejs'), inventory)
+        assert 'commands' not in details(modules, inventory.get_app('tmux'), inventory)
 
 
 class TestBundledInventory:

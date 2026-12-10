@@ -11,6 +11,13 @@ def pin(modules, **pins):
     modules.utils.Config.data['VERSIONS'] = dict(pins)
 
 
+def details(modules, app, api=None):
+    """Return the plain detail block of ``app`` as ``aplet inv list --details`` shows it."""
+    listing = modules.main.listing
+    api = api or modules.inventory.AppInventory()
+    return listing.detail_block(listing.build_view(api, app)).plain
+
+
 class TestSetting:
     def test_defaults_to_no_pins(self, modules):
         assert modules.utils.Config.data['VERSIONS'] == {}
@@ -139,7 +146,7 @@ class TestDetailView:
         app = modules.inventory.AppInventory().parse_app_item('nodejs', {'versions': ['lts', '22', '20'], 'default_version': 'lts'})
 
         assert app.versions_label() == 'lts (default), 22, 20 (pinned)'
-        assert '  - versions: lts (default), 22, 20 (pinned)' in app.inventory_details()
+        assert '  versions      lts (default), 22, 20 (pinned)' in details(modules, app)
 
     def test_pinned_undeclared_version_comes_last(self, modules):
         pin(modules, httpie='3.2.4')

@@ -26,7 +26,7 @@ Every app from every layer is listed and installable by name. Dependencies can n
 
 The bundled inventory covers common desktop apps, the package managers Aplet can bootstrap (`pyenv`, `pipx`, `gitnest`, `nodejs`), and command-line tools such as `ripgrep`, `fd`, `bat`, `fzf`, `lazygit`, `neovim`, and `uv`. Its entries list the native managers first (distribution managers, `brew`, `winget`); [gitnest](package-managers.md#gitnest) installs the upstream release only where no native package is available. Run `aplet inv` to see every bundled app and the method Aplet would use on your host.
 
-When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
+When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` (with `--all` for apps that are not installed) shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
 
 - An entry in your user inventory overriding a source is intentional: Aplet reports it when you add it and stays quiet afterwards.
 - Two sources defining the same app, without a user entry, produce a warning on every run naming the winner and the hidden sources. Define the app in your user inventory, or remove a source, to settle it.
@@ -198,7 +198,7 @@ apps:
 - A successful `aplet install` records the app as installed, together with the layer and method used, the version name installed, and the version value the method received (fixed, resolved, or the manager's value). A manager installing its newest version receives no value, so none is recorded. A successful `aplet uninstall` records it as not installed.
 - Entries are keyed by app name and apply to whichever layer currently defines that name, so moving a definition between layers keeps its recorded state.
 - `aplet uninstall` follows the recorded method: a package-manager install is removed with the recorded package and settings; a custom-installer install runs the uninstaller of the same name only while the same layer still defines the app. Without a recorded method, the uninstall method is selected from the current definition.
-- An app recorded as installed that no layer defines is **orphaned**. Orphans appear in every `aplet inv list` view. Orphans installed through a package manager can still be uninstalled; the others are reported and left untouched.
+- An app recorded as installed that no layer defines is **orphaned**. `aplet inv list` names orphans after the listing, and `aplet inv list --json` reports them in `result.orphans`. Orphans installed through a package manager can still be uninstalled; the others are reported and left untouched.
 - A recorded value takes precedence over detection. Without one, Aplet falls back to probes, manager queries, and `PATH` lookup. `aplet install -f` still bypasses the installed check.
 - The file is machine-written. If it cannot be parsed, Aplet warns, names the file, and continues as if no state were recorded.
 
