@@ -1,6 +1,8 @@
 ### APLET INVENTORY ###
 apps:
   git:
+    description: Distributed version control system.
+    homepage: https://git-scm.com
     category: [development, version-control]
     tags: [essential, cli]
     managers:
@@ -13,6 +15,8 @@ apps:
       winget:
         candidate: Git.Git
   pyenv:
+    description: Install and switch between multiple Python versions.
+    homepage: https://github.com/pyenv/pyenv
     candidate: pyenv
     category: [development, python, runtimes]
     tags: [python, cli]
@@ -165,6 +169,8 @@ apps:
             & $pyenv install 3.14
             & $pyenv global 3.14
   pipx:
+    description: Install and run Python applications in isolated environments.
+    homepage: https://pipx.pypa.io
     candidate: pipx
     category: [development, python, tooling]
     tags: [python, cli, essential]
@@ -192,12 +198,16 @@ apps:
           $entries = @([Environment]::GetEnvironmentVariable('PATH', 'User') -split ';' | Where-Object { $_ })
           if ($entries -notcontains $scripts) { [Environment]::SetEnvironmentVariable('PATH', (@($entries) + $scripts) -join ';', 'User') }
   gitnest:
+    description: Install apps from release assets on GitHub, GitLab and other forges.
+    homepage: https://github.com/octanima-labs/gitnest
     candidate: gitnest
     category: [development, tooling]
     tags: [cli, release-assets]
     managers:
       pipx:
   nodejs:
+    description: JavaScript runtime built on the V8 engine, shipped with npm.
+    homepage: https://nodejs.org
     candidate: nodejs
     commands: [node, npm, npx]
     provides:
@@ -232,6 +242,8 @@ apps:
           - "irm https://community.chocolatey.org/install.ps1|iex"
         - choco: nodejs-lts
   yay:
+    description: AUR helper and pacman wrapper for Arch Linux.
+    homepage: https://github.com/Jguer/yay
     dependencies:
     - git
     candidate: yay
@@ -245,6 +257,8 @@ apps:
         - git clone https://aur.archlinux.org/yay-bin.git ~/.local/share/yay-bin
         - cd ~/.local/share/yay-bin && makepkg -si
   flatpak:
+    description: Sandboxed desktop application distribution for Linux.
+    homepage: https://flatpak.org
     candidate: flatpak
     category: [system, package-management, universal]
     tags: [cross-platform, sandboxed, cli]
@@ -255,6 +269,8 @@ apps:
       ubuntu_debian:
         - apt: flatpak gnome-software-plugin-flatpak
   snap:
+    description: Canonical's universal Linux package system with automatic updates.
+    homepage: https://snapcraft.io
     candidate: snapd
     category: [system, package-management, universal]
     tags: [cross-platform, sandboxed, cli]
@@ -269,6 +285,8 @@ apps:
         - sudo systemctl enable --now snapd.socket
         - sudo systemctl enable --now snapd.apparmor.service # Confinement (app sandboxing)
   winget-client:
+    description: PowerShell module for the Windows Package Manager (WinGet).
+    homepage: https://www.powershellgallery.com/packages/Microsoft.WinGet.Client
     # WinGet's PowerShell module. Aplet uses it, when installed, to check all the
     # WinGet apps of a listing in one query instead of one winget call per app.
     candidate: winget-client
@@ -298,6 +316,8 @@ apps:
           }
           exit 1
   flameshot:
+    description: Screenshot tool with built-in annotation and upload.
+    homepage: https://flameshot.org
     candidate: flameshot
     category: [productivity, utilities, screenshots]
     tags: [gui, desktop]
@@ -311,6 +331,8 @@ apps:
       winget:
         candidate: Flameshot.Flameshot
   sublime-text:
+    description: Fast, lightweight text and code editor.
+    homepage: https://www.sublimetext.com
     # wiki: https://www.sublimetext.com/docs/linux_repositories.html
     candidate: sublime-text
     commands: subl
@@ -345,6 +367,8 @@ apps:
         candidate: SublimeHQ.SublimeText.4
     installers:
   docker:
+    description: Build, share and run applications in containers.
+    homepage: https://www.docker.com
     candidate: docker
     category: [development, containers]
     tags: [container, cli, devops]
@@ -405,6 +429,8 @@ apps:
           - sudo systemctl enable --now docker.socket
           - sudo usermod -aG docker $(whoami)
   httpie:
+    description: Human-friendly command-line HTTP client for testing APIs.
+    homepage: https://httpie.io
     candidate: httpie
     commands: [http, https]
     category: [development, api, clients]
@@ -416,12 +442,16 @@ apps:
         candidate: httpie
     dependencies: ['pipx']
   rich: # Beautiful CLI interfaces
+    description: Python library for rich text, tables and progress bars in the terminal.
+    homepage: https://github.com/Textualize/rich
     candidate: rich
     category: [development, python, libraries]
     tags: [python, tui, library]
     managers:
       pip:
   pyyaml:
+    description: YAML parser and emitter for Python.
+    homepage: https://pyyaml.org
     candidate: pyyaml
     category: [development, python, libraries]
     tags: [python, yaml, library]
@@ -429,12 +459,16 @@ apps:
       pip: 
         candidate: PyYAML
   beautiful-soup:
+    description: Python library for parsing HTML and XML and extracting data from it.
+    homepage: https://www.crummy.com/software/BeautifulSoup/
     candidate: beautifulsoup4
     category: [development, python, libraries]
     tags: [python, html, scraping]
     managers:
       pip:
   niri:
+    description: Scrollable-tiling Wayland compositor.
+    homepage: https://github.com/YaLTeR/niri
     candidate: niri
     category: [system, desktop, compositors]
     tags: [wayland, tiling, gui]
@@ -456,6 +490,8 @@ apps:
       - cmd:
         - 'systemctl --user add-wants niri.service dms'
   steam:
+    description: Valve's game store and launcher.
+    homepage: https://store.steampowered.com
     candidate: steam
     category: [gaming, launchers]
     tags: [gui, gaming, desktop]
@@ -466,6 +502,8 @@ apps:
       flatpak:
         candidate: com.valvesoftware.Steam
   tmux:
+    description: 'Terminal multiplexer: split panes and keep sessions running after you disconnect.'
+    homepage: https://github.com/tmux/tmux
     candidate: tmux
     category: [development, terminal, multiplexers]
     tags: [cli, terminal, essential]
@@ -479,6 +517,8 @@ apps:
   # Release-asset CLIs: native managers first; gitnest installs the upstream
   # build where no native package exists (see the gitnest manager docs).
   ripgrep:
+    description: Fast recursive search that respects .gitignore.
+    homepage: https://github.com/BurntSushi/ripgrep
     candidate: ripgrep
     commands: rg
     category: [development, terminal, search]
@@ -495,6 +535,8 @@ apps:
         candidate: github/BurntSushi/ripgrep
         links: [rg]
   fd:
+    description: Simple, fast alternative to find.
+    homepage: https://github.com/sharkdp/fd
     # Debian and Ubuntu name the apt binary 'fdfind'.
     candidate: fd
     category: [development, terminal, search]
@@ -513,6 +555,8 @@ apps:
         candidate: github/sharkdp/fd
         links: [fd]
   bat:
+    description: cat clone with syntax highlighting and Git integration.
+    homepage: https://github.com/sharkdp/bat
     # Debian and Ubuntu name the apt binary 'batcat'.
     candidate: bat
     category: [development, terminal, viewers]
@@ -529,6 +573,8 @@ apps:
         candidate: github/sharkdp/bat
         links: [bat]
   lazygit:
+    description: Simple terminal UI for git commands.
+    homepage: https://github.com/jesseduffield/lazygit
     # Not packaged by Debian or Ubuntu: gitnest installs it there.
     candidate: lazygit
     category: [development, version-control]
@@ -544,6 +590,8 @@ apps:
         candidate: github/jesseduffield/lazygit
         links: [lazygit]
   fzf:
+    description: Command-line fuzzy finder.
+    homepage: https://github.com/junegunn/fzf
     candidate: fzf
     category: [development, terminal, search]
     tags: [cli, tui, fuzzy-finder]
@@ -561,6 +609,8 @@ apps:
         asset_name: ['^.msi']
         links: [fzf]
   neovim:
+    description: Hyperextensible Vim-based text editor.
+    homepage: https://neovim.io
     # No gitnest entry: the Windows zip needs the VC++ runtime, which gitnest
     # does not install. Every supported platform packages neovim natively.
     candidate: neovim
@@ -576,6 +626,8 @@ apps:
       winget:
         candidate: Neovim.Neovim
   uv:
+    description: Fast Python package and project manager written in Rust.
+    homepage: https://docs.astral.sh/uv/
     # Published on PyPI, so pipx rather than gitnest.
     candidate: uv
     commands: [uv, uvx]
@@ -587,6 +639,8 @@ apps:
       winget:
         candidate: astral-sh.uv
   joplin:
+    description: Open-source note-taking app with Markdown and sync.
+    homepage: https://joplinapp.org
     candidate: joplin
     category: [productivity, notes]
     tags: [gui, markdown, sync]
@@ -613,6 +667,8 @@ apps:
       - cmd:
         - 'wget -O - https://raw.githubusercontent.com/laurent22/joplin/dev/Joplin_install_and_update.sh | bash'
   opencode:
+    description: AI coding agent for the terminal.
+    homepage: https://opencode.ai
     candidate: opencode
     category: [development, ai, tools]
     tags: [cli, ai, coding]
@@ -631,6 +687,8 @@ apps:
       - cmd:
         - curl -fsSL https://opencode.ai/install | bash
   vscode:
+    description: Microsoft's extensible code editor.
+    homepage: https://code.visualstudio.com
     candidate: code
     commands: code
     category: [development, editors]
@@ -650,6 +708,8 @@ apps:
         classic: true
     installers:
   openspec:
+    description: Spec-driven development workflow for AI coding assistants.
+    homepage: https://github.com/Fission-AI/OpenSpec
     candidate: openspec
     category: [development, ai, tools]
     tags: [cli, ai, specification]
@@ -659,6 +719,8 @@ apps:
     installers:
     dependencies: ['nodejs']
   pycharm:
+    description: JetBrains IDE for Python.
+    homepage: https://www.jetbrains.com/pycharm/
     candidate: pycharm-ce
     commands: pycharm
     category: [development, ide, python]
@@ -674,6 +736,8 @@ apps:
       brew:
     installers:
   keepassxc:
+    description: Cross-platform offline password manager.
+    homepage: https://keepassxc.org
     candidate: keepassxc
     category: [security, password-managers]
     tags: [gui, desktop, encryption]
@@ -690,6 +754,8 @@ apps:
       brew:
     installers:
   krita:
+    description: Open-source digital painting program.
+    homepage: https://krita.org
     candidate: krita
     category: [media, graphics, drawing]
     tags: [gui, art, creative]
@@ -703,6 +769,8 @@ apps:
       brew:
     installers:
   brave:
+    description: Privacy-focused web browser that blocks ads and trackers.
+    homepage: https://brave.com
     candidate: brave
     category: [internet, browsers]
     tags: [gui, browser, privacy]
@@ -724,6 +792,8 @@ apps:
         - cmd:
           - 'curl -fsS https://dl.brave.com/install.sh | sh'
   firefox:
+    description: Mozilla's open-source web browser.
+    homepage: https://www.mozilla.org/firefox/
     candidate: firefox
     category: [internet, browsers]
     tags: [gui, browser, essential]
@@ -739,6 +809,8 @@ apps:
         candidate: Mozilla.Firefox
     installers:
   obs:
+    description: Open-source software for video recording and live streaming.
+    homepage: https://obsproject.com
     candidate: obs-studio
     commands: obs
     category: [media, video, streaming]

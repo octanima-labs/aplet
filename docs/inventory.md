@@ -6,6 +6,8 @@ Aplet inventories are YAML files with an Aplet inventory header and an `apps` ma
 ### APLET INVENTORY ###
 apps:
   firefox:
+    description: Mozilla's open-source web browser.
+    homepage: https://www.mozilla.org/firefox/
     candidate: firefox
     category: [internet, browsers]
     tags: [gui, browser, popular]
@@ -41,6 +43,8 @@ A broken layer does not stop Aplet:
 
 Supported top-level app fields include:
 
+- `description`: What the app is, as text. Keep it short: one sentence, or up to about three lines with a YAML block (`|`). Line breaks are kept; leading and trailing blank space is dropped. `aplet inv show` and `--details` show it first.
+- `homepage`: The app's web page or source repository, as an absolute `http://` or `https://` URL (for example `https://github.com/jesseduffield/lazygit`). Terminals that support links make it clickable.
 - `candidate`: Default package, executable, or manager target. Defaults to the inventory app name.
 - `preference`: Per-app install method preference tokens.
 - `category`: Hierarchical category path as a YAML list.
@@ -55,6 +59,16 @@ Supported top-level app fields include:
 - `uninstallers`: Custom uninstaller scripts.
 - `post_install`: Scripts that run after any successful install method. See [Install Hooks](#install-hooks).
 - `probes`: Read-only checks used to detect whether an app is already installed.
+
+An entry whose `description` is blank or whose `homepage` is not such a URL is skipped with a warning naming the app and field; the rest of the inventory still loads.
+
+```yaml
+  lazygit:
+    description: |
+      Simple terminal UI for git commands.
+      Stage hunks, rebase and resolve conflicts from one screen.
+    homepage: https://github.com/jesseduffield/lazygit
+```
 
 Install state is not an inventory field. See [Install State](#install-state).
 

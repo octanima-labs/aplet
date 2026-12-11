@@ -248,10 +248,12 @@ aplet inv list | wc -l              # number of installed apps
 aplet inv list --all | cut -f2      # every app name
 ```
 
-`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, and `overrides` when the definition hides other inventories. Empty values show `none`.
+`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `description` and `homepage` when the inventory declares them, `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, and `overrides` when the definition hides other inventories. Empty values show `none`.
 
 ```text
 git
+  description   Distributed version control system.
+  homepage      https://git-scm.com
   installed     yes
   method        pacman (recorded)
   methods       pacman, gitnest
@@ -267,7 +269,7 @@ aplet inv search -n code --show-tags
 aplet inv search -d -n sublime
 ```
 
-With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, and `package`.
+With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `description` and `homepage` (`null` when not declared), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, and `package`.
 
 Options removed in this release, and what replaces them:
 

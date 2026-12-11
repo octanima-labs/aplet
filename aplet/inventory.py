@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from urllib.parse import urlsplit
 import yaml
 
 from .outcomes import BOOTSTRAP, DEPENDENCY, REQUESTED, AppResult, Outcome, RunResult
@@ -398,6 +399,10 @@ class App:
         commands: Executables the app puts on the ``PATH`` (``commands`` in
             the inventory), or ``None`` when the entry declares none; see
             :meth:`effective_commands`.
+        description: What the app is, in one or a few lines, or ``None``
+            when the entry declares none.
+        homepage: The app's web page or source repository as an absolute
+            ``http(s)`` URL, or ``None`` when the entry declares none.
 
     Install hooks have distinct scopes: a custom installer is an install
     method of its own, :attr:`manager_post_install` holds steps that run only
@@ -427,6 +432,8 @@ class App:
         dependencies: list[str] | None = None,
         provides: list[str] | None = None,
         commands: list[str] | None = None,
+        description: str | None = None,
+        homepage: str | None = None,
     ):
         if installed is not None and not isinstance(installed, bool):
             raise TypeError("[-] App 'installed' must be true, false, or null")
@@ -444,6 +451,8 @@ class App:
         self.dependencies: list[str] = normalized_dependencies
         self.provides: list[str] = _dedupe_preserve_order(list(provides or []))
         self.commands: list[str] | None = _dedupe_preserve_order(list(commands)) if commands else None
+        self.description: str | None = description
+        self.homepage: str | None = homepage
         self.source: str | None = None
         self.hidden_sources: list[str] = []
         self.versions: dict[str, VersionSpec] = {}
@@ -925,6 +934,44 @@ class AppInventory:
                 )
         return [item.strip() for item in value]
 
+    @staticmethod
+    def _normalize_description(name: str, value) -> str | None:
+        """Validate ``description``: non-blank text, stripped, with its line breaks kept.
+
+        Raises:
+            TypeError: The value is not a string.
+            ValueError: The value holds only blank space.
+        """
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TypeError(f"[-] Inventory entry '{name}' field 'description' must be text")
+        text = value.strip()
+        if not text:
+            raise ValueError(f"[-] Inventory entry '{name}' field 'description' is blank")
+        return text
+
+    @staticmethod
+    def _normalize_homepage(name: str, value) -> str | None:
+        """Validate ``homepage``: an absolute ``http://`` or ``https://`` URL with a host and no spaces.
+
+        Raises:
+            TypeError: The value is not a string.
+            ValueError: The value is not such a URL.
+        """
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TypeError(f"[-] Inventory entry '{name}' field 'homepage' must be a URL")
+        url = value.strip()
+        parts = urlsplit(url)
+        if parts.scheme not in ('http', 'https') or not parts.netloc or any(char.isspace() for char in url):
+            raise ValueError(
+                f"[-] Inventory entry '{name}' field 'homepage' must be an absolute http:// or https:// URL; "
+                f"got {value!r}"
+            )
+        return url
+
     def _validate_app_dependencies(self, app: App) -> None:
         for dependency in app.dependencies:
             if dependency == app.name:
@@ -957,6 +1004,9 @@ class AppInventory:
     def parse_app_item(self, name: str, data: dict) -> App:
         """Validate one inventory entry and return it as an :class:`App`.
 
+        Optional descriptive fields are checked too: ``description`` must be
+        non-blank text and ``homepage`` an absolute ``http(s)`` URL.
+
         Raises:
             TypeError: A field has the wrong shape.
             ValueError: A field has an invalid value; the message names the
@@ -987,6 +1037,8 @@ class AppInventory:
         dependencies_data = self._normalize_dependencies(data.get('dependencies'))
         provides_data = self._normalize_provides(name, data.get('provides'))
         commands_data = self._normalize_commands(name, data.get('commands'))
+        description = self._normalize_description(name, data.get('description'))
+        homepage = self._normalize_homepage(name, data.get('homepage'))
         if name in dependencies_data:
             raise ValueError(f"[-] Inventory entry '{name}' cannot depend on itself")
         if not isinstance(managers_data, dict):
@@ -1017,6 +1069,8 @@ class AppInventory:
             dependencies=dependencies_data,
             provides=provides_data,
             commands=commands_data,
+            description=description,
+            homepage=homepage,
         )
         app.versions = versions
         app.default_version = default_version

@@ -21,6 +21,7 @@ unavailable methods have their own column, custom installers are written
 
 from dataclasses import dataclass, field
 
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
@@ -41,7 +42,7 @@ NONE = 'none'
 VARIATION_SELECTOR = '️'
 
 DETAIL_KEYS = (
-    'installed', 'record', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
+    'description', 'homepage', 'installed', 'record', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
     'uninstallers', 'post_install', 'probes', 'dependencies', 'provides', 'preference',
     'category', 'tags', 'commands', 'source', 'overrides',
 )
@@ -59,6 +60,8 @@ class AppView:
         name: App name.
         installed: Whether the app is detected as installed on this host.
         managed: Whether Aplet has an install record for the app.
+        description: What the app is, as the inventory declares it, or ``None``.
+        homepage: The app's web page or repository URL, or ``None``.
         method: The method Aplet would use now, or ``None``.
         method_recorded: Whether ``method`` comes from the install record.
         methods: Methods usable on this host, in preference order, starting with ``method``.
@@ -90,6 +93,8 @@ class AppView:
     installed: bool
     managed: bool
     method: str | None
+    description: str | None = None
+    homepage: str | None = None
     method_recorded: bool = False
     methods: tuple[str, ...] = ()
     unavailable_methods: tuple[str, ...] = ()
@@ -164,6 +169,8 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
         installed=installed,
         managed=record is not None and record.installed,
         method=choice.method,
+        description=app.description,
+        homepage=app.homepage,
         method_recorded=choice.recorded and choice.method is not None,
         methods=tuple(methods),
         unavailable_methods=tuple(unavailable),
@@ -346,7 +353,12 @@ def _detail_lines(view: AppView, *, record: bool = False) -> list[tuple[str, Tex
         f"{name} (installs '{view.bootstrap[name]}' first)" if name in view.bootstrap else name
         for name in view.managers
     ]
-    lines = [
+    lines = []
+    if view.description:
+        lines.append(('description', Text(view.description)))
+    if view.homepage:
+        lines.append(('homepage', Text(view.homepage, style=Style(link=view.homepage))))
+    lines += [
         ('installed', Text('yes', style='green') if view.installed else Text('no')),
         *([('record', _record_text(view.record))] if record else []),
         ('method', method),
@@ -378,9 +390,14 @@ def _block(name: Text, lines: list[tuple[str, Text]], icon: str | None = None) -
     if icon:
         block.append(f'{icon} ')
     block.append_text(name)
+    # Further lines of a multi-line value start under the value column.
+    indent = ' ' * (2 + KEY_WIDTH + 2)
     for key, value in lines:
         block.append(f'\n  {key.ljust(KEY_WIDTH)}  ', style='green')
-        block.append_text(value)
+        for index, line in enumerate(value.split('\n', allow_blank=True)):
+            if index:
+                block.append('\n' + (indent if line.plain else ''))
+            block.append_text(line)
     return block
 
 
@@ -490,6 +507,8 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
         'name': view.name,
         'installed': view.installed,
         'managed': view.managed,
+        'description': view.description,
+        'homepage': view.homepage,
         'method': view.method,
         'methods': list(view.methods),
         'unavailable_methods': list(view.unavailable_methods),
