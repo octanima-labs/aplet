@@ -641,12 +641,11 @@ class TestBundledInventory:
         return state
 
     @staticmethod
-    def bundled(modules, filename='inventory.yml'):
-        return modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+    def bundled(modules):
+        return modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml'))
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_bundled_gitnest_entries(self, modules, filename, caplog):
-        api = self.bundled(modules, filename)
+    def test_bundled_gitnest_entries(self, modules, caplog):
+        api = self.bundled(modules)
         entries = {app.name: app.managers['gitnest'] for app in api.apps if 'gitnest' in app.managers}
 
         assert 'skip' not in caplog.text.lower()

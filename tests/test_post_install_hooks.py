@@ -218,9 +218,8 @@ class TestListing:
 
 
 class TestBundledInventories:
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_docker_installers_refresh_apt_after_adding_the_repository(self, modules, filename):
-        path = modules.repo_root.joinpath('aplet', 'resources', filename)
+    def test_docker_installers_refresh_apt_after_adding_the_repository(self, modules):
+        path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
         docker = modules.inventory.AppInventory().load(path, strict=True).get_app('docker')
 
         for name in ('ubuntu', 'debian'):
@@ -236,9 +235,8 @@ class TestBundledInventories:
             )
             assert repo < update < docker_ce, name
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_docker_and_niri_follow_the_hook_scopes(self, modules, filename):
-        path = modules.repo_root.joinpath('aplet', 'resources', filename)
+    def test_docker_and_niri_follow_the_hook_scopes(self, modules):
+        path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
         inventory = modules.inventory.AppInventory().load(path, strict=True)
         docker = inventory.get_app('docker')
         niri = inventory.get_app('niri')

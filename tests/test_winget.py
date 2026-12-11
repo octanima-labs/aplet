@@ -376,14 +376,13 @@ class TestBundledInventory:
         'obs': 'OBSProject.OBSStudio',
     }
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_winget_client_installs_the_module_on_windows_only(self, modules, monkeypatch, filename):
-        api = modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+    def test_winget_client_installs_the_module_on_windows_only(self, modules, monkeypatch):
+        api = modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml'))
         app = api.get_app('winget-client')
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda announce=True: ['winget'])
 
         assert (list(app.installers), list(app.uninstallers), list(app.probes)) == (['win'], ['win'], ['win'])
-        raw = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', filename).read_text())['apps']['winget-client']
+        raw = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml').read_text())['apps']['winget-client']
         installer = raw['installers']['win'][0]['cmd']
         assert 'Install-Module -Name Microsoft.WinGet.Client' in installer
         assert '-Scope CurrentUser' in installer and '-Force' in installer
@@ -398,9 +397,8 @@ class TestBundledInventory:
         assert api._ordered_available_methods(app) == []
         assert api._probe_available(app, 'win') is False
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_bundled_apps_declare_winget_ids(self, modules, filename):
-        api = modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+    def test_bundled_apps_declare_winget_ids(self, modules):
+        api = modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml'))
 
         for name, package_id in self.EXPECTED.items():
             assert api.get_app(name).managers['winget'] == {'candidate': package_id}

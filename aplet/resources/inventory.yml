@@ -206,6 +206,7 @@ apps:
     tags: [javascript, cli, runtime]
     # Node.js versions, as nvm names them. Only the nvm installer honours
     # them; the Windows installer installs the default version only.
+    default_version: lts
     versions:
       latest: node
       lts: lts/*
@@ -229,7 +230,7 @@ apps:
       win:
         - cmd:
           - "irm https://community.chocolatey.org/install.ps1|iex"
-        - choco: nodejs    
+        - choco: nodejs-lts
   yay:
     dependencies:
     - git

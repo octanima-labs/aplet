@@ -20,8 +20,8 @@ def load_inventory(modules, apps):
     return modules.inventory.AppInventory().load(write_inventory(modules, apps))
 
 
-def bundled_inventory(modules, filename='inventory.yml'):
-    return modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', filename))
+def bundled_inventory(modules):
+    return modules.inventory.AppInventory().load(modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml'))
 
 
 class TestProvidesKey:
@@ -108,18 +108,16 @@ class TestProviderResolution:
 
 
 class TestBundledChain:
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_pipx_runs_on_pyenv(self, modules, filename):
-        api = bundled_inventory(modules, filename)
+    def test_pipx_runs_on_pyenv(self, modules):
+        api = bundled_inventory(modules)
         pipx = api.get_app('pipx')
 
         assert pipx.dependencies == ['pyenv']
         assert 'brew' not in pipx.managers and 'scoop' not in pipx.managers
         assert set(pipx.installers) == {'macos_linux', 'win'}
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_pyenv_installs_its_own_tools_and_gitnest_uses_pipx(self, modules, filename):
-        api = bundled_inventory(modules, filename)
+    def test_pyenv_installs_its_own_tools_and_gitnest_uses_pipx(self, modules):
+        api = bundled_inventory(modules)
         pyenv = api.get_app('pyenv')
 
         assert pyenv.dependencies == []

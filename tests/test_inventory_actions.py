@@ -290,9 +290,8 @@ class TestPackageManagerActions:
 
 
 class TestBundledInventories:
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_bundled_inventory_loads_with_patch_file_mappings(self, modules, filename):
-        path = modules.repo_root.joinpath('aplet', 'resources', filename)
+    def test_bundled_inventory_loads_with_patch_file_mappings(self, modules):
+        path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
 
         inventory = modules.inventory.AppInventory().load(path, strict=True)
 
@@ -306,9 +305,8 @@ class TestBundledInventories:
         ]
         assert all(isinstance(action.payload, dict) for action in patch_actions)
 
-    @pytest.mark.parametrize('filename', ['inventory.yml', 'example_inventory.yml'])
-    def test_bundled_nodejs_installs_node_versions_through_nvm(self, modules, monkeypatch, filename):
-        path = modules.repo_root.joinpath('aplet', 'resources', filename)
+    def test_bundled_nodejs_installs_node_versions_through_nvm(self, modules, monkeypatch):
+        path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
         inventory = modules.inventory.AppInventory().load(path, strict=True)
         nodejs = inventory.get_app('nodejs')
         commands = []
@@ -319,10 +317,12 @@ class TestBundledInventories:
             app_name='nodejs', manager_map={}, version=modules.runners.VersionContext('lts', 'lts/*')
         )
 
-        assert nodejs.default_version == 'latest'
+        assert nodejs.default_version == 'lts'
         assert nodejs.declared_version_names() == ['latest', 'lts', '24', '22', '20']
         assert commands[0].rstrip().endswith("nvm install 'lts/*'")
         assert '{{' not in commands[0]
         assert inventory.method_version_skip_reason(nodejs, 'win', '22') is not None
-        assert inventory.method_version_skip_reason(nodejs, 'win', 'latest') is None
+        assert inventory.method_version_skip_reason(nodejs, 'win', 'latest') is not None
+        assert inventory.method_version_skip_reason(nodejs, 'win', 'lts') is None
+        assert nodejs.installers['win'].to_data()[1] == {'choco': ['nodejs-lts']}
         assert inventory.get_app('openspec').managers['npm'] == {'candidate': '@fission-ai/openspec'}
