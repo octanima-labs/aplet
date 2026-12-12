@@ -20,6 +20,7 @@ from . import session_log
 from . import sysinfo
 from . import utils as ut
 from .inventory import (
+    CHANGED,
     AppInventory,
     ConfirmationUnavailable,
     InstallPlan,
@@ -433,6 +434,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory search -n firefox neovim\n'
             '  aplet inventory search -c "dev > editors" -t favorite\n'
             '  aplet inventory show firefox\n'
+            '  aplet inventory overrides\n'
             '  aplet inventory edit\n'
             '  aplet inventory rm firefox\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
@@ -566,12 +568,44 @@ def cli_parser() -> ArgumentParser:
         help='print the apps as one JSON document; --icons does not change it',
     )
 
+    inv_overrides_parser = inv_subparsers.add_parser(
+        'overrides',
+        help='review the apps your user inventory overrides',
+        description=(
+            'List every app your user inventory defines that a registered source also '
+            'defines (a user override), with each hidden source and whether its definition '
+            'is unchanged or changed since Aplet first saw your override. For a changed '
+            'definition, the install methods it offers on this host are shown. An app '
+            'installed with a custom installer that only your definition provides is '
+            'pointed out.\n'
+            '\n'
+            'After reviewing, mark overrides as reviewed with --reviewed: the named ones, '
+            'or every changed one when no name is given.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet inventory overrides\n'
+            '  aplet inventory overrides --reviewed docker\n'
+            '  aplet inventory overrides --reviewed'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    inv_overrides_parser.add_argument(
+        '--reviewed',
+        nargs='*',
+        metavar='NAME',
+        help='mark the named overrides, or every changed one, as reviewed',
+    )
+
     inv_rm_parser = inv_subparsers.add_parser(
         'rm',
         help='remove an app from your inventory',
         description=(
             'Remove a single app entry from your user inventory, or from the '
-            'inventory given with --inventory.'
+            'inventory given with --inventory. An app installed from that inventory '
+            'through a custom installer could not be uninstalled once its entry is '
+            'gone, so its removal is refused unless --force is given; uninstall it '
+            'first.'
         ),
         epilog=(
             'Examples:\n'
@@ -583,7 +617,8 @@ def cli_parser() -> ArgumentParser:
     )
     inv_rm_parser.add_argument('name', metavar='TARGET', help='inventory app name to remove')
     inv_rm_parser.add_argument(
-        '-f', '--force', action='store_true', help='remove without prompting for confirmation'
+        '-f', '--force', action='store_true',
+        help='remove without prompting for confirmation, even an app installed with its custom installer',
     )
     _add_inventory_target_argument(inv_rm_parser)
 
@@ -818,16 +853,16 @@ def _listing_error(args, command: str, message: str) -> int:
     return 0
 
 
-def _show_listing(args, views, orphans, *, header: str, column_names: list[str]) -> None:
+def _show_listing(args, views, orphans, *, header: str, column_names: list[str], extra_note: str | None = None) -> None:
     """Print a listing as a table or detail blocks (see :mod:`aplet.listing`).
 
     In an interactive terminal the listing starts with ``header`` and ends
-    with the orphan note and the marker legend. Otherwise only the rows (or
-    blocks) go to standard output, without colors, and the orphan note goes
-    to standard error.
+    with the orphan note, ``extra_note`` (the upstream-changes note of
+    ``inv list``), and the marker legend. Otherwise only the rows (or blocks)
+    go to standard output, without colors, and the notes go to standard error.
     """
     details = getattr(args, 'details', False)
-    note = listing.orphan_note(orphans)
+    notes = [note for note in (listing.orphan_note(orphans), extra_note) if note]
     if not sys.stdout.isatty():
         if details:
             text = '\n\n'.join(block.plain for block in listing.detail_blocks(views))
@@ -835,7 +870,7 @@ def _show_listing(args, views, orphans, *, header: str, column_names: list[str])
             text = '\n'.join(listing.plain_rows(views, column_names))
         if text:
             print(text)
-        if note:
+        for note in notes:
             print(note, file=sys.stderr)
         return
     console = Console(highlight=False)
@@ -847,7 +882,7 @@ def _show_listing(args, views, orphans, *, header: str, column_names: list[str])
             console.print(block)
     elif views:
         console.print(listing.table(views, column_names))
-    if note:
+    for note in notes:
         console.print(Text(note, style='yellow'))
     legend = listing.legend(views, None if details else column_names)
     if legend:
@@ -878,7 +913,10 @@ def _handle_list(args) -> int:
     else:
         header = listing.list_header(shown=len(views) + len(orphans), installed=installed, all_apps=all_apps)
     column_names = listing.columns(installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False))
-    _show_listing(args, views, orphans, header=header, column_names=column_names)
+    changed = [review.name for review in INVENTORY.override_reviews() if review.changed]
+    _show_listing(
+        args, views, orphans, header=header, column_names=column_names, extra_note=listing.override_note(changed)
+    )
     return 0
 
 
@@ -1077,10 +1115,33 @@ def _overridden_source(app) -> str | None:
     return app.hidden_sources[-1] if app.hidden_sources else None
 
 
-def _handle_rm(args) -> None:
+def _installer_guard(name: str, target: Path) -> str | None:
+    """Explain why removing ``name`` from ``target`` would strand its install, or return ``None``.
+
+    That is the case when the app is recorded as installed from the
+    target's layer through a custom installer: its uninstaller lives in the
+    entry. Package-manager installs are removed with the recorded package.
+    """
+    record = INVENTORY.state.record(name)
+    layer = INVENTORY.layer_for_path(target)
+    if record is None or not record.installed or layer is None or record.source != layer.name:
+        return None
+    from .managers import MANAGERS
+
+    if record.via_manager or record.method is None or record.method in MANAGERS:
+        return None
+    return (
+        f"'{name}' is installed with the custom installer '{record.method}' from {_target_label(target)}; "
+        f"without its entry Aplet can no longer uninstall it. Uninstall it first ('aplet uninstall {name}'), "
+        f"then remove the entry ('aplet inv rm {name}'), and install it again with the definition that "
+        f"becomes active ('aplet install {name}')"
+    )
+
+
+def _handle_rm(args) -> int:
     target = _edit_target(args, create=False)
     if target is None:
-        return
+        return 0
     catalog_app = INVENTORY.get_app(args.name)
     if args.name not in InventoryFile(target).app_names():
         if catalog_app is not None and catalog_app.source is not None:
@@ -1089,14 +1150,20 @@ def _handle_rm(args) -> None:
             )
         else:
             logger.warning(f"No app match for '{args.name}' in {_target_label(target)}")
-        return
+        return 0
+    guard = _installer_guard(args.name, target)
+    if guard is not None and not args.force:
+        logger.error(f"{guard}. Nothing was removed; use --force to remove the entry anyway")
+        return 1
     if not args.force:
         answer = logger.prompt(f"Remove '{args.name}' from {_target_label(target)}? [y/N]:").strip().lower()
         if answer not in {'y', 'yes'}:
             logger.debug('Removal cancelled')
-            return
+            return 0
     InventoryFile(target).remove(args.name)
     logger.success(f"Removed '{args.name}' from inventory")
+    if guard is not None:
+        logger.warning(guard)
     target_layer = INVENTORY.layer_for_path(target)
     if (
         catalog_app is not None
@@ -1106,6 +1173,7 @@ def _handle_rm(args) -> None:
     ):
         logger.info(f"The definition of '{args.name}' from '{catalog_app.hidden_sources[-1]}' is now active")
     INVENTORY.reload()
+    return 0
 
 
 def _handle_add(args) -> None:
@@ -1190,6 +1258,54 @@ def _handle_source(args) -> None:
         logger.success(f"Enabled inventory source '{added.name}'")
     else:
         logger.success(f"Registered inventory source '{added.name}' at '{added.path}'")
+
+
+def _handle_overrides(args) -> int:
+    """Show ``aplet inv overrides``, first marking overrides as reviewed with ``--reviewed``.
+
+    Returns:
+        1 when ``--reviewed`` names an app that is not a user override, or the
+        fingerprints cannot be saved; 0 otherwise.
+    """
+    status = 0
+    if args.reviewed is not None:
+        try:
+            marked, unknown = INVENTORY.mark_overrides_reviewed(args.reviewed or None)
+        except OSError as exc:
+            logger.error(f"Cannot save the reviewed overrides: {exc}")
+            return 1
+        for name in unknown:
+            logger.error(f"'{name}' is not an app your user inventory overrides")
+            status = 1
+        if marked:
+            logger.success(f"Marked as reviewed: {', '.join(marked)}")
+        elif not args.reviewed:
+            logger.info('No override has upstream changes')
+    _print_overrides()
+    return status
+
+
+def _print_overrides() -> None:
+    """Print one block per user override: its hidden layers with their status, and a user-only installer."""
+    reviews = INVENTORY.override_reviews()
+    if not reviews:
+        print('Your user inventory overrides no app')
+        return
+    width = max(len(review.name) for review in reviews)
+    for review in reviews:
+        layers = []
+        for definition in review.hidden:
+            if definition.status == CHANGED:
+                methods = INVENTORY.methods_here(definition.app)
+                here = f"{', '.join(methods)} available here" if methods else 'no method available here'
+                layers.append(f"{definition.layer} ({ut.Display.color_warning('changed')}: {here})")
+            else:
+                layers.append(f"{definition.layer} (unchanged)")
+        print(f"{ut.Display.bold(review.name.ljust(width))}  overrides {', '.join(layers)}")
+        installer = INVENTORY.user_only_installer(review)
+        if installer is not None:
+            print(f"{' ' * width}  installed with '{installer}', which only your definition provides")
+    print(ut.Display.color_dim('Mark overrides as reviewed with: aplet inv overrides --reviewed [NAME...]'))
 
 
 def _warn_unmatched_patterns(inventory: AppInventory) -> None:
@@ -1281,8 +1397,9 @@ def _main(argv: list[str] | None = None) -> int:
         if ARGS.inv_cmd == 'edit':
             return _handle_edit(ARGS)
         if ARGS.inv_cmd == 'rm':
-            _handle_rm(ARGS)
-            return 0
+            return _handle_rm(ARGS)
+        if ARGS.inv_cmd == 'overrides':
+            return _handle_overrides(ARGS)
         if ARGS.inv_cmd == 'add':
             _handle_add(ARGS)
             return 0

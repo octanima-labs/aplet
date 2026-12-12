@@ -1,6 +1,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+import hashlib
+import json
 from pathlib import Path
 import re
 import shlex
@@ -12,7 +14,7 @@ import yaml
 
 from .outcomes import BOOTSTRAP, DEPENDENCY, REQUESTED, AppResult, Outcome, RunResult
 from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, Status, VersionContext
-from .state import InstallRecord, StateStore
+from .state import InstallRecord, OverrideStore, StateStore
 from .versions import LATEST, ResolutionCache, ResolutionError, VersionRequest, VersionSpec
 from . import placeholders as ph
 from . import session
@@ -72,6 +74,18 @@ class MethodChoice:
     recorded: bool = False
     bootstrap: BootstrapPlan | None = None
     reason: str | None = None
+
+
+def entry_fingerprint(data) -> str:
+    """Return the SHA-256 of an inventory entry's loaded YAML data.
+
+    The data is serialized as JSON with sorted keys, so only content counts:
+    comments, blank lines, indentation, quoting style, and mapping key order
+    are already gone once YAML is loaded. Spelling the same thing two ways,
+    such as ``apt:`` and ``apt: {}``, gives different fingerprints.
+    """
+    text = json.dumps(data, sort_keys=True, separators=(',', ':'), default=str)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
 def _dedupe_preserve_order(values: list[str]) -> list[str]:
@@ -416,6 +430,10 @@ class App:
             the entry is loaded from an inventory file.
         hidden_sources: Lower-priority layers whose entries with the same name
             this entry hides, lowest priority first.
+        fingerprint: SHA-256 of the entry's content as loaded from its
+            inventory file (see :func:`entry_fingerprint`), or ``None`` when
+            the app was not loaded from a file. Comments, blank lines,
+            indentation, quoting style, and key order do not affect it.
         versions: Declared versions by name (see :mod:`aplet.versions`).
         default_version: Version installed when none is requested;
             ``latest`` unless the entry sets ``default_version``.
@@ -457,6 +475,7 @@ class App:
         self.homepage: str | None = homepage
         self.source: str | None = None
         self.hidden_sources: list[str] = []
+        self.fingerprint: str | None = None
         self.versions: dict[str, VersionSpec] = {}
         self.default_version: str = LATEST
         self.manager_versions: dict[str, dict[str, str]] = {}
@@ -725,6 +744,44 @@ class LoadIssue:
     extra: dict = field(default_factory=dict, compare=False)
 
 
+UNCHANGED = 'unchanged'
+CHANGED = 'changed'
+
+
+@dataclass(frozen=True)
+class HiddenDefinition:
+    """A definition from a registered source that a user override hides.
+
+    Attributes:
+        layer: Name of the source.
+        status: ``changed`` when its fingerprint differs from the remembered
+            one, ``unchanged`` otherwise.
+        app: The hidden definition.
+    """
+
+    layer: str
+    status: str
+    app: 'App'
+
+
+@dataclass(frozen=True)
+class OverrideReview:
+    """An app of the user inventory that hides definitions from registered sources.
+
+    Attributes:
+        name: App name.
+        hidden: The hidden definitions, lowest priority first.
+    """
+
+    name: str
+    hidden: tuple[HiddenDefinition, ...]
+
+    @property
+    def changed(self) -> bool:
+        """Whether at least one hidden definition changed upstream."""
+        return any(definition.status == CHANGED for definition in self.hidden)
+
+
 class DependencyIssue(NamedTuple):
     """A dependency of a catalog app that the catalog does not define.
 
@@ -760,17 +817,29 @@ class AppInventory:
     entries, clashes between sources) are logged and kept in
     :attr:`load_issues` as :class:`LoadIssue` values.
 
+    Loading the configured layers also tracks user overrides: apps of the
+    user inventory that hide definitions from registered sources. The
+    fingerprint of each hidden definition is remembered in an
+    :class:`~aplet.state.OverrideStore` the first time it is seen, and
+    :meth:`override_reviews` tells which ones changed since.
+
     Args:
         state: State store for recorded install state. Defaults to the
             platform's user state file.
+        overrides: Store of the remembered fingerprints of hidden
+            definitions. Defaults to ``overrides.yml`` next to the state
+            file; a read-only store makes loading record nothing.
     """
 
-    def __init__(self, state: StateStore | None = None) -> None:
+    def __init__(self, state: StateStore | None = None, overrides: OverrideStore | None = None) -> None:
         self._apps: list[App] = list()
         self._layers: list[InventoryLayer] = list()
         self._orphans: list[InstallRecord] = list()
         self.load_issues: list[LoadIssue] = list()
         self._state = state if state is not None else StateStore()
+        self._overrides = overrides if overrides is not None else OverrideStore(self._state)
+        self._override_reviews: list[OverrideReview] = []
+        self._override_fingerprints: dict[str, dict[str, str]] = {}
         self._load_args: tuple[str | Path | None, bool] = (None, False)
         self._providers: dict[str, App | None] | None = None
         self._bootstrap_cache: dict[str, BootstrapPlan] = {}
@@ -939,7 +1008,116 @@ class AppInventory:
         if strict:
             self._validate_dependencies()
         self._apply_recorded_state()
+        if path is None:
+            self._track_overrides()
+        else:
+            self._override_reviews, self._override_fingerprints = [], {}
         return self
+
+    # User overrides
+
+    def _hidden_definitions(self) -> dict[str, list[App]]:
+        """Return the definitions each user override hides, by app name, lowest priority first."""
+        layers = {layer.name: layer for layer in self._layers}
+        overrides: dict[str, list[App]] = {}
+        for app in self._apps:
+            if app.source != ut.Config.USER_LAYER or not app.hidden_sources:
+                continue
+            hidden = [layers[source].apps[app.name] for source in app.hidden_sources]
+            for definition in hidden:
+                definition._set_inventory(self)
+            overrides[app.name] = hidden
+        return overrides
+
+    def _track_overrides(self) -> None:
+        """Remember fingerprints of newly hidden definitions, forget stale ones, and compute the reviews.
+
+        The store is written only when its content changes. A write error
+        is logged at debug level and ignored: detection then starts over on
+        the next load.
+        """
+        hidden = self._hidden_definitions()
+        stored = self._overrides.load()
+        current = {name: {app.source: app.fingerprint for app in apps} for name, apps in hidden.items()}
+        remembered = {
+            name: {layer: stored.get(name, {}).get(layer, fingerprint) for layer, fingerprint in layers.items()}
+            for name, layers in current.items()
+        }
+        if remembered != stored:
+            try:
+                self._overrides.save(remembered)
+            except OSError as exc:
+                logger.debug(f"Unable to save override fingerprints to '{self._overrides.path}': {exc}")
+        self._override_fingerprints = remembered
+        self._override_reviews = [
+            OverrideReview(name, tuple(
+                HiddenDefinition(
+                    app.source,
+                    UNCHANGED if remembered[name][app.source] == app.fingerprint else CHANGED,
+                    app,
+                )
+                for app in hidden[name]
+            ))
+            for name in sorted(hidden)
+        ]
+
+    def override_reviews(self) -> list[OverrideReview]:
+        """Return the user overrides, sorted by name, with the status of every definition they hide.
+
+        Computed once per load of the configured layers; empty after
+        :meth:`load` with a path.
+        """
+        return self._override_reviews
+
+    def mark_overrides_reviewed(self, names: list[str] | None = None) -> tuple[list[str], list[str]]:
+        """Remember the current fingerprints of the definitions hidden by user overrides.
+
+        Args:
+            names: User overrides to mark. ``None`` marks every override with
+                upstream changes.
+
+        Returns:
+            ``(marked, unknown)``: the overrides marked, and the given names
+            that are not user overrides.
+
+        Raises:
+            OSError: The fingerprint file cannot be written.
+        """
+        reviews = {review.name: review for review in self._override_reviews}
+        if names is None:
+            marked, unknown = [name for name, review in reviews.items() if review.changed], []
+        else:
+            requested = list(dict.fromkeys(names))
+            marked = [name for name in requested if name in reviews]
+            unknown = [name for name in requested if name not in reviews]
+        if marked:
+            fingerprints = {name: dict(layers) for name, layers in self._override_fingerprints.items()}
+            for name in marked:
+                fingerprints[name] = {definition.layer: definition.app.fingerprint for definition in reviews[name].hidden}
+            self._overrides.save(fingerprints)
+            self._track_overrides()
+        return marked, unknown
+
+    def methods_here(self, app: App) -> list[str]:
+        """Return the install methods ``app`` offers on this host: available managers, then installers."""
+        available = self._available_methods(app)
+        return [*available['managers'], *available['installers']]
+
+    def user_only_installer(self, review: OverrideReview) -> str | None:
+        """Return the custom installer the override is installed with when no hidden definition provides it.
+
+        Only apps recorded as installed from the user inventory through a
+        custom installer (not a package manager) qualify.
+        """
+        record = self._state.record(review.name)
+        if record is None or not record.installed or record.via_manager or record.method is None:
+            return None
+        app = self.get_app(review.name)
+        if record.source != ut.Config.USER_LAYER or app is None or record.method not in app.installers:
+            return None
+        if any(record.method in definition.app.installers for definition in review.hidden):
+            return None
+        return record.method
 
     def _load_layer(self, layer: InventoryLayer, *, strict: bool, warn) -> None:
         if not layer.path.exists():
@@ -986,6 +1164,7 @@ class AppInventory:
                     logger.debug(message)
                 continue
             app.source = layer.name
+            app.fingerprint = entry_fingerprint(app_data)
             (layer.apps if selected else layer.excluded)[app_name] = app
         patterns = dict.fromkeys((*(layer.include or ()), *layer.exclude))
         layer.unmatched = [

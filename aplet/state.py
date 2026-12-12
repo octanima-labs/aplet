@@ -31,6 +31,10 @@ File format::
         method: linux
         version: '2.0'
         version_value: v2.0.1
+
+:class:`OverrideStore` keeps, in ``overrides.yml`` next to the state file,
+the fingerprints of the definitions that apps of the user inventory hide, so
+upstream changes to them can be reported.
 """
 
 from dataclasses import dataclass, field
@@ -47,6 +51,7 @@ from . import utils as ut
 logger = ut.get_logger(__name__)
 
 STATE_FILE_NAME = 'state.yml'
+OVERRIDES_FILE_NAME = 'overrides.yml'
 PROVENANCE_KEYS = ('source', 'method', 'package', 'manager', 'venv', 'version', 'version_value')
 
 
@@ -280,20 +285,96 @@ class StateStore:
 
     def _write(self, data: dict) -> None:
         path = self.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        content = yaml.safe_dump(data, sort_keys=True)
-        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix='.tmp')
-        try:
-            with os.fdopen(fd, 'w') as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_name, path)
-        except BaseException:
-            Path(temp_name).unlink(missing_ok=True)
-            raise
+        write_yaml_atomic(path, data)
         signature = self._signature(path)
         self._cache = (signature, dict(data.get('apps') or {}), None) if signature is not None else None
+
+
+class OverrideStore:
+    """Fingerprints of the definitions that apps of the user inventory hide.
+
+    Kept in ``overrides.yml`` next to the state file of ``state``, keyed by
+    app name and then by hidden layer name::
+
+        apps:
+          docker:
+            builtin: 3f5a...e1
+
+    Comparing a hidden definition's current fingerprint with the remembered
+    one tells whether it changed upstream (see
+    :meth:`aplet.inventory.AppInventory.override_reviews`).
+
+    Args:
+        state: The state store whose directory holds the file. Defaults to
+            the platform's user state file.
+        read_only: Skip writes, so loading never records anything
+            (``aplet doctor``).
+    """
+
+    def __init__(self, state: StateStore | None = None, *, read_only: bool = False):
+        self._state = state if state is not None else StateStore()
+        self.read_only = read_only
+
+    @property
+    def path(self) -> Path:
+        """Path of the fingerprint file, next to the state file."""
+        return self._state.path.parent.joinpath(OVERRIDES_FILE_NAME)
+
+    def load(self) -> dict[str, dict[str, str]]:
+        """Return the remembered fingerprints as ``{app: {layer: sha256}}``.
+
+        A missing file yields an empty mapping. A file that cannot be read or
+        parsed logs a warning naming it (at debug level when the state store
+        is quiet) and also yields an empty mapping; malformed items are
+        ignored.
+        """
+        path = self.path
+        if not path.exists():
+            return {}
+        warn = logger.debug if self._state._quiet else logger.warning
+        try:
+            data = yaml.safe_load(path.read_text())
+        except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+            warn(f"Ignoring unreadable override file '{path}': {exc}")
+            return {}
+        apps = data.get('apps') if isinstance(data, dict) else None
+        if data is not None and not isinstance(apps, dict):
+            warn(f"Ignoring override file '{path}': expected an 'apps' mapping")
+            return {}
+        return {
+            str(name): {str(layer): value for layer, value in layers.items() if isinstance(value, str)}
+            for name, layers in (apps or {}).items()
+            if isinstance(layers, dict)
+        }
+
+    def save(self, fingerprints: dict[str, dict[str, str]]) -> bool:
+        """Replace the remembered fingerprints atomically; return whether the file was written.
+
+        Nothing is written for a read-only store.
+
+        Raises:
+            OSError: The file cannot be written.
+        """
+        if self.read_only:
+            return False
+        write_yaml_atomic(self.path, {'apps': fingerprints})
+        return True
+
+
+def write_yaml_atomic(path: Path, data: dict) -> None:
+    """Write ``data`` as YAML to ``path``, replacing it atomically and creating its directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = yaml.safe_dump(data, sort_keys=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise
 
 
 def _optional_str(value: object) -> str | None:

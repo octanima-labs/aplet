@@ -477,6 +477,14 @@ def empty_hint(catalog_size: int) -> str:
     return f"[*] No installed apps; 'aplet inv list --all' shows all {_plural(catalog_size, 'app')}"
 
 
+def override_note(names: list[str]) -> str | None:
+    """Return the ``[!]`` note naming the user overrides with upstream changes, or ``None`` when there are none."""
+    if not names:
+        return None
+    verb = 'has' if len(names) == 1 else 'have'
+    return f"[!] {_plural(len(names), 'override')} {verb} upstream changes: {', '.join(names)} (run 'aplet inv overrides')"
+
+
 def orphan_note(orphans: list[OrphanView]) -> str | None:
     """Return the ``[!]`` note naming the orphaned apps, or ``None`` when there are none.
 

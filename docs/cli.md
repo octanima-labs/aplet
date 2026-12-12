@@ -328,6 +328,29 @@ aplet inv edit --inventory ~/shared/alice.yml
 - `--inventory PATH` targets another existing Aplet inventory, registered or not. The built-in inventory is read-only and is refused, also through symbolic links.
 - `--force` on `add` is needed only when the target file already defines the app.
 - `rm` removes the app only from the target file. When another source defines the app, Aplet names that source; when your entry was overriding a source, Aplet reports that the source's definition is active again.
+- `rm` refuses, with exit status 1, to remove an app recorded as installed from the target file through one of its custom installers: without the entry, Aplet could no longer uninstall it. Uninstall it first (`aplet uninstall NAME`), then remove the entry, then install it again with the definition that becomes active. `--force` removes the entry anyway and prints the same advice as a warning. Apps installed through a package manager are not guarded; they are uninstalled with the recorded package.
+
+### Reviewing Overrides
+
+```bash
+aplet inv overrides
+aplet inv overrides --reviewed abc
+aplet inv overrides --reviewed
+```
+
+An app that your user inventory defines and a registered source also defines is a **user override**. The first time a command loads such an override, Aplet remembers a fingerprint of each definition it hides, in `overrides.yml` next to the install state file. The fingerprint covers content only: comments, blank lines, indentation, quoting, and key order do not change it. When a hidden definition changes afterwards, for example because an Aplet release adds an install method, the override has **upstream changes**. `aplet doctor` reads the fingerprints but never records new ones.
+
+`aplet inv overrides` lists every user override, sorted by name, with each hidden source and whether its definition is `unchanged` or `changed`. For a changed definition it shows the install methods that definition offers on this host. When the app is installed with a custom installer that only your definition provides, it says so:
+
+```text
+abc  overrides builtin (changed: winget available here)
+     installed with 'script', which only your definition provides
+Mark overrides as reviewed with: aplet inv overrides --reviewed [NAME...]
+```
+
+`--reviewed NAME...` remembers the current definitions of the named overrides, so they are `unchanged` again; without names it does so for every override with upstream changes. A name that is not a user override is reported, the other names are still marked, and the exit status is 1.
+
+`aplet inv list` ends with a note when overrides have upstream changes: `[!] 1 override has upstream changes: abc (run 'aplet inv overrides')`. Like the orphan note, it goes to standard error when standard output is not a terminal, and is left out with `--json`. Apps that two registered sources define are not overrides; they get a clash warning instead. See [Reviewing an override](inventory.md#reviewing-an-override) for the workflow.
 - `new PATH` creates an empty inventory file without registering it.
 - `edit` opens the file in Aplet's built-in terminal editor (**F2**/**F3** accept, **Ctrl+Q** cancels, **F1** lists every key). Invalid YAML, a missing inventory header or `apps` mapping, and invalid app entries are reported in the editor, naming the app, and nothing is saved until you fix them or cancel. Accepted text is saved exactly as written. After saving, Aplet warns about dependencies that no inventory defines. A missing user inventory opens with the inventory header and is created only when you accept. Cancelling exits with status 130; the editor needs an interactive terminal.
 
@@ -427,7 +450,7 @@ Findings are grouped, and each one is an **error** (a configured part of Aplet i
 | Group | Errors | Warnings |
 |---|---|---|
 | `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
-| `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app |
+| `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
 | `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
 | `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
 

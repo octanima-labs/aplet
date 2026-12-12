@@ -79,6 +79,8 @@ def modules(monkeypatch, tmp_path):
         utils=utils,
         state=state,
         state_path=state_path,
+        # OverrideStore derives its file from the state file, so it stays in tmp_path too.
+        overrides_path=state_path.parent.joinpath(state.OVERRIDES_FILE_NAME),
         runners=runners,
         placeholders=placeholders,
         versions=versions,

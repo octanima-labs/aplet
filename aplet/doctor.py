@@ -34,7 +34,7 @@ from rich.markup import escape
 from . import sysinfo
 from . import utils as ut
 from .inventory import AppInventory, inventory_file_problem
-from .state import StateStore
+from .state import OverrideStore, StateStore
 
 
 logger = ut.get_logger(__name__)
@@ -210,7 +210,9 @@ def run(inventory_path: str | Path | None = None, *, strict: bool = False) -> Re
     ctx.config_warnings = list(ut.Config.load_warnings)
     if ctx.config_error is None:
         ctx.obsolete_keys = ut.Config.obsolete_key_notes()
-        ctx.catalog = AppInventory(state=StateStore(quiet=True)).load(quiet=True)
+        state = StateStore(quiet=True)
+        # A read-only store: overrides seen for the first time are not recorded.
+        ctx.catalog = AppInventory(state=state, overrides=OverrideStore(state, read_only=True)).load(quiet=True)
 
     report = Report(strict=strict)
     if inventory_path is not None:
@@ -426,6 +428,23 @@ def check_unmatched_patterns(ctx: DoctorContext) -> Iterable[Finding]:
                 f"filter pattern of '{layer.name}' matches no app",
                 "Fix or remove the pattern with 'aplet conf'",
             )
+
+
+@register('inventories')
+def check_overrides_with_upstream_changes(ctx: DoctorContext) -> Iterable[Finding]:
+    """Report user overrides whose hidden definitions changed since they were first seen."""
+    if ctx.inventory is None or ctx.target is not None:
+        return
+    for review in ctx.inventory.override_reviews():
+        if not review.changed:
+            continue
+        changed = [definition.layer for definition in review.hidden if definition.status == 'changed']
+        yield Finding(
+            'inventories', WARNING, review.name,
+            f"your user inventory overrides it, and the definition from {_quoted(changed)} changed since",
+            f"Review it with 'aplet inv overrides', then keep your entry with "
+            f"'aplet inv overrides --reviewed {review.name}' or remove it with 'aplet inv rm {review.name}'",
+        )
 
 
 # State

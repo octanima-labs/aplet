@@ -30,8 +30,20 @@ The bundled inventory covers common desktop apps, the package managers Aplet can
 
 When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` (with `--all` for apps that are not installed) shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
 
-- An entry in your user inventory overriding a source is intentional: Aplet reports it when you add it and stays quiet afterwards.
+- An entry in your user inventory overriding a source is intentional: Aplet reports it when you add it and stays quiet afterwards, until the hidden definition changes upstream (see [Reviewing an override](#reviewing-an-override)).
 - Two sources defining the same app, without a user entry, produce a warning on every run naming the winner and the hidden sources. Define the app in your user inventory, or remove a source, to settle it.
+
+### Reviewing an override
+
+You often override a bundled or shared app to fill a gap, such as a missing install method for your platform. When a later release fills that gap, your override would keep hiding the improvement, so Aplet tells you: `aplet inv list` ends with `[!] 1 override has upstream changes: abc (run 'aplet inv overrides')`, and `aplet doctor` reports it as a warning. `aplet inv overrides` shows which sources changed and the install methods their new definitions offer on your host.
+
+To decide whether to keep your entry:
+
+1. Try the upstream definition without deleting yours: leave your entry out with `USER_INVENTORY.exclude` in `aplet conf` (see [Filters](configuration.md#filters)). The source's definition becomes active; check it with `aplet inv show abc`.
+2. If it works for you, remove your entry with `aplet inv rm abc` and drop the exclude pattern. When the app is installed with a custom installer that only your entry provides, `aplet inv rm` refuses until you uninstall it first; then install it again with the upstream definition.
+3. If you prefer yours, drop the exclude pattern. Excluding your entry made Aplet forget the override, so it is remembered again, as `unchanged`, the next time a command loads it. Without trying, `aplet inv overrides --reviewed abc` marks it as reviewed directly.
+
+Aplet only notices changes made after it first sees your override. Changes to sources that two registered sources define, without a user entry, are not tracked: they produce a clash warning instead.
 
 A broken layer does not stop Aplet:
 
