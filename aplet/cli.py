@@ -230,7 +230,22 @@ def _handle_conf(args) -> int:
     if ut.Config.edit() == 'cancelled':
         return _report_not_saved()
     logger.success(f"Saved '{ut.Config._display_path(ut.Config.FILE)}'")
+    _check_saved_config()
     return 0
+
+
+def _check_saved_config() -> None:
+    """Load the saved config and the catalog, and warn about filter patterns that match no app."""
+    try:
+        ut.Config.load()
+    except ut.ConfigError as exc:
+        _report_config_error(exc)
+        return
+    for message in ut.Config.load_warnings:
+        logger.warning(message)
+    with _busy('Loading inventory…'):
+        inventory = AppInventory().load()
+    _warn_unmatched_patterns(inventory)
 
 
 def _log_level_from_verbosity(verbosity: int) -> str:
@@ -672,21 +687,30 @@ def cli_parser() -> ArgumentParser:
         help='register an inventory source',
         description=(
             'Register a local inventory file as the highest-priority source. '
-            '"builtin" without a path registers the inventory bundled with Aplet.'
+            '"builtin" without a path registers the inventory bundled with Aplet. '
+            'For a disabled source, enable it; give no path, or the path it already has.'
         ),
     )
     source_add_parser.add_argument('name', metavar='NAME', help='unique source name (lowercase letters, digits, - or _)')
     source_add_parser.add_argument('path', metavar='PATH', nargs='?', help='path to an Aplet inventory file')
     source_rm_parser = source_subparsers.add_parser(
         'rm',
-        help='unregister an inventory source',
-        description='Unregister a source. Its file and installed apps are left untouched.',
+        help='unregister or disable an inventory source',
+        description=(
+            'Unregister a source you registered, or disable a source that the system '
+            'config file or the built-in default provides. Its file and installed apps '
+            'are left untouched.'
+        ),
     )
     source_rm_parser.add_argument('name', metavar='NAME', help='source name to unregister')
     source_subparsers.add_parser(
         'list',
         help='list inventory sources',
-        description='List sources from lowest to highest priority, followed by your user inventory.',
+        description=(
+            'List sources from lowest to highest priority, followed by your user inventory, '
+            'with their app counts, excluded apps, and status (loaded, disabled, ...). '
+            'Filter patterns that match no app are warned about.'
+        ),
     )
 
     conf_parser = subparsers.add_parser(
@@ -704,7 +728,11 @@ def cli_parser() -> ArgumentParser:
         epilog=(
             'Settings:\n'
             '  INVENTORY_SOURCES        inventories combined with your user inventory, lowest\n'
-            '                           priority first; manage with `aplet inv source add|rm|list`\n'
+            '                           priority first; manage with `aplet inv source add|rm|list`.\n'
+            '                           Entries combine by name with the system file: give only\n'
+            '                           `name` and the fields you change. Fields: path, include\n'
+            '                           and exclude (app-name patterns: *, ?, [...]), enabled\n'
+            '  USER_INVENTORY           exclude: app-name patterns your user inventory leaves out\n'
             '  DEFAULT_PACKAGE_MANAGER  package manager to prefer, or null to detect it\n'
             '  PREFERENCE               installation method order\n'
             '  ICON_OVERRIDES           icons for `aplet inv list --icons` (sections defaults,\n'
@@ -812,7 +840,7 @@ def _handle_list(args) -> int:
         views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
     if not all_apps:
         views = [view for view in views if view.installed]
-    orphans = listing.build_orphans(INVENTORY.orphans)
+    orphans = listing.build_orphans(INVENTORY.orphans, INVENTORY.excluded_by)
     if as_json:
         jsonout.emit(jsonout.envelope('inventory list', 'completed', listing.to_json(views, orphans)))
         return 0
@@ -882,7 +910,7 @@ def _handle_show(args) -> int:
             if app is not None:
                 items.append(listing.build_view(INVENTORY, app, icon_resolver=resolver))
             elif name in orphan_records:
-                items.append(listing.build_orphans([orphan_records[name]])[0])
+                items.append(listing.build_orphans([orphan_records[name]], INVENTORY.excluded_by)[0])
             else:
                 missing[name] = _show_suggestions(name)
     views = [item for item in items if isinstance(item, listing.AppView)]
@@ -1096,14 +1124,25 @@ def _handle_source(args) -> None:
         return
     if args.source_cmd == 'rm':
         try:
-            removed = ut.Config.remove_source(args.name)
+            source, action = ut.Config.remove_source(args.name)
         except KeyError:
             logger.warning(f"No inventory source named '{args.name}'")
             return
-        logger.success(f"Unregistered inventory source '{removed.name}'")
+        except ValueError as exc:
+            logger.warning(ut.error_text(exc))
+            return
+        if action == 'disabled':
+            logger.success(
+                f"Disabled inventory source '{source.name}'; enable it again with "
+                f"'aplet inv source add {source.name}'"
+            )
+        else:
+            logger.success(f"Unregistered inventory source '{source.name}'")
         return
     name, path = args.name, args.path
-    if name != ut.Config.BUILTIN_SOURCE or path is not None:
+    # A registered name is checked by Config.add_source: in use, or disabled and enabled at its own path.
+    registered = any(source.name == name for source in ut.Config.sources())
+    if not registered and (name != ut.Config.BUILTIN_SOURCE or path is not None):
         if path is None:
             logger.warning(f"Source '{name}' needs the path of an inventory file")
             return
@@ -1115,11 +1154,32 @@ def _handle_source(args) -> None:
             logger.warning(f"Not an Aplet inventory file: '{path}'")
             return
     try:
-        added = ut.Config.add_source(name, path)
+        added, action = ut.Config.add_source(name, path)
     except ValueError as exc:
         logger.warning(ut.error_text(exc))
         return
-    logger.success(f"Registered inventory source '{added.name}' at '{added.path}'")
+    if action == 'enabled':
+        logger.success(f"Enabled inventory source '{added.name}'")
+    else:
+        logger.success(f"Registered inventory source '{added.name}' at '{added.path}'")
+
+
+def _warn_unmatched_patterns(inventory: AppInventory) -> None:
+    """Warn about every filter pattern that matches no app of its loaded layer."""
+    for layer in inventory.layers:
+        if not layer.loaded:
+            continue
+        for pattern in layer.unmatched:
+            logger.warning(f"Filter pattern '{pattern}' of '{layer.name}' matches no app")
+
+
+def _layer_counts(layer) -> str:
+    """Return ``N apps`` with ``, M excluded`` when the layer's filters leave apps out."""
+    defined = len(layer.apps) + len(layer.excluded)
+    counts = f"{defined} apps"
+    if layer.excluded:
+        counts += f", {len(layer.excluded)} excluded"
+    return counts
 
 
 def _print_sources() -> None:
@@ -1129,20 +1189,24 @@ def _print_sources() -> None:
     for source in ut.Config.sources():
         layer = layers.get(source.name)
         location = ut.Config.BUILTIN_SOURCE if source.builtin else str(source.path)
+        if not source.enabled:
+            rows.append(f"{ut.Display.bold(source.name)}  {location}  ({ut.Display.color_dim('disabled')})")
+            continue
         if layer is None:
             rows.append(f"{ut.Display.bold(source.name)}  {location}  ({ut.Display.color_dim('not loaded')})")
             continue
         status = status_labels.get(layer.status, layer.status)
-        rows.append(f"{ut.Display.bold(source.name)}  {location}  ({len(layer.apps)} apps, {status})")
+        rows.append(f"{ut.Display.bold(source.name)}  {location}  ({_layer_counts(layer)}, {status})")
     user_layer = layers.get(ut.Config.USER_LAYER)
     user_path = ut.Config.user_inventory_path()
     if user_layer is None or user_layer.status == 'missing':
         user_status = 'not created yet'
     else:
-        user_status = f"{len(user_layer.apps)} apps, {status_labels.get(user_layer.status, user_layer.status)}"
+        user_status = f"{_layer_counts(user_layer)}, {status_labels.get(user_layer.status, user_layer.status)}"
     rows.append(f"{ut.Display.bold(ut.Config.USER_LAYER)}  {user_path}  ({user_status})")
     print('Inventory layers, lowest priority first:')
     ut.Display.print_list(rows)
+    _warn_unmatched_patterns(INVENTORY)
 
 
 def _handle_info(args) -> int:

@@ -140,11 +140,9 @@ class TestCommandWrites:
         assert modules.main.main(['inv', 'source', 'add', 'alice', str(alice)]) == 0
 
         assert yaml.safe_load(modules.utils.Config.FILE.read_text()) == {
-            'INVENTORY_SOURCES': [
-                {'name': 'builtin', 'path': 'builtin'},
-                {'name': 'alice', 'path': '~/shared/alice.yml'},
-            ]
+            'INVENTORY_SOURCES': [{'name': 'alice', 'path': '~/shared/alice.yml'}]
         }
+        assert [source.name for source in modules.utils.Config.sources()] == ['builtin', 'alice']
 
     def test_source_rm_keeps_comments_and_other_settings(self, modules):
         write_inventory(modules.home.joinpath('shared', 'alice.yml'))
@@ -165,7 +163,7 @@ class TestCommandWrites:
         assert 'DEFAULT_PACKAGE_MANAGER: pacman  # my favourite' in text
         assert [entry['name'] for entry in yaml.safe_load(text)['INVENTORY_SOURCES']] == ['builtin']
 
-    def test_add_over_system_sources_copies_the_effective_list(self, modules):
+    def test_add_over_system_sources_writes_only_the_new_entry(self, modules):
         company = write_inventory(modules.home.joinpath('company.yml'))
         alice = write_inventory(modules.home.joinpath('shared', 'alice.yml'))
         system = system_config(modules)
@@ -178,7 +176,8 @@ class TestCommandWrites:
         modules.utils.Config.add_source('alice', alice)
 
         saved = yaml.safe_load(modules.utils.Config.FILE.read_text())['INVENTORY_SOURCES']
-        assert [entry['name'] for entry in saved] == ['builtin', 'company', 'alice']
+        assert [entry['name'] for entry in saved] == ['alice']
+        assert [source.name for source in modules.utils.Config.sources()] == ['builtin', 'company', 'alice']
         assert system.read_text() == before
 
     def test_rejected_write_leaves_the_file_unchanged(self, modules):
@@ -186,10 +185,10 @@ class TestCommandWrites:
 
         user_config(modules).write_text('DEFAULT_PACKAGE_MANAGER: pacman\n')
         modules.utils.Config.load()
-        duplicate = modules.utils.InventorySource('alice', modules.home.joinpath('alice.yml'))
+        conf = modules.utils.Config._source_state()[0]
 
-        with pytest.raises(ConfigRejected, match='Duplicate inventory source names: alice'):
-            modules.utils.Config._write_sources([duplicate, duplicate])
+        with pytest.raises(ConfigRejected, match="Inventory source 'alice' needs a 'path'"):
+            modules.utils.Config._save_user_sources(conf, [{'name': 'alice', 'exclude': ['docker']}])
 
         assert modules.utils.Config.FILE.read_text() == 'DEFAULT_PACKAGE_MANAGER: pacman\n'
 
@@ -352,7 +351,7 @@ class TestEffectiveView:
         assert 'flatpak' in setting_line(out, 'DEFAULT_PACKAGE_MANAGER')
         assert setting_line(out, 'PREFERENCE').endswith('(user)')
         assert '[snap]' in setting_line(out, 'PREFERENCE')
-        assert setting_line(out, 'INVENTORY_SOURCES').endswith('(default)')
+        assert setting_line(out, 'INVENTORY_SOURCES.builtin.path').endswith('(default)')
 
     def test_nested_settings_use_dotted_keys(self, modules, capsys):
         user_config(modules).write_text('ICON_OVERRIDES:\n  apps:\n    firefox: "F"\n')

@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import shlex
@@ -663,8 +664,17 @@ class InventoryLayer:
         read_only: Whether Aplet refuses to edit this file.
         status: ``ok`` when loaded, ``missing`` when the file does not exist,
             or ``invalid`` when it cannot be read as an Aplet inventory.
-        apps: Valid app entries of this layer, by name.
+        apps: Valid app entries of this layer that its filters keep, by name.
         error: Reason the layer could not be loaded.
+        include: App-name patterns the layer is limited to, or ``None`` to
+            keep every app.
+        exclude: App-name patterns the layer leaves out, even when
+            ``include`` matches them.
+        excluded: Valid app entries the filters leave out, by name. They are
+            not part of the catalog but stay available to uninstall apps
+            installed from them.
+        unmatched: Filter patterns that match no entry of the loaded layer,
+            invalid entries included.
     """
 
     name: str
@@ -673,10 +683,20 @@ class InventoryLayer:
     status: str = 'ok'
     apps: dict[str, 'App'] = field(default_factory=dict)
     error: str | None = None
+    include: tuple[str, ...] | None = None
+    exclude: tuple[str, ...] = ()
+    excluded: dict[str, 'App'] = field(default_factory=dict)
+    unmatched: list[str] = field(default_factory=list)
 
     @property
     def loaded(self) -> bool:
         return self.status == 'ok'
+
+    def selects(self, name: str) -> bool:
+        """Return whether the filters keep the app called ``name`` (case-sensitive glob patterns)."""
+        if self.include is not None and not any(fnmatchcase(name, pattern) for pattern in self.include):
+            return False
+        return not any(fnmatchcase(name, pattern) for pattern in self.exclude)
 
 
 class AppInventory:
@@ -747,13 +767,50 @@ class AppInventory:
 
     @staticmethod
     def configured_layers() -> list[InventoryLayer]:
-        """Return the unloaded layers from the config: sources, then ``user``."""
+        """Return the unloaded layers from the config: enabled sources with their filters, then ``user``.
+
+        The ``user`` layer gets the ``USER_INVENTORY.exclude`` patterns.
+        """
         layers = [
-            InventoryLayer(name=source.name, path=source.path, read_only=ut.Config.is_read_only_inventory(source.path))
+            InventoryLayer(
+                name=source.name,
+                path=source.path,
+                read_only=ut.Config.is_read_only_inventory(source.path),
+                include=source.include,
+                exclude=source.exclude,
+            )
             for source in ut.Config.sources()
+            if source.enabled
         ]
-        layers.append(InventoryLayer(name=ut.Config.USER_LAYER, path=ut.Config.user_inventory_path()))
+        layers.append(InventoryLayer(
+            name=ut.Config.USER_LAYER,
+            path=ut.Config.user_inventory_path(),
+            exclude=ut.Config.user_inventory_exclude(),
+        ))
         return layers
+
+    def excluded_definition(self, name: str, source: str | None) -> 'App | None':
+        """Return the definition of ``name`` that the layer called ``source`` defines but excludes."""
+        for layer in self._layers:
+            if layer.name == source:
+                return layer.excluded.get(name)
+        return None
+
+    def excluded_by(self, name: str) -> list[str]:
+        """Return the names of the layers that define ``name`` but exclude it, lowest priority first."""
+        return [layer.name for layer in self._layers if name in layer.excluded]
+
+    def recorded_definition(self, app: App) -> App:
+        """Return the definition to uninstall ``app`` with.
+
+        When ``app`` is recorded as installed from another layer, and that
+        layer still defines the app but excludes it, that excluded definition
+        is returned; otherwise ``app`` itself.
+        """
+        record = self._state.record(app.name)
+        if record is None or not record.installed or record.source is None or record.source == app.source:
+            return app
+        return self.excluded_definition(app.name, record.source) or app
 
     def load(self, path: str | Path | None = None, *, strict: bool = False):
         """Load the catalog and the recorded install state.
@@ -800,6 +857,9 @@ class AppInventory:
         self._bootstrap_cache = {}
         for app in self._apps:
             app._set_inventory(self)
+        for layer in layers:
+            for app in layer.excluded.values():
+                app._set_inventory(self)
         logger.debug(f"{len(self._apps)} app(s) loaded")
         if strict:
             self._validate_dependencies()
@@ -826,17 +886,24 @@ class AppInventory:
                 raise ValueError(f"[-] Inventory '{layer.path}' is not a valid Aplet inventory: {layer.error}")
             warn(f"Skipping inventory '{layer.name}' at '{layer.path}': {layer.error}")
             return
+        names = [str(app_name) for app_name in (apps_data or {})]
         for app_name, app_data in (apps_data or {}).items():
+            selected = layer.selects(str(app_name))
             try:
                 app = self.parse_app_item(app_name, app_data)
             except (TypeError, ValueError) as exc:
                 if strict:
                     raise
                 detail = ut.error_text(exc)
-                warn(f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}")
+                # Excluding a broken entry is a legitimate way to silence it.
+                (warn if selected else logger.debug)(f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}")
                 continue
             app.source = layer.name
-            layer.apps[app_name] = app
+            (layer.apps if selected else layer.excluded)[app_name] = app
+        patterns = dict.fromkeys((*(layer.include or ()), *layer.exclude))
+        layer.unmatched = [
+            pattern for pattern in patterns if not any(fnmatchcase(name, pattern) for name in names)
+        ]
 
     @staticmethod
     def _resolve_layers(layers: list[InventoryLayer], *, warn) -> list[App]:
@@ -851,7 +918,7 @@ class AppInventory:
                 hidden = ', '.join(f"'{source}'" for source in app.hidden_sources)
                 warn(
                     f"App '{app.name}' is defined by several sources: using '{app.source}', hiding {hidden}. "
-                    f"Define it in your user inventory or remove a source to settle it."
+                    f"Define it in your user inventory, exclude it from a source, or remove a source to settle it."
                 )
         return list(resolved.values())
 
@@ -1651,8 +1718,9 @@ class AppInventory:
         In order: the recorded package manager (``None`` with a reason when
         that manager is unavailable on this host); a refusal when the app was
         installed through a custom installer from another layer than the one
-        defining it now; the recorded custom uninstaller; then the first
-        available uninstall method in preference order.
+        defining it now, unless that layer still defines the app but excludes
+        it (see :meth:`recorded_definition`); the recorded custom uninstaller;
+        then the first available uninstall method in preference order.
         """
         record = self._state.record(app.name)
         if record is not None and record.installed and record.via_manager:
@@ -1661,12 +1729,13 @@ class AppInventory:
                 return MethodChoice(None, recorded=True, reason=reason)
             return MethodChoice(record.method, recorded=True)
         if record is not None and record.installed and record.method is not None and record.source is not None:
-            if record.source != app.source:
+            definition = self.recorded_definition(app)
+            if record.source != definition.source:
                 return MethodChoice(None, recorded=True, reason=(
                     f"installed from '{record.source}' through '{record.method}', "
                     f"but is now defined by '{app.source}'; no uninstaller was run"
                 ))
-            if record.method in app.uninstallers:
+            if record.method in definition.uninstallers:
                 return MethodChoice(record.method, recorded=True)
         method = self._select_uninstall_method(app)
         if method is None:
@@ -2323,9 +2392,11 @@ class AppInventory:
             else:
                 logger.warning(f"{install_over} ('{record.method}' settings were not recorded)")
                 return SCRIPT_OK, False
-        elif record.method in app.uninstallers and (record.source is None or record.source == app.source):
+        elif record.method in (definition := self.recorded_definition(app)).uninstallers and (
+            record.source is None or record.source == definition.source
+        ):
             logger.info(f"Removing '{app.name}' with the uninstaller '{record.method}' before switching versions")
-            status = Status.of(self._run_uninstaller(app, record.method))
+            status = Status.of(self._run_uninstaller(definition, record.method))
         else:
             logger.warning(f"{install_over} (the custom installer '{record.method}' has no uninstaller)")
             return SCRIPT_OK, False
@@ -2409,6 +2480,19 @@ class AppInventory:
         if version_value is None or version_value == version_name:
             return f" version '{version_name}'"
         return f" version '{version_name}' ({version_value})"
+
+    def _unresolved_dependencies_reason(self, unresolved: list[str]) -> str:
+        """Explain dependencies missing from the catalog: excluded ones name the layers excluding them."""
+        undefined = [name for name in unresolved if not self.excluded_by(name)]
+        parts = []
+        if undefined:
+            parts.append(f"depends on app(s) that no inventory defines: {', '.join(undefined)}")
+        for name in unresolved:
+            layers = self.excluded_by(name)
+            if layers:
+                verb = 'excludes' if len(layers) == 1 else 'exclude'
+                parts.append(f"depends on '{name}', which {', '.join(f'{layer!r}' for layer in layers)} {verb}")
+        return '; '.join(parts)
 
     def _missing_dependencies(self, app: App) -> tuple[list[App], list[str]]:
         missing: list[App] = []
@@ -2571,9 +2655,7 @@ class AppInventory:
 
         missing, unresolved = self._missing_dependencies(app)
         if unresolved:
-            return decide(
-                Outcome.FAILED, f"depends on app(s) that no inventory defines: {', '.join(unresolved)}"
-            )
+            return decide(Outcome.FAILED, self._unresolved_dependencies_reason(unresolved))
         if missing and not needed:
             return decide(
                 Outcome.SKIPPED,
@@ -2890,7 +2972,10 @@ class AppInventory:
         """Resolve uninstall ``targets`` into a plan: one entry per installed app or orphan.
 
         Targets with a version, unknown targets, and apps that are not
-        installed end up in :attr:`InstallPlan.results` with their reason.
+        installed end up in :attr:`InstallPlan.results` with their reason. An
+        orphan whose recorded layer still defines it but excludes it is
+        planned as a normal entry with that excluded definition, so its
+        custom uninstaller can run.
         """
         plan = InstallPlan()
         for target in self._flatten_targets(targets):
@@ -2905,7 +2990,12 @@ class AppInventory:
                     plan.decide(str(target), Outcome.FAILED, 'no inventory defines it')
                     continue
                 if plan.entry(orphan.name) is None:
-                    plan.add(PlanEntry(app=App(orphan.name), role=REQUESTED, method=orphan.method, orphan=orphan))
+                    # The layer it was installed from may still define it while excluding it.
+                    definition = self.excluded_definition(orphan.name, orphan.source)
+                    if definition is not None:
+                        plan.add(PlanEntry(app=definition, role=REQUESTED))
+                    else:
+                        plan.add(PlanEntry(app=App(orphan.name), role=REQUESTED, method=orphan.method, orphan=orphan))
                 continue
             if plan.entry(app.name) is not None or plan.result(app.name) is not None:
                 continue
@@ -3001,22 +3091,27 @@ class AppInventory:
             return Status(SCRIPT_ERROR, choice.reason)
         if venv is not None and selected_method != 'pip':
             self._warn_ignored_venv(selected_method, warned_methods)
-        if selected_method in app.managers:
+        # A recorded method runs from the definition it was installed from, even when that one is excluded now.
+        definition = self.recorded_definition(app) if choice.recorded else app
+        if selected_method in definition.managers:
             status, _ = self._run_manager_operation(
                 'uninstall',
-                app,
+                definition,
                 selected_method,
-                lambda: self._uninstall_via_named_manager(app, selected_method, remove_repo=remove_repo, venv=venv),
+                lambda: self._uninstall_via_named_manager(
+                    definition, selected_method, remove_repo=remove_repo, venv=venv
+                ),
             )
             if status != SCRIPT_OK:
                 return status
         else:
-            status = Status.of(self._run_uninstaller(app, selected_method))
+            status = Status.of(self._run_uninstaller(definition, selected_method))
             if status != SCRIPT_OK:
                 if status == SCRIPT_ERROR:
                     logger.error(f"Failed to remove '{app.name}'")
                 return status
         self._record_uninstall(app)
+        self._orphans = [record for record in self._orphans if record.name != app.name]
         logger.success(f"Removed '{app.name}'")
         return SCRIPT_OK
 

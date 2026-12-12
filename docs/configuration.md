@@ -12,8 +12,8 @@ Aplet works without any config file: every setting has a built-in default. Setti
 | Windows | `%LOCALAPPDATA%\aplet\config.yaml` | `%PROGRAMDATA%\aplet\config.yaml` |
 
 - A setting missing from a file keeps its value from the level below.
-- A list, such as `INVENTORY_SOURCES` or `PREFERENCE`, comes whole from the highest file that defines it; lists are never merged.
-- A mapping, such as `VERSIONS`, combines per key: your file overrides the system file's entries one by one.
+- A list, such as `PREFERENCE`, comes whole from the highest file that defines it. `INVENTORY_SOURCES` is the exception: its entries combine by name (see [Inventory Sources](#inventory-sources)).
+- A mapping, such as `VERSIONS` or `USER_INVENTORY`, combines per key: your file overrides the system file's entries one by one.
 - A malformed system file is skipped with a warning naming it.
 - Your config file is created the first time something saves it: `aplet conf`, or a command that changes a setting such as `aplet inv source add`.
 
@@ -51,20 +51,24 @@ The checks judge the combined result of all three levels, so a system file holdi
 `aplet conf --read-only` prints every setting Aplet uses, its value, and where the value comes from:
 
 ```text
-INVENTORY_SOURCES          [{name: builtin, path: builtin}]  (default)
+INVENTORY_SOURCES.builtin.path     builtin  (default)
+INVENTORY_SOURCES.company.path     /srv/aplet/company.yml  (system)
+INVENTORY_SOURCES.company.exclude  [steam]  (user)
+USER_INVENTORY.exclude             []  (default)
 DEFAULT_PACKAGE_MANAGER    flatpak  (system)
 PREFERENCE                 [pacman, flatpak]  (user)
 ICON_OVERRIDES.apps        {}  (default)
 ...
 ```
 
-Nested settings use dotted keys. Nothing is created or opened.
+Nested settings use dotted keys. Each field of each inventory source has its own line, `INVENTORY_SOURCES.<name>.<field>`, in source priority order, with the file that sets that field. Nothing is created or opened.
 
 ## Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `INVENTORY_SOURCES` | only `builtin` | Inventories combined with your user inventory; see below. |
+| `USER_INVENTORY` | `{exclude: []}` | App-name patterns your user inventory leaves out; see [Excluding Your Own Apps](#excluding-your-own-apps). |
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
@@ -106,8 +110,86 @@ INVENTORY_SOURCES:
 - Without the key in any config file, only `builtin` is registered.
 - Each name is unique and uses lowercase letters, digits, `-`, or `_`. `user` is reserved for your user inventory, and the name `builtin` always goes with the path `builtin`.
 - When two sources define the same app, the later one wins. Your user inventory is always above every source.
-- Manage the list with `aplet inv source add|rm|list`, or reorder entries with `aplet conf`.
-- An administrator can preset the list in the system config file. `aplet inv source add|rm` starts from the list in effect and saves the result to your config file; from then on your list replaces the system one, so later changes to the system list no longer reach you. Remove `INVENTORY_SOURCES` from your file to follow the system list again.
+- Manage the list with `aplet inv source add|rm|list`, or edit entries with `aplet conf`.
+
+Each entry accepts these fields:
+
+| Field | Meaning |
+|---|---|
+| `name` | Source name; required. |
+| `path` | Inventory file, or `builtin`. Required where the source is first declared. |
+| `include` | App-name patterns: the source contributes only the apps they match. Omit it to contribute every app. |
+| `exclude` | App-name patterns the source leaves out, even when `include` matches them. |
+| `enabled` | `false` registers the source without loading it. Defaults to `true`. |
+
+### Combining Sources Across Files
+
+The entries of the built-in default, the system config file, and your config file combine by `name`:
+
+- An entry keeps the position of the lowest file that declares it. Entries that only your file declares follow, in your file's order.
+- Your file may declare an entry the system file (or the built-in default) already declares, with only `name` and the fields you change: `include`, `exclude`, or `enabled`. Each field you set replaces the system value. You may repeat the same `path`; a different `path` makes the config file invalid.
+- An administrator's later changes to the system file, such as a new source or a new `exclude`, reach you unless your file sets the same field.
+- `aplet inv source add|rm` write only your own entries and keep every field of them; they never copy entries from the system file or the built-in default. Removing a source that the system file or the built-in default declares disables it with `enabled: false` in your file; `aplet inv source add NAME` enables it again.
+
+### Filters
+
+`include` and `exclude` hold app-name patterns. A pattern matches names case-sensitively: `*` matches any run of characters, `?` one character, and `[...]` one character from a set; a pattern without them matches that exact name.
+
+- Filters apply to their source before layers are resolved. When the highest-priority definition of an app is excluded, the next definition that is not excluded is used, and no duplicate-definition warning is shown.
+- An app that every layer excludes is absent from listings and searches, cannot be installed, does not satisfy dependencies, and does not provide a package manager. An install that depends on it fails, naming the layers that exclude it.
+- An installed app whose definitions are all excluded is listed as orphaned, marked as excluded. `aplet uninstall` still uses the excluded definition of the layer it was installed from, custom uninstallers included.
+- An empty `include` list is invalid; use `exclude: ['*']` to leave out every app, or remove the source.
+- `aplet inv source list` and `aplet conf` (after you accept changes) warn about patterns that match no app of a loaded source, so typos show up. Other commands stay quiet about them.
+
+### Excluding Your Own Apps
+
+`USER_INVENTORY.exclude` holds app-name patterns, with the same rules as source filters, that your user inventory leaves out of the catalog while keeping their definitions in the file. The user inventory accepts no `include`.
+
+```yaml
+USER_INVENTORY:
+  exclude: [mytool, docker]   # docker: try the definition of a source instead of my override
+```
+
+### Example: A Shared Family Setup
+
+The administrator registers a family inventory and an optional games inventory in the system config file:
+
+```yaml
+# /etc/xdg/aplet/config.yaml
+INVENTORY_SOURCES:
+  - name: family
+    path: /srv/aplet/family.yml
+    exclude: [steam]
+  - name: games
+    path: /srv/aplet/games.yml
+    enabled: false
+```
+
+One user takes only some family apps, skips two built-in apps, enables the games, and adds their own source:
+
+```yaml
+# ~/.config/aplet/config.yaml
+INVENTORY_SOURCES:
+  - name: builtin
+    exclude: [docker, 'vscode*']
+  - name: family
+    include: [neovim, 'python-*']
+  - name: games
+    enabled: true             # what `aplet inv source add games` writes
+  - name: alice
+    path: ~/shared/alice.yml
+```
+
+The sources are `builtin`, `family`, `games`, and `alice`, in that order. `family` contributes `neovim` and the `python-*` apps; the system's `exclude: [steam]` still applies, because the user's entry does not set `exclude`.
+
+## Migrating To Combined Source Lists
+
+`INVENTORY_SOURCES` used to come whole from the highest file that defined it. These changes are breaking:
+
+- Source lists now combine by name across the built-in default, the system config file, and your config file. A copy of the system list in your file is accepted, since repeating the same `path` is allowed, and its entries keep the system positions. A system or default source that you had removed by leaving it out of your list is back; run `aplet inv source rm NAME` to disable it.
+- `aplet inv source rm` of a source that the system config file or the built-in default declares, such as `builtin`, now writes `enabled: false` to your config file instead of removing the entry.
+- `aplet inv source add|rm` write only your own entries; your file no longer receives copies of the system or default entries.
+- Older Aplet versions reject config files with `include`, `exclude`, `enabled`, entries without `path`, or `USER_INVENTORY`. After downgrading, clean them up with `aplet conf`.
 
 ## Migrating To `config.yaml`
 

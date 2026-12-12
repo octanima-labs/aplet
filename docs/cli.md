@@ -269,7 +269,7 @@ aplet inv search -n code --show-tags
 aplet inv search -d -n sublime
 ```
 
-With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `description` and `homepage` (`null` when not declared), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, and `package`.
+With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `description` and `homepage` (`null` when not declared), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, `package`, and `excluded_by` (the layers that still define the app but exclude it; empty otherwise).
 
 Options removed in this release, and what replaces them:
 
@@ -312,7 +312,7 @@ An unknown name is reported on standard error with up to five suggestions from a
 
 When standard output is not a terminal, the blocks are printed without colors or the legend.
 
-`aplet inv show --json` prints the envelope with `command` `inventory show`; `--icons` does not change it. `result.apps` holds the named apps in the order given, with the fields of `inv list --json` entries plus `record`: `null` without an install record, otherwise `source`, `method`, `package`, `venv`, `version`, and `version_value` (`null` when not recorded). `result.orphans` holds the named orphaned apps with `name` and the same record fields, and `result.missing` each unknown name with its `suggestions`. `status` is `failed` (exit status 1) when `missing` is not empty.
+`aplet inv show --json` prints the envelope with `command` `inventory show`; `--icons` does not change it. `result.apps` holds the named apps in the order given, with the fields of `inv list --json` entries plus `record`: `null` without an install record, otherwise `source`, `method`, `package`, `venv`, `version`, and `version_value` (`null` when not recorded). `result.orphans` holds the named orphaned apps with `name`, the same record fields, and `excluded_by`, and `result.missing` each unknown name with its `suggestions`. `status` is `failed` (exit status 1) when `missing` is not empty.
 
 ### Editing Inventories
 
@@ -340,9 +340,11 @@ aplet inv source add builtin
 aplet inv source rm alice
 ```
 
-- `add NAME PATH` registers a local inventory file as the highest-priority source, below your user inventory. `add builtin` without a path registers the bundled inventory.
-- `rm NAME` unregisters the source. Its file and installed apps are untouched; installed apps it defined appear as orphaned.
-- `list` shows each source from lowest to highest priority with its location, app count, and load status, followed by your user inventory.
+- `add NAME PATH` registers a local inventory file as the highest-priority source, below your user inventory. `add builtin` without a path registers the bundled inventory. A name already used by an enabled source, the name `user`, and a file without the Aplet inventory header are rejected.
+- `add NAME` on a disabled source enables it, writing to your config file only what that needs (for a source the system config file disables, `enabled: true`). A path may be given only if it is the source's own path.
+- `rm NAME` removes the entry of a source that only your config file declares. A source that the system config file or the built-in default declares (such as `builtin`) is disabled with `enabled: false` in your config file instead, keeping your filters for it. Either way its file and installed apps are untouched; installed apps it defined appear as orphaned.
+- `add` and `rm` write only your own entries to your config file and never copy entries from the system config file or the built-in default. See [Inventory Sources](configuration.md#inventory-sources) for how entries combine and for `include`/`exclude` filters.
+- `list` shows each source from lowest to highest priority with its location, app count, the number of apps its filters exclude (when any), and its status (`loaded`, `disabled`, `file not found`, `invalid`), followed by your user inventory. It then warns about every filter pattern, including `USER_INVENTORY.exclude`, that matches no app of a loaded layer.
 
 ## Info
 

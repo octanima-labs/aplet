@@ -15,7 +15,7 @@ import threading
 import tuning
 import warnings
 import yaml
-from confease import DEF, SYS, USR, Confease, ConfeaseWarning
+from confease import DEF, SYS, USR, Confease, ConfeaseWarning, KeyedList
 
 
 PACKAGE_DIR: Path = Path(__file__).parent
@@ -856,11 +856,20 @@ class InventorySource:
         name: Unique source name shown to the user and recorded in install state.
         path: Resolved location of the inventory file.
         builtin: Whether the source is the inventory bundled with Aplet.
+        include: App-name patterns the source is limited to, or ``None`` to
+            contribute every app it defines.
+        exclude: App-name patterns the source leaves out, even when
+            ``include`` matches them.
+        enabled: Whether the source is loaded; a disabled source contributes
+            no apps but stays registered.
     """
 
     name: str
     path: Path
     builtin: bool = False
+    include: tuple[str, ...] | None = None
+    exclude: tuple[str, ...] = ()
+    enabled: bool = True
 
 
 class ConfigError(ValueError):
@@ -903,8 +912,11 @@ class Config:
     macOS, ``%PROGRAMDATA%`` on Windows), and the user ``config.yaml``
     (``~/.config/aplet/config.yaml`` on Linux and macOS,
     ``%LOCALAPPDATA%\\aplet\\config.yaml`` on Windows). Lists are taken whole
-    from the highest-priority file that defines them; mappings such as
-    ``VERSIONS`` combine per key. The user file holds only
+    from the highest-priority file that defines them, except
+    ``INVENTORY_SOURCES``, whose entries combine by ``name`` (a Confease keyed
+    list: a higher file may change ``include``, ``exclude`` and ``enabled``
+    of a lower entry, but not its ``path``); mappings such as ``VERSIONS``
+    and ``USER_INVENTORY`` combine per key. The user file holds only
     the user's overrides and is created when first saved. The user inventory
     lives next to it.
 
@@ -920,6 +932,8 @@ class Config:
     USER_INVENTORY_FILE_NAME = 'inventory.yml'
     BUILTIN_SOURCE = 'builtin'
     USER_LAYER = 'user'
+    SOURCES_KEY = 'INVENTORY_SOURCES'
+    SOURCE_FIELDS = ('name', 'path', 'include', 'exclude', 'enabled')
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
     OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
     OBSOLETE_REPO_DIR_KEY = 'DEFAULT_REPO_DIR'
@@ -963,10 +977,13 @@ class Config:
         and user files combine per app. ``LOG_RETENTION_DAYS`` is how many
         days session logs are kept (``null`` keeps them all), and
         ``OUTPUT_LINES`` how many output lines of the running app the live
-        install display shows.
+        install display shows. ``USER_INVENTORY.exclude`` lists app-name
+        patterns the user inventory leaves out of the catalog while keeping
+        their definitions in the file.
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
+            'USER_INVENTORY': {'exclude': []},
             'DEFAULT_PACKAGE_MANAGER': None,
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
             'VERSIONS': {},
@@ -990,6 +1007,7 @@ class Config:
             items=cls.defaults(),
             autoload=False,
             validator=cls._normalize,
+            keyed_lists={cls.SOURCES_KEY: KeyedList('name', fixed=('path',))},
         )
         cls.FILE = cls._conf.path
         return cls._conf
@@ -1024,11 +1042,37 @@ class Config:
             raise ValueError(f"[-] Source name '{cls.USER_LAYER}' is reserved for the user inventory")
         return name
 
+    @staticmethod
+    def _normalize_patterns(value: object, where: str) -> tuple[str, ...]:
+        """Validate a list of app-name patterns and return it as a tuple.
+
+        Raises:
+            TypeError: The value is not a list of non-empty strings.
+        """
+        if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+            raise TypeError(f"[-] {where} must be a list of app-name patterns (non-empty strings)")
+        return tuple(value)
+
     @classmethod
     def _normalize_source_entry(cls, entry: object) -> InventorySource:
-        if not isinstance(entry, dict) or set(entry) - {'name', 'path'}:
+        """Validate one combined ``INVENTORY_SOURCES`` entry and return its source.
+
+        Raises:
+            TypeError: The entry or one of its fields has the wrong type, or
+                the entry has no ``path``.
+            ValueError: The name is invalid, a field is unknown, ``include``
+                is empty, or ``builtin`` is paired with another path or name.
+        """
+        if not isinstance(entry, dict):
             raise TypeError("[-] Each 'INVENTORY_SOURCES' entry must be a mapping with 'name' and 'path'")
         name = cls.validate_source_name(entry.get('name'))
+        unknown = [str(key) for key in entry if key not in cls.SOURCE_FIELDS]
+        if unknown:
+            fields = ', '.join(f"'{key}'" for key in unknown)
+            raise ValueError(
+                f"[-] {fields} {'is not a valid field' if len(unknown) == 1 else 'are not valid fields'} "
+                f"of inventory source '{name}' (valid fields: {', '.join(cls.SOURCE_FIELDS)})"
+            )
         raw_path = entry.get('path')
         if not isinstance(raw_path, str) or not raw_path.strip():
             raise TypeError(f"[-] Inventory source '{name}' needs a 'path'")
@@ -1038,8 +1082,46 @@ class Config:
                 f"[-] The name '{cls.BUILTIN_SOURCE}' and the path '{cls.BUILTIN_SOURCE}' "
                 "always go together"
             )
+        include = None
+        if 'include' in entry:
+            include = cls._normalize_patterns(entry['include'], f"'include' of inventory source '{name}'")
+            if not include:
+                raise ValueError(
+                    f"[-] 'include' of inventory source '{name}' is empty: use exclude: ['*'] to leave out "
+                    "every app, or remove the source"
+                )
+        exclude = ()
+        if 'exclude' in entry:
+            exclude = cls._normalize_patterns(entry['exclude'], f"'exclude' of inventory source '{name}'")
+        enabled = entry.get('enabled', True)
+        if not isinstance(enabled, bool):
+            raise TypeError(f"[-] 'enabled' of inventory source '{name}' must be true or false")
         path = cls.BUILTIN_INVENTORY_PATH if is_builtin else Files.expand_path(raw_path)
-        return InventorySource(name=name, path=path, builtin=is_builtin)
+        return InventorySource(
+            name=name, path=path, builtin=is_builtin, include=include, exclude=exclude, enabled=enabled,
+        )
+
+    @classmethod
+    def _normalize_user_inventory(cls, value: object) -> dict[str, list[str]]:
+        """Validate ``USER_INVENTORY``: only ``exclude``, a list of app-name patterns.
+
+        Raises:
+            TypeError: The setting is not a mapping or ``exclude`` is not a
+                list of non-empty strings.
+            ValueError: The setting has a field other than ``exclude``.
+        """
+        if value is None:
+            return {'exclude': []}
+        if not isinstance(value, dict):
+            raise TypeError("[-] Config key 'USER_INVENTORY' must be a mapping with 'exclude'")
+        unknown = [str(key) for key in value if key != 'exclude']
+        if unknown:
+            raise ValueError(
+                f"[-] The user inventory accepts only 'exclude' in 'USER_INVENTORY', not {', '.join(unknown)}"
+            )
+        exclude = value.get('exclude')
+        patterns = () if exclude is None else cls._normalize_patterns(exclude, "'USER_INVENTORY.exclude'")
+        return {'exclude': list(patterns)}
 
     @classmethod
     def _normalize_sources(cls, value: object) -> list[InventorySource]:
@@ -1068,8 +1150,9 @@ class Config:
             effective: Merged settings from defaults, the system file, and the user file.
 
         Returns:
-            Settings with sources as :class:`InventorySource` objects and
-            validated preference and icons.
+            Settings with sources as :class:`InventorySource` objects (the
+            entries of every file combined by name, disabled ones included),
+            and validated user-inventory exclusions, preference and icons.
 
         Raises:
             TypeError: A setting has the wrong type.
@@ -1083,6 +1166,7 @@ class Config:
         conf.pop(cls.OBSOLETE_INVENTORY_KEY, None)
         conf.pop(cls.OBSOLETE_REPO_DIR_KEY, None)
         conf['INVENTORY_SOURCES'] = cls._normalize_sources(conf.get('INVENTORY_SOURCES'))
+        conf['USER_INVENTORY'] = cls._normalize_user_inventory(conf.get('USER_INVENTORY'))
         if conf.get('DEFAULT_PACKAGE_MANAGER'):
             conf['DEFAULT_PACKAGE_MANAGER'] = str(conf['DEFAULT_PACKAGE_MANAGER']).lower()
         preference = conf.get('PREFERENCE')
@@ -1221,11 +1305,17 @@ class Config:
 
     @classmethod
     def sources(cls) -> list[InventorySource]:
-        """Return the registered inventory sources, lowest priority first."""
+        """Return the registered inventory sources, lowest priority first, disabled ones included."""
         sources = cls.data.get('INVENTORY_SOURCES')
         if sources is None:
             return cls._normalize_sources(None)
         return list(sources)
+
+    @classmethod
+    def user_inventory_exclude(cls) -> tuple[str, ...]:
+        """Return the app-name patterns ``USER_INVENTORY.exclude`` leaves out of the user inventory."""
+        user_inventory = cls.data.get('USER_INVENTORY') or {}
+        return tuple(user_inventory.get('exclude') or ())
 
     @classmethod
     def edit(cls) -> str:
@@ -1252,7 +1342,10 @@ class Config:
         """Return every setting Aplet uses with its value and origin.
 
         Nested settings are flattened to dotted keys; lists and empty sections
-        are single entries. Nothing is created or modified.
+        are single entries. Each field of each ``INVENTORY_SOURCES`` entry
+        other than ``name`` is its own ``INVENTORY_SOURCES.<name>.<field>``
+        entry, in source priority order, with the origin of that field.
+        Nothing is created or modified.
 
         Returns:
             ``(key, value, origin)`` tuples in default-declaration order, where
@@ -1264,6 +1357,9 @@ class Config:
         conf = cls._bind()
         values = cls._read(conf, cls.defaults())
 
+        def label(origin: str) -> str:
+            return cls.ORIGIN_LABELS.get(origin, origin.lower())
+
         def leaves(prefix: str, value: object):
             if isinstance(value, dict) and value:
                 for key, child in value.items():
@@ -1273,10 +1369,20 @@ class Config:
 
         settings: list[tuple[str, object, str]] = []
         for key, value in values.items():
+            if key == cls.SOURCES_KEY and isinstance(value, list):
+                origins = conf.element_origins(key) or {}
+                for entry in value:
+                    name = entry.get('name')
+                    for field, field_value in entry.items():
+                        if field == 'name':
+                            continue
+                        origin = origins.get(name, {}).get(field, DEF)
+                        settings.append((f"{key}.{name}.{field}", field_value, label(origin)))
+                continue
             for dotted, leaf in leaves(key, value):
                 item = conf.get_item(dotted)
                 origin = item.origin if item is not None else DEF
-                settings.append((dotted, leaf, cls.ORIGIN_LABELS.get(origin, origin.lower())))
+                settings.append((dotted, leaf, label(origin)))
         return settings
 
     @staticmethod
@@ -1287,77 +1393,146 @@ class Config:
             return str(path)
 
     @classmethod
-    def _source_entry_for_file(cls, source: InventorySource) -> dict[str, str]:
-        path = cls.BUILTIN_SOURCE if source.builtin else cls._display_path(source.path)
-        return {'name': source.name, 'path': path}
+    def _source_state(cls) -> tuple[Confease, list[InventorySource], list[dict], set[str]]:
+        """Return what the source commands work from.
+
+        Returns:
+            The bound Confease instance, the combined sources, the user
+            file's own ``INVENTORY_SOURCES`` entries as plain dicts (in file
+            order, with every field), and the names that the built-in default
+            or the system config file declare.
+        """
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        merged = cls._normalize_sources(conf.get(cls.SOURCES_KEY))
+        user_entries = [dict(entry) for entry in conf.get_user(cls.SOURCES_KEY, None) or []]
+        origins = conf.element_origins(cls.SOURCES_KEY) or {}
+        lower = {name for name, fields in origins.items() if fields.get('name') != USR}
+        return conf, merged, user_entries, lower
 
     @classmethod
-    def _write_sources(cls, sources: list[InventorySource]) -> None:
-        """Save ``sources`` as ``INVENTORY_SOURCES`` in the user config file.
+    def _save_user_sources(cls, conf: Confease, entries: list[dict]) -> None:
+        """Save ``entries`` as the user file's ``INVENTORY_SOURCES`` and reload :attr:`data`.
 
         Only that setting changes; other settings and comments stay, and the
-        file is created when missing.
+        file is created when missing. An empty list removes the user's
+        entries, so the sources of the other files stay in effect.
 
         Raises:
             confease.ConfigRejected: The resulting configuration is invalid;
                 the file is unchanged.
         """
-        conf = cls._conf if cls._conf is not None else cls._bind()
         try:
-            conf.set('INVENTORY_SOURCES', [cls._source_entry_for_file(source) for source in sources])
+            if entries:
+                conf.set(cls.SOURCES_KEY, entries)
+            else:
+                conf.delete(cls.SOURCES_KEY)
             conf.save()
         except Exception:
             cls._conf = None  # drop the rejected in-memory value
             raise
-        cls.data['INVENTORY_SOURCES'] = list(sources)
+        cls.load()
 
     @classmethod
-    def add_source(cls, name: str, path: str | Path | None = None) -> InventorySource:
-        """Register an inventory source with the highest source priority.
+    def _find_source(cls, sources: list[InventorySource], name: str) -> InventorySource | None:
+        return next((source for source in sources if source.name == name), None)
 
-        Starts from the sources in effect (which may come from the system
-        config file) and saves the result to the user config file.
+    @classmethod
+    def add_source(cls, name: str, path: str | Path | None = None) -> tuple[InventorySource, str]:
+        """Register a new inventory source, or enable a disabled one.
+
+        A new source is appended to the user file's entries, so it gets the
+        highest source priority. A disabled source is enabled by writing only
+        what that needs to the user file: its ``enabled`` field is dropped,
+        and ``enabled: true`` is written when a lower file disables it.
+        Entries of the system file and the built-in default are never copied.
 
         Args:
-            name: Unique source name. ``builtin`` registers the bundled
-                inventory and takes no path.
-            path: Local inventory file for any other name.
+            name: Source name. ``builtin`` registers the bundled inventory
+                and takes no path.
+            path: Local inventory file of a new source. To enable a disabled
+                source it may be omitted or repeat the source's path.
+
+        Returns:
+            The source in effect afterwards and ``registered`` or ``enabled``.
 
         Raises:
-            ValueError: The name is invalid, reserved, already registered, or
-                the path is missing or unexpected.
+            ValueError: The name is invalid, reserved, or used by an enabled
+                source, or the path is missing, unexpected, or differs from
+                the path of the disabled source.
         """
         cls.validate_source_name(name)
-        sources = cls.sources()
-        if any(source.name == name for source in sources):
-            raise ValueError(f"[-] Inventory source '{name}' is already registered")
+        conf, merged, user_entries, _lower = cls._source_state()
+        existing = cls._find_source(merged, name)
+        if existing is not None:
+            if existing.enabled:
+                raise ValueError(f"[-] Inventory source name '{name}' is already in use")
+            if path is not None:
+                same = (
+                    str(path).strip().lower() == cls.BUILTIN_SOURCE if existing.builtin
+                    else Files.expand_path(path).resolve() == existing.path.resolve()
+                )
+                if not same:
+                    location = cls.BUILTIN_SOURCE if existing.builtin else cls._display_path(existing.path)
+                    raise ValueError(
+                        f"[-] Inventory source '{name}' is registered at '{location}'; its path cannot change"
+                    )
+            entry = next((entry for entry in user_entries if entry.get('name') == name), None)
+            if entry is not None:
+                entry.pop('enabled', None)
+                conf.set(cls.SOURCES_KEY, user_entries)
+                if not cls._find_source(cls._normalize_sources(conf.get(cls.SOURCES_KEY)), name).enabled:
+                    entry['enabled'] = True
+                elif set(entry) == {'name'}:
+                    user_entries.remove(entry)
+            else:
+                user_entries.append({'name': name, 'enabled': True})
+            cls._save_user_sources(conf, user_entries)
+            return cls._find_source(cls.sources(), name), 'enabled'
         if name == cls.BUILTIN_SOURCE:
             if path is not None and str(path).strip().lower() != cls.BUILTIN_SOURCE:
                 raise ValueError(f"[-] Source '{cls.BUILTIN_SOURCE}' always points to the bundled inventory")
-            source = InventorySource(cls.BUILTIN_SOURCE, cls.BUILTIN_INVENTORY_PATH, builtin=True)
+            location = cls.BUILTIN_SOURCE
         else:
             if path is None:
                 raise ValueError(f"[-] Source '{name}' needs the path of an inventory file")
-            source = InventorySource(name, Files.expand_path(path).resolve())
-        cls._write_sources([*sources, source])
-        return source
+            location = cls._display_path(Files.expand_path(path).resolve())
+        user_entries.append({'name': name, 'path': location})
+        cls._save_user_sources(conf, user_entries)
+        return cls._find_source(cls.sources(), name), 'registered'
 
     @classmethod
-    def remove_source(cls, name: str) -> InventorySource:
-        """Unregister the source called ``name`` and return it.
+    def remove_source(cls, name: str) -> tuple[InventorySource, str]:
+        """Unregister or disable the source called ``name``.
 
-        Starts from the sources in effect and saves the result to the user
-        config file.
+        A source that only the user file declares loses its entry. A source
+        that the system config file or the built-in default declares is
+        disabled with ``enabled: false`` in the user file; the user's other
+        fields of that entry (such as filters) are kept.
+
+        Returns:
+            The source as it was and ``removed`` or ``disabled``.
 
         Raises:
             KeyError: No source with that name is registered.
+            ValueError: The source is already disabled.
         """
-        sources = cls.sources()
-        for index, source in enumerate(sources):
-            if source.name == name:
-                cls._write_sources(sources[:index] + sources[index + 1:])
-                return source
-        raise KeyError(name)
+        conf, merged, user_entries, lower = cls._source_state()
+        source = cls._find_source(merged, name)
+        if source is None:
+            raise KeyError(name)
+        entry = next((entry for entry in user_entries if entry.get('name') == name), None)
+        if name not in lower:
+            user_entries.remove(entry)
+            cls._save_user_sources(conf, user_entries)
+            return source, 'removed'
+        if not source.enabled:
+            raise ValueError(f"[-] Inventory source '{name}' is already disabled")
+        if entry is None:
+            user_entries.append({'name': name, 'enabled': False})
+        else:
+            entry['enabled'] = False
+        cls._save_user_sources(conf, user_entries)
+        return source, 'disabled'
 
 
 Config._bind()  # resolve Config.FILE at import; deferred loading keeps this free of I/O

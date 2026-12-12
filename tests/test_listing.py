@@ -292,7 +292,9 @@ class TestJson:
         assert apps['tmux']['managed'] is True
         assert apps['Bat']['unavailable_methods'] == ['apt']
         assert apps['tmux']['versions'] == {'declared': [], 'default': 'latest', 'pinned': None}
-        assert document['result']['orphans'] == [{'name': 'neovim', 'source': 'alice', 'method': 'apt', 'package': 'nvim'}]
+        assert document['result']['orphans'] == [
+            {'name': 'neovim', 'source': 'alice', 'method': 'apt', 'package': 'nvim', 'excluded_by': []}
+        ]
 
     def test_view_options_do_not_change_the_document(self, cli):
         assert cli('inv', 'list', '--json')[0] == cli('inv', 'list', '--json', '--icons', '--details')[0]
@@ -456,7 +458,7 @@ class TestShow:
         assert apps[1]['record'] is None
         assert document['result']['orphans'] == [{
             'name': 'neovim', 'source': 'alice', 'method': 'apt', 'package': 'neovim',
-            'venv': None, 'version': None, 'version_value': None,
+            'venv': None, 'version': None, 'version_value': None, 'excluded_by': [],
         }]
         assert document['result']['missing'] == []
 

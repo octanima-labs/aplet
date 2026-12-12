@@ -116,10 +116,7 @@ class TestConfigSources:
         text = modules.utils.Config.FILE.read_text()
         assert '# My settings' in text
         assert 'DEFAULT_PACKAGE_MANAGER: pacman  # mine' in text
-        assert yaml.safe_load(text)['INVENTORY_SOURCES'] == [
-            {'name': 'builtin', 'path': 'builtin'},
-            {'name': 'alice', 'path': '~/shared/alice.yml'},
-        ]
+        assert yaml.safe_load(text)['INVENTORY_SOURCES'] == [{'name': 'alice', 'path': '~/shared/alice.yml'}]
         modules.utils.Config.load()
         assert [source.name for source in modules.utils.Config.sources()] == ['builtin', 'alice']
 
@@ -136,12 +133,15 @@ class TestConfigSources:
     def test_remove_and_re_add_builtin(self, modules):
         modules.utils.Config.load()
 
-        modules.utils.Config.remove_source('builtin')
-        assert modules.utils.Config.sources() == []
-        assert yaml.safe_load(modules.utils.Config.FILE.read_text())['INVENTORY_SOURCES'] == []
+        assert modules.utils.Config.remove_source('builtin')[1] == 'disabled'
+        assert [(source.name, source.enabled) for source in modules.utils.Config.sources()] == [('builtin', False)]
+        assert yaml.safe_load(modules.utils.Config.FILE.read_text())['INVENTORY_SOURCES'] == [
+            {'name': 'builtin', 'enabled': False}
+        ]
 
-        modules.utils.Config.add_source('builtin')
-        assert [source.name for source in modules.utils.Config.sources()] == ['builtin']
+        assert modules.utils.Config.add_source('builtin')[1] == 'enabled'
+        assert [(source.name, source.enabled) for source in modules.utils.Config.sources()] == [('builtin', True)]
+        assert 'INVENTORY_SOURCES' not in (yaml.safe_load(modules.utils.Config.FILE.read_text()) or {})
 
     def test_remove_unknown_source_raises(self, modules):
         with pytest.raises(KeyError):
@@ -588,7 +588,7 @@ class TestSourceCommands:
 
         run_cli(modules, monkeypatch, 'inv', 'source', 'add', 'builtin', str(other))
 
-        assert "Inventory source 'builtin' is already registered" in caplog.text
+        assert "Inventory source name 'builtin' is already in use" in caplog.text
         assert not modules.utils.Config.FILE.exists()
 
     def test_source_add_rejects_files_without_the_header(self, modules, monkeypatch, caplog):

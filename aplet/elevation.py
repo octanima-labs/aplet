@@ -81,6 +81,7 @@ def _entry_methods_and_scripts(entry, inventory) -> tuple[list[str], list]:
     if entry.orphan is not None:
         return [entry.orphan.method], []
     if entry.request is None:  # uninstall
+        app = inventory.recorded_definition(app)
         record = inventory.state.record(app.name)
         if record is not None and record.method:
             methods = [record.method]

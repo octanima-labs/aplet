@@ -123,9 +123,11 @@ class AppView:
 
 @dataclass(frozen=True)
 class OrphanView:
-    """An app recorded as installed that no inventory layer defines.
+    """An app recorded as installed that no inventory layer defines without excluding it.
 
-    The fields after ``name`` are the recorded provenance, ``None`` when not recorded.
+    The fields from ``source`` to ``version_value`` are the recorded
+    provenance, ``None`` when not recorded. ``excluded_by`` names the layers
+    that still define the app but exclude it.
     """
 
     name: str
@@ -135,6 +137,13 @@ class OrphanView:
     venv: str | None = None
     version: str | None = None
     version_value: str | None = None
+    excluded_by: tuple[str, ...] = ()
+
+    def excluded_text(self) -> str:
+        """Return ``excluded by 'user'`` when layers exclude the app, otherwise an empty string."""
+        if not self.excluded_by:
+            return ''
+        return f"excluded by {', '.join(f'{layer!r}' for layer in self.excluded_by)}"
 
     def origin(self) -> str:
         """Describe where the app was installed from, e.g. ``installed from 'alice' via apt``."""
@@ -204,12 +213,19 @@ def build_views(inventory, apps, *, icon_resolver=None) -> list[AppView]:
     return sorted(views, key=lambda view: (view.name.casefold(), view.name))
 
 
-def build_orphans(records: list[InstallRecord]) -> list[OrphanView]:
-    """Return the views of orphaned install records sorted by name."""
+def build_orphans(records: list[InstallRecord], excluded_by=None) -> list[OrphanView]:
+    """Return the views of orphaned install records sorted by name.
+
+    Args:
+        records: The orphaned install records.
+        excluded_by: Called with an app name, returns the layers that define
+            the app but exclude it (see :meth:`AppInventory.excluded_by`).
+    """
     views = [
         OrphanView(
             record.name, record.source, record.method, record.package,
             record.venv, record.version, record.version_value,
+            tuple(excluded_by(record.name)) if excluded_by is not None else (),
         )
         for record in records
     ]
@@ -424,10 +440,12 @@ def orphan_block(orphan: OrphanView) -> Text:
     """Return the ``aplet inv show`` block of an orphaned app.
 
     The block holds the app name, ``installed  yes (orphaned: no inventory
-    defines it)`` and the ``record`` line.
+    defines it)`` (or ``excluded by 'LAYER'`` when layers define it but
+    exclude it) and the ``record`` line.
     """
+    reason = orphan.excluded_text() or 'no inventory defines it'
     return _block(Text(orphan.name, style='bold yellow'), [
-        ('installed', Text('yes (orphaned: no inventory defines it)', style='yellow')),
+        ('installed', Text(f'yes (orphaned: {reason})', style='yellow')),
         ('record', _record_text(orphan)),
     ])
 
@@ -460,10 +478,19 @@ def empty_hint(catalog_size: int) -> str:
 
 
 def orphan_note(orphans: list[OrphanView]) -> str | None:
-    """Return the ``[!]`` note naming the orphaned apps, or ``None`` when there are none."""
+    """Return the ``[!]`` note naming the orphaned apps, or ``None`` when there are none.
+
+    Each app is followed by its recorded origin and, when layers exclude it,
+    ``excluded by 'LAYER'``.
+    """
     if not orphans:
         return None
-    items = ', '.join(f'{orphan.name} ({orphan.origin()})' if orphan.origin() else orphan.name for orphan in orphans)
+
+    def item(orphan: OrphanView) -> str:
+        details = '; '.join(part for part in (orphan.origin(), orphan.excluded_text()) if part)
+        return f'{orphan.name} ({details})' if details else orphan.name
+
+    items = ', '.join(item(orphan) for orphan in orphans)
     return f"[!] {_plural(len(orphans), 'orphaned app')}: {items}"
 
 
@@ -539,11 +566,18 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
 
 
 def to_json(views: list[AppView], orphans: list[OrphanView] | None = None) -> dict:
-    """Return the ``result`` of the listing's JSON document; ``orphans`` only for ``inv list``."""
+    """Return the ``result`` of the listing's JSON document; ``orphans`` only for ``inv list``.
+
+    Each orphan object holds ``name``, ``source``, ``method``, ``package``
+    and ``excluded_by`` (the layers that define the app but exclude it).
+    """
     result: dict = {'apps': [app_json(view) for view in views]}
     if orphans is not None:
         result['orphans'] = [
-            {'name': orphan.name, 'source': orphan.source, 'method': orphan.method, 'package': orphan.package}
+            {
+                'name': orphan.name, 'source': orphan.source, 'method': orphan.method, 'package': orphan.package,
+                'excluded_by': list(orphan.excluded_by),
+            }
             for orphan in orphans
         ]
     return result
@@ -558,11 +592,15 @@ def show_json(views: list[AppView], orphans: list[OrphanView], missing: dict[str
         missing: Each unknown name mapped to its suggestions.
 
     Returns:
-        ``apps`` (listing entries plus ``record``), ``orphans`` (``name`` and
-        the recorded provenance) and ``missing`` (``name`` and ``suggestions``).
+        ``apps`` (listing entries plus ``record``), ``orphans`` (``name``, the
+        recorded provenance, and ``excluded_by``) and ``missing`` (``name``
+        and ``suggestions``).
     """
     return {
         'apps': [app_json(view, record=True) for view in views],
-        'orphans': [{'name': orphan.name, **_record_json(orphan)} for orphan in orphans],
+        'orphans': [
+            {'name': orphan.name, **_record_json(orphan), 'excluded_by': list(orphan.excluded_by)}
+            for orphan in orphans
+        ],
         'missing': [{'name': name, 'suggestions': suggestions} for name, suggestions in missing.items()],
     }

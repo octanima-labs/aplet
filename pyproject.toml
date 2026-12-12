@@ -12,7 +12,7 @@ authors = [{ name = "octanima-labs" }]
 license = "MIT"
 dependencies = [
   "2ning==1.0.0",
-  "confease>=8,<9",
+  "confease>=8.1,<9",
   "edital>=0.3,<1",
   "platformdirs>=4.3",
   "PyYAML>=6.0.3",
