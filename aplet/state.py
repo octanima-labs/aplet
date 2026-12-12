@@ -101,11 +101,14 @@ class StateStore:
         path: State file path. When omitted, :func:`default_state_path` is
             resolved on every access, so the location follows the current
             environment.
+        quiet: Log an unreadable file at debug level instead of as a warning;
+            :meth:`problem` still reports it.
     """
 
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None, *, quiet: bool = False):
         self._path = Path(path) if path is not None else None
-        self._cache: tuple[tuple, dict[str, object]] | None = None
+        self._quiet = quiet
+        self._cache: tuple[tuple, dict[str, object], str | None] | None = None
 
     @property
     def path(self) -> Path:
@@ -144,6 +147,15 @@ class StateStore:
                 version_value=_optional_str(entry.get('version_value')),
             )
         return records
+
+    def problem(self) -> str | None:
+        """Return why the state file was ignored, or ``None`` when it is missing or usable.
+
+        Uses the same cached parse as the lookups, so the warning logged for
+        an unreadable file is not repeated.
+        """
+        self._read_apps()
+        return self._cache[2] if self._cache is not None else None
 
     def record(self, app_name: str) -> InstallRecord | None:
         """Return the record for ``app_name``, or ``None`` when nothing is recorded."""
@@ -246,23 +258,25 @@ class StateStore:
             self._cache = None
             return {}
         if self._cache is None or self._cache[0] != signature:
-            self._cache = (signature, self._parse(path))
+            self._cache = (signature, *self._parse(path, logger.debug if self._quiet else logger.warning))
         return dict(self._cache[1])
 
     @staticmethod
-    def _parse(path: Path) -> dict[str, object]:
+    def _parse(path: Path, warn) -> tuple[dict[str, object], str | None]:
+        """Return the recorded apps of ``path`` and why the file was ignored (``None`` when usable)."""
         try:
             data = yaml.safe_load(path.read_text())
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
-            logger.warning(f"Ignoring unreadable state file '{path}': {exc}")
-            return {}
+            warn(f"Ignoring unreadable state file '{path}': {exc}")
+            return {}, str(exc)
         if data is None:
-            return {}
+            return {}, None
         apps = data.get('apps') if isinstance(data, dict) else None
         if not isinstance(apps, dict):
-            logger.warning(f"Ignoring state file '{path}': expected an 'apps' mapping")
-            return {}
-        return dict(apps)
+            reason = "expected an 'apps' mapping"
+            warn(f"Ignoring state file '{path}': {reason}")
+            return {}, reason
+        return dict(apps), None
 
     def _write(self, data: dict) -> None:
         path = self.path
@@ -279,7 +293,7 @@ class StateStore:
             Path(temp_name).unlink(missing_ok=True)
             raise
         signature = self._signature(path)
-        self._cache = (signature, dict(data.get('apps') or {})) if signature is not None else None
+        self._cache = (signature, dict(data.get('apps') or {}), None) if signature is not None else None
 
 
 def _optional_str(value: object) -> str | None:

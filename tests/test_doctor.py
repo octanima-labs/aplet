@@ -1,0 +1,631 @@
+"""Tests for ``aplet doctor``: checks, skipped groups, read-only runs, ``--inventory``, exit status, and output."""
+
+import importlib
+import json
+import logging
+import subprocess
+
+import pytest
+import yaml
+from rich.console import Console
+
+from tests.conftest import system_config_path
+
+
+HEADER = '### APLET INVENTORY ###\n'
+NO_BUILTIN = 'INVENTORY_SOURCES:\n  - name: builtin\n    enabled: false\n'
+
+
+def write_inventory(path, apps, header=HEADER):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(header + yaml.safe_dump({'apps': apps}, sort_keys=False))
+    return path
+
+
+def write_config(modules, text=NO_BUILTIN):
+    path = modules.utils.Config.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def sources_config(*sources, extra=''):
+    """Return a config that disables builtin and registers ``(name, path, options)`` sources."""
+    lines = ['INVENTORY_SOURCES:', '  - name: builtin', '    enabled: false']
+    for name, path, *options in sources:
+        lines += [f'  - name: {name}', f'    path: {path}']
+        for key, value in (options[0] if options else {}).items():
+            lines.append(f'    {key}: {json.dumps(value)}')
+    return '\n'.join(lines) + '\n' + extra
+
+
+def write_state(modules, apps):
+    modules.state_path.parent.mkdir(parents=True, exist_ok=True)
+    modules.state_path.write_text(yaml.safe_dump({'apps': apps}))
+
+
+@pytest.fixture
+def doctor(modules):
+    write_config(modules)
+    return importlib.import_module('aplet.doctor')
+
+
+@pytest.fixture
+def host(modules, monkeypatch):
+    """Linux host outside WSL and virtual environments with only ``pacman`` 7.1.0; returns the ``which`` map."""
+    sysinfo = importlib.import_module('aplet.sysinfo')
+    monkeypatch.setattr(sysinfo.platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(sysinfo.platform, 'release', lambda: '6.18.65-1-lts')
+    monkeypatch.delenv('WSL_DISTRO_NAME', raising=False)
+    monkeypatch.setattr(sysinfo.sys, 'prefix', sysinfo.sys.base_prefix)
+    paths = {'pacman': '/usr/bin/pacman'}
+    monkeypatch.setattr('shutil.which', lambda name: paths.get(name))
+    registry = modules.managers.MANAGERS
+    versions = {'pacman': '7.1.0', 'flatpak': '1.16.0'}
+    for name, manager in registry.items():
+        monkeypatch.setattr(manager, 'version', classmethod(lambda cls, name=name: versions.get(name)))
+    return paths
+
+
+def findings(report, group=None, severity=None):
+    return [
+        finding for finding in report.findings
+        if (group is None or finding.group == group) and (severity is None or finding.severity == severity)
+    ]
+
+
+def subjects(report, group=None, severity=None):
+    return [finding.subject for finding in findings(report, group, severity)]
+
+
+def render(doctor, report):
+    console = Console(record=True, width=300, no_color=True)
+    doctor.render_text(report, console=console)
+    return console.export_text()
+
+
+class TestConfigChecks:
+    def test_valid_config_has_no_findings(self, doctor, host):
+        assert findings(doctor.run(), 'config') == []
+
+    def test_obsolete_repo_dir(self, doctor, modules, host):
+        write_config(modules, NO_BUILTIN + 'DEFAULT_REPO_DIR: ~/Apps\n')
+
+        [finding] = findings(doctor.run(), 'config')
+
+        assert (finding.severity, finding.subject) == ('warning', 'DEFAULT_REPO_DIR')
+        assert 'aplet conf' in finding.hint
+
+    def test_obsolete_inventory_path(self, doctor, modules, host):
+        write_config(modules, NO_BUILTIN + 'DEFAULT_INVENTORY_PATH: ~/apps.yml\n')
+
+        [finding] = findings(doctor.run(), 'config')
+
+        assert finding.subject == 'DEFAULT_INVENTORY_PATH'
+        assert "aplet inv source add NAME ~/apps.yml" in finding.hint
+
+    def test_obsolete_key_wording_matches_other_commands(self, doctor, modules, host, caplog, monkeypatch):
+        write_config(modules, NO_BUILTIN + 'DEFAULT_REPO_DIR: ~/Apps\n')
+        [finding] = findings(doctor.run(), 'config')
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+
+        modules.main.initialize_runtime(load_inventory=False)
+
+        assert f"{finding.message}. {finding.hint}" in caplog.text
+
+    def test_unreadable_system_config(self, doctor, modules, host, tmp_path):
+        system = system_config_path(tmp_path)
+        system.parent.mkdir(parents=True, exist_ok=True)
+        system.write_text('PREFERENCE: [unclosed\n')
+
+        [finding] = findings(doctor.run(), 'config')
+
+        assert (finding.severity, finding.subject) == ('warning', str(system))
+
+    def test_invalid_user_config_skips_inventories_and_state(self, doctor, modules, host):
+        write_config(modules, 'PREFERENCE: [unclosed\n')
+
+        report = doctor.run()
+
+        [finding] = findings(report, 'config')
+        assert finding.severity == 'error'
+        assert finding.subject == modules.utils.Config._display_path(modules.utils.Config.FILE)
+        assert "aplet conf" in finding.hint
+        assert set(report.skipped) == {'inventories', 'state'}
+        assert [entry['name'] for entry in report.managers] == ['pacman']
+        assert report.exit_code == 1
+        text = render(doctor, report)
+        assert 'skipped: the configuration cannot be loaded' in text
+        assert 'pacman' in text
+
+
+class TestInventoryChecks:
+    def test_healthy_inventories(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'mytool': {'managers': {'pacman': {}}}})
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    def test_missing_source(self, doctor, modules, host):
+        alice = modules.home.joinpath('alice.yml')
+        write_config(modules, sources_config(('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('error', 'alice')
+        assert 'alice.yml' in finding.message
+        assert 'aplet inv source rm alice' in finding.hint
+
+    def test_missing_user_inventory_is_not_reported(self, doctor, modules, host):
+        modules.inventory_path.unlink()
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    @pytest.mark.parametrize('text', ['apps: [unclosed\n', '- just\n- a list\n'])
+    def test_invalid_source_file(self, doctor, modules, host, text):
+        alice = modules.home.joinpath('alice.yml')
+        alice.write_text(HEADER + text)
+        write_config(modules, sources_config(('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('error', 'alice')
+
+    def test_file_without_header(self, doctor, modules, host):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'neovim': {}}, header='')
+        write_config(modules, sources_config(('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('error', 'alice')
+        assert 'header' in finding.message
+
+    def test_file_without_apps_mapping(self, doctor, modules, host):
+        alice = modules.home.joinpath('alice.yml')
+        alice.write_text(HEADER + 'other: 1\n')
+        write_config(modules, sources_config(('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert finding.subject == 'alice'
+        assert "'apps'" in finding.message
+
+    def test_invalid_entry(self, doctor, modules, host):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'broken': {'managers': 'pacman'}, 'neovim': {}})
+        write_config(modules, sources_config(('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('error', 'broken')
+        assert "'alice'" in finding.message
+        assert 'managers' in finding.message
+
+    def test_excluded_invalid_entry_is_not_reported(self, doctor, modules, host):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'broken': {'managers': 'pacman'}})
+        write_config(modules, sources_config(('alice', alice, {'exclude': ['broken']})))
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    def test_undefined_dependency(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['ghost']}})
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('error', 'mytool')
+        assert "'ghost'" in finding.message and "'user'" in finding.message
+
+    def test_defined_dependency(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['git']}, 'git': {}})
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    def test_excluded_dependency(self, doctor, modules, host):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'git': {}})
+        write_config(modules, sources_config(('alice', alice, {'exclude': ['git']})))
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['git']}})
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('warning', 'mytool')
+        assert "'git'" in finding.message and "'alice'" in finding.message
+
+    def test_clash(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base), ('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('warning', 'docker')
+        assert "using 'alice'" in finding.message and "'base'" in finding.message
+
+    def test_user_override_is_not_a_clash(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base)))
+        write_inventory(modules.inventory_path, {'docker': {}})
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    def test_unmatched_pattern(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base, {'exclude': ['dokcer']})))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('warning', 'dokcer')
+        assert "'base'" in finding.message
+
+    def test_matched_pattern(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base, {'exclude': ['dock*']})))
+
+        assert findings(doctor.run(), 'inventories') == []
+
+    def test_errors_come_first(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base, {'exclude': ['dokcer']})))
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['ghost']}})
+
+        report = doctor.run()
+
+        assert [finding.severity for finding in findings(report, 'inventories')] == ['error', 'warning']
+
+
+class TestStateChecks:
+    def test_no_state(self, doctor, host):
+        assert findings(doctor.run(), 'state') == []
+
+    def test_unreadable_state_file(self, doctor, modules, host, caplog):
+        modules.state_path.parent.mkdir(parents=True, exist_ok=True)
+        modules.state_path.write_text('apps: [unclosed\n')
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.severity == 'error'
+        assert finding.subject.endswith('state.yml')
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    def test_state_problem_is_still_logged_for_other_commands(self, modules, caplog):
+        modules.state_path.parent.mkdir(parents=True, exist_ok=True)
+        modules.state_path.write_text('apps: [unclosed\n')
+        store = modules.state.StateStore()
+
+        assert store.load() == {}
+        assert store.problem() is not None
+        assert "Ignoring unreadable state file" in caplog.text
+        assert caplog.text.count('Ignoring unreadable state file') == 1
+
+    def test_orphan(self, doctor, modules, host):
+        host['apt'] = '/usr/bin/apt'
+        write_state(modules, {'neovim': {'installed': True, 'source': 'alice', 'method': 'apt', 'package': 'neovim', 'manager': {}}})
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert (finding.severity, finding.subject) == ('warning', 'neovim')
+        assert "'alice'" in finding.message and "'apt'" in finding.message
+        assert 'aplet uninstall neovim' in finding.hint
+
+    def test_orphan_excluded_by_a_layer(self, doctor, modules, host):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'neovim': {}})
+        write_config(modules, sources_config(('alice', alice, {'exclude': ['neovim']})))
+        write_state(modules, {'neovim': {'installed': True, 'source': 'alice', 'method': 'linux'}})
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert "'alice' excludes it" in finding.message
+
+    def test_defined_app_is_not_an_orphan(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'neovim': {}})
+        write_state(modules, {'neovim': {'installed': True, 'source': 'user', 'method': 'linux'}})
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_recorded_manager_gone(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'slack': {'managers': {'snap': {}}}})
+        write_state(modules, {'slack': {'installed': True, 'source': 'user', 'method': 'snap', 'package': 'slack', 'manager': {}}})
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert (finding.severity, finding.subject) == ('warning', 'slack')
+        assert "'snap'" in finding.message
+
+    def test_recorded_manager_available(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'htop': {'managers': {'pacman': {}}}})
+        write_state(modules, {'htop': {'installed': True, 'source': 'user', 'method': 'pacman', 'package': 'htop', 'manager': {}}})
+
+        assert findings(doctor.run(), 'state') == []
+
+
+class TestManagerChecks:
+    def test_healthy_managers_and_list(self, doctor, host):
+        host['flatpak'] = '/usr/bin/flatpak'
+
+        report = doctor.run()
+
+        assert findings(report, 'managers') == []
+        assert report.managers == [
+            {'name': 'pacman', 'version': '7.1.0', 'default': True},
+            {'name': 'flatpak', 'version': '1.16.0', 'default': False},
+        ]
+        text = render(doctor, report)
+        pacman_line = next(line for line in text.splitlines() if 'pacman' in line)
+        assert '7.1.0' in pacman_line and pacman_line.rstrip().endswith('default')
+
+    def test_no_manager(self, doctor, host):
+        host.clear()
+
+        report = doctor.run()
+
+        [finding] = findings(report, 'managers')
+        assert finding.severity == 'error'
+        assert report.managers == []
+
+    def test_default_manager_missing(self, doctor, modules, host, caplog):
+        write_config(modules, NO_BUILTIN + 'DEFAULT_PACKAGE_MANAGER: flatpak\n')
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert (finding.severity, finding.subject) == ('warning', 'flatpak')
+        assert "'pacman' instead" in finding.message
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    def test_unusable_gitnest(self, doctor, modules, host):
+        host['gitnest'] = '/usr/bin/gitnest'
+        modules.managers.Gitnest._status = modules.managers.GitnestStatus(
+            path='/usr/bin/gitnest', version='0.1.0', reason='gitnest 0.1.0 is older than the supported 0.5.0'
+        )
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert (finding.severity, finding.subject) == ('warning', 'gitnest')
+        assert 'older than the supported' in finding.message
+
+    def test_pip_from_virtualenv(self, doctor, modules, host, monkeypatch, tmp_path):
+        sysinfo = importlib.import_module('aplet.sysinfo')
+        venv = tmp_path.joinpath('venv')
+        monkeypatch.setattr(sysinfo.sys, 'prefix', str(venv))
+        host['pip'] = str(venv.joinpath('bin', 'pip'))
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert (finding.severity, finding.subject) == ('warning', 'pip')
+        assert 'venv' in finding.message
+
+    def test_windows_binary_through_wsl(self, doctor, modules, host, monkeypatch):
+        sysinfo = importlib.import_module('aplet.sysinfo')
+        monkeypatch.setattr(sysinfo.platform, 'release', lambda: '5.15.167.4-microsoft-standard-WSL2')
+        host['npm'] = '/mnt/c/Program Files/nodejs/npm'
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert (finding.severity, finding.subject) == ('warning', 'npm')
+        assert 'WSL interop' in finding.message
+
+
+class TestReadOnly:
+    def test_files_unchanged_and_nothing_runs(self, doctor, modules, host, monkeypatch):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'docker': {}, 'broken': {'managers': 'x'}})
+        config = write_config(modules, sources_config(('alice', alice), extra='DEFAULT_REPO_DIR: ~/Apps\n'))
+        write_inventory(modules.inventory_path, {'docker': {}, 'mytool': {'dependencies': ['ghost']}})
+        write_state(modules, {'neovim': {'installed': True, 'source': 'alice', 'method': 'snap', 'package': 'neovim', 'manager': {}}})
+        files = [config, alice, modules.inventory_path, modules.state_path]
+        before = [path.read_bytes() for path in files]
+        calls = []
+
+        def forbidden(*args, **kwargs):
+            calls.append(args)
+            raise AssertionError('doctor must not run commands')
+
+        monkeypatch.setattr(subprocess, 'Popen', forbidden)
+        for manager in modules.managers.MANAGERS.values():
+            monkeypatch.setattr(manager, 'install', forbidden, raising=False)
+            monkeypatch.setattr(manager, 'uninstall', forbidden, raising=False)
+        monkeypatch.setattr(modules.main, '_require_terminal', forbidden)
+
+        assert modules.main.main(['doctor']) == 1
+
+        assert [path.read_bytes() for path in files] == before
+        assert calls == []
+
+
+class TestLoadWarnings:
+    def fixture(self, modules):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'docker': {}, 'broken': {'managers': 'x'}})
+        ghost = modules.home.joinpath('ghost.yml')
+        write_config(modules, sources_config(('base', base), ('alice', alice), ('gone', ghost)))
+
+    def test_not_printed_separately(self, doctor, modules, host, caplog, capsys):
+        self.fixture(modules)
+
+        modules.main.main(['doctor'])
+
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+        out = capsys.readouterr().out
+        assert out.count('defined by several sources') == 1
+
+    def test_parity_with_inv(self, doctor, modules, host, caplog, monkeypatch):
+        self.fixture(modules)
+        monkeypatch.setattr(modules.utils.Config, 'data', {})
+        monkeypatch.setattr(modules.main, 'INVENTORY', None)
+        modules.main.main(['inv'])
+        logged = [
+            record.getMessage() for record in caplog.records
+            if record.levelno == logging.WARNING and record.name == 'aplet.inventory'
+        ]
+
+        report = doctor.run()
+
+        inventory = modules.inventory.AppInventory().load(quiet=True)
+        assert [issue.message for issue in inventory.load_issues] == logged
+        assert len(logged) == 3
+        assert sorted(subjects(report, 'inventories')) == sorted(issue.app or issue.layer for issue in inventory.load_issues)
+
+
+class TestSingleInventory:
+    def test_unregistered_file(self, doctor, modules, host):
+        shared = write_inventory(modules.home.joinpath('shared', 'alice.yml'), {
+            'neovim': {'managers': {'pacman': {}}}, 'broken': {'managers': 'pacman'},
+        })
+        modules.state_path.parent.mkdir(parents=True, exist_ok=True)
+        modules.state_path.write_text('apps: [unclosed\n')
+        write_config(modules, NO_BUILTIN + 'DEFAULT_REPO_DIR: ~/Apps\n')
+
+        report = doctor.run(shared)
+
+        assert report.groups == ('inventories',)
+        assert report.skipped == {}
+        [finding] = report.findings
+        assert (finding.severity, finding.subject) == ('error', 'broken')
+        assert report.managers == []
+        assert 'Managers' not in render(doctor, report)
+
+    def test_dependency_from_the_catalog(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'git': {}})
+        shared = write_inventory(modules.home.joinpath('shared.yml'), {'mytool': {'dependencies': ['git']}})
+
+        assert doctor.run(shared).findings == []
+
+    def test_undefined_dependency(self, doctor, modules, host):
+        shared = write_inventory(modules.home.joinpath('shared.yml'), {'mytool': {'dependencies': ['ghost']}})
+
+        [finding] = doctor.run(shared).findings
+
+        assert (finding.severity, finding.subject) == ('error', 'mytool')
+
+    def test_invalid_config_resolves_against_the_file(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'git': {}})
+        write_config(modules, 'PREFERENCE: [unclosed\n')
+        shared = write_inventory(modules.home.joinpath('shared.yml'), {'mytool': {'dependencies': ['git']}})
+
+        [finding] = doctor.run(shared).findings
+
+        assert (finding.group, finding.subject) == ('inventories', 'mytool')
+
+    def test_missing_path(self, doctor, modules, host):
+        report = doctor.run(modules.home.joinpath('missing.yml'))
+
+        [finding] = report.findings
+        assert (finding.group, finding.severity) == ('inventories', 'error')
+        assert 'missing.yml' in finding.subject
+        assert report.exit_code == 1
+
+    def test_cli_option(self, doctor, modules, host, capsys):
+        shared = write_inventory(modules.home.joinpath('shared.yml'), {'broken': {'managers': 'pacman'}})
+
+        assert modules.main.main(['doctor', '--inventory', str(shared)]) == 1
+
+        out = capsys.readouterr().out
+        assert 'broken' in out and 'Config' not in out
+
+
+class TestExitStatusAndJson:
+    def warnings_only(self, modules):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        write_config(modules, sources_config(('base', base, {'exclude': ['dokcer', 'podmn']})))
+
+    def test_only_warnings(self, doctor, modules, host):
+        self.warnings_only(modules)
+
+        assert modules.main.main(['doctor']) == 0
+
+    def test_strict(self, doctor, modules, host):
+        self.warnings_only(modules)
+
+        assert modules.main.main(['doctor', '--strict']) == 1
+
+    def test_healthy(self, doctor, modules, host, capsys):
+        assert modules.main.main(['doctor']) == 0
+
+        out = capsys.readouterr().out
+        assert out.count('no problems found') == 4
+        assert out.rstrip().endswith('0 errors, 0 warnings')
+
+    def test_json_failed(self, doctor, modules, host, capsys):
+        write_config(modules, sources_config(('alice', modules.home.joinpath('alice.yml'))))
+
+        assert modules.main.main(['doctor', '--json']) == 1
+
+        document = json.loads(capsys.readouterr().out)
+        assert (document['command'], document['status'], document['log']) == ('doctor', 'failed', None)
+        result = document['result']
+        assert set(result) == {'findings', 'skipped', 'managers', 'summary'}
+        [finding] = result['findings']
+        assert finding == {
+            'group': 'inventories', 'severity': 'error', 'subject': 'alice',
+            'message': finding['message'], 'hint': finding['hint'],
+        }
+        assert result['skipped'] == []
+        assert result['managers'] == [{'name': 'pacman', 'version': '7.1.0', 'default': True}]
+        assert result['summary'] == {'errors': 1, 'warnings': 0}
+
+    def test_json_strict(self, doctor, modules, host, capsys):
+        self.warnings_only(modules)
+
+        assert modules.main.main(['doctor', '--json', '--strict']) == 1
+
+        document = json.loads(capsys.readouterr().out)
+        assert document['status'] == 'failed'
+        assert document['result']['summary'] == {'errors': 0, 'warnings': 2}
+
+    def test_json_completed_with_warnings(self, doctor, modules, host, capsys):
+        self.warnings_only(modules)
+
+        assert modules.main.main(['doctor', '--json']) == 0
+
+        assert json.loads(capsys.readouterr().out)['status'] == 'completed'
+
+    def test_json_skipped(self, doctor, modules, host, capsys):
+        write_config(modules, 'PREFERENCE: [unclosed\n')
+
+        modules.main.main(['doctor', '--json'])
+
+        skipped = json.loads(capsys.readouterr().out)['result']['skipped']
+        assert skipped == [
+            {'group': 'inventories', 'reason': 'the configuration cannot be loaded'},
+            {'group': 'state', 'reason': 'the configuration cannot be loaded'},
+        ]
+
+    def test_text_uses_words_without_colors(self, doctor, modules, host, monkeypatch, capsys):
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['ghost']}})
+        monkeypatch.setenv('NO_COLOR', '1')
+
+        modules.main.main(['doctor'])
+
+        out = capsys.readouterr().out
+        assert '\x1b[' not in out
+        line = next(line for line in out.splitlines() if 'ghost' in line)
+        assert line.split()[0] == 'error'
+        assert 'hint:' in out
+        assert out.rstrip().endswith('1 error, 0 warnings')
+
+
+class TestRegistry:
+    def test_extra_check_runs(self, doctor, host, monkeypatch):
+        monkeypatch.setattr(doctor, '_CHECKS', {group: list(checks) for group, checks in doctor._CHECKS.items()})
+
+        @doctor.register('inventories')
+        def check_extra(ctx):
+            yield doctor.Finding('inventories', 'warning', 'docker', 'overridden upstream', 'review it')
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.subject, finding.message) == ('docker', 'overridden upstream')
+
+    def test_crashing_check_becomes_an_error(self, doctor, host, monkeypatch):
+        monkeypatch.setattr(doctor, '_CHECKS', {group: list(checks) for group, checks in doctor._CHECKS.items()})
+
+        @doctor.register('state')
+        def check_broken(ctx):
+            raise RuntimeError('boom')
+
+        report = doctor.run()
+
+        [finding] = findings(report, 'state')
+        assert (finding.severity, finding.subject) == ('error', 'check_broken')
+        assert 'boom' in finding.message
+        assert findings(report, 'managers') == []
+        assert report.managers
+
+    def test_unknown_group(self, doctor):
+        with pytest.raises(ValueError):
+            doctor.register('network')

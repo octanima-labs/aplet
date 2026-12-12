@@ -40,7 +40,7 @@ See [](inventory.md) for how inventories combine and for the install state file 
 - Before saving, Aplet checks the text: invalid YAML or a setting Aplet cannot use (an unknown `PREFERENCE` entry, an invalid source name, …) is reported in the editor, and nothing is saved until you fix it or cancel. Accepted text is saved exactly as you wrote it, comments included.
 - Cancelling leaves the file as it was and exits with status 130.
 - The editor needs an interactive terminal; with redirected input or output, `aplet conf` exits with an error.
-- `aplet conf` opens even an invalid file, so it is always the way to repair it. Other commands stop on an invalid config file, name it, and suggest `aplet conf`.
+- `aplet conf` opens even an invalid file, so it is always the way to repair it. `aplet doctor` reports it as an error. Other commands except `aplet info` stop on an invalid config file, name it, and suggest `aplet conf`.
 
 Commands that change a setting (`aplet inv source add|rm`) write only that setting and keep the rest of your file, comments included.
 

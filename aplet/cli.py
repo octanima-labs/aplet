@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.logging import RichHandler
 from rich.text import Text
 
+from . import doctor
 from . import elevation
 from . import jsonout
 from . import listing
@@ -69,19 +70,8 @@ def initialize_runtime(
                 raise
     for message in ut.Config.load_warnings:
         logger.warning(message)
-    if ut.Config.obsolete_inventory_path is not None:
-        obsolete = ut.Config.obsolete_inventory_path
-        logger.warning(
-            f"Config key '{ut.Config.OBSOLETE_INVENTORY_KEY}' is no longer used (value: '{obsolete}'). "
-            f"Register that inventory with 'aplet inv source add NAME {obsolete}', or move it to "
-            f"'{ut.Config._display_path(ut.Config.user_inventory_path())}', then remove the key from "
-            f"'{ut.Config._display_path(ut.Config.FILE)}'"
-        )
-    if ut.Config.obsolete_repo_dir:
-        logger.warning(
-            f"Config key '{ut.Config.OBSOLETE_REPO_DIR_KEY}' is no longer used: Aplet no longer clones "
-            "repositories (release assets install through the 'gitnest' manager). Remove it with 'aplet conf'"
-        )
+    for _key, problem, hint in ut.Config.obsolete_key_notes():
+        logger.warning(f"{problem}. {hint}")
     if load_inventory and INVENTORY is None:
         with _busy('Loading inventory…'):
             INVENTORY = AppInventory().load()
@@ -312,6 +302,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet install firefox\n'
             '  aplet uninstall firefox\n'
             '  aplet info\n'
+            '  aplet doctor\n'
             '  aplet conf --read-only'
         ),
         formatter_class=RawDescriptionHelpFormatter,
@@ -778,6 +769,43 @@ def cli_parser() -> ArgumentParser:
         help='include the version of each available package manager (runs one command per manager)',
     )
 
+    doctor_parser = subparsers.add_parser(
+        'doctor',
+        help='diagnose your setup without changing anything',
+        description=(
+            'Check your configuration, inventories, install state, and package managers, '
+            'and explain how to fix each problem. Nothing is written, installed, or removed, '
+            'and nothing is asked.\n'
+            '\n'
+            'Each finding is an error (a part of Aplet is unusable) or a warning (Aplet works '
+            'around it, or only some apps are affected). The exit status is 1 when there is '
+            'an error, or a warning with --strict, and 0 otherwise.\n'
+            '\n'
+            'With --inventory, only that inventory file is checked, registered or not; '
+            'dependencies that your configured inventories define count as defined.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet doctor\n'
+            '  aplet doctor --inventory ~/shared/alice.yml\n'
+            '  aplet doctor --inventory ./team.yml --strict    # in CI\n'
+            '  aplet doctor --json'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    doctor_parser.add_argument(
+        '--inventory',
+        dest='inventory_path',
+        metavar='PATH',
+        help='check only this inventory file',
+    )
+    doctor_parser.add_argument(
+        '--strict', action='store_true', help='exit with status 1 on warnings too',
+    )
+    doctor_parser.add_argument(
+        '--json', action='store_true', help='print the findings as one JSON document',
+    )
+
     return parser
 
 
@@ -1218,19 +1246,33 @@ def _handle_info(args) -> int:
     return 0
 
 
+def _handle_doctor(args) -> int:
+    """Run ``aplet doctor``: print the report (or its JSON document) and return the exit status."""
+    with _busy('Checking your setup…'):
+        report = doctor.run(args.inventory_path, strict=args.strict)
+    if args.json:
+        jsonout.emit(jsonout.envelope('doctor', report.status, report.to_dict()))
+    else:
+        doctor.render_text(report)
+    return report.exit_code
+
+
 def _main(argv: list[str] | None = None) -> int:
     ARGS = cli_parser().parse_args(argv)
     is_info = ARGS.cmd == 'info'
     initialize_runtime(
-        load_inventory=ARGS.cmd not in {'conf', 'info'},
+        load_inventory=ARGS.cmd not in {'conf', 'info', 'doctor'},
         log_level=_log_level_from_verbosity(ARGS.verbose),
         log_stream=sys.stderr if getattr(ARGS, 'json', False) else None,
         strict_config=not is_info,
-        load_config=ARGS.cmd != 'conf',
+        load_config=ARGS.cmd not in {'conf', 'doctor'},
     )
 
     if is_info:
         return _handle_info(ARGS)
+
+    if ARGS.cmd == 'doctor':
+        return _handle_doctor(ARGS)
 
     if ARGS.cmd == 'conf':
         return _handle_conf(ARGS)

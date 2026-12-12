@@ -120,11 +120,11 @@ def _platform_section() -> dict:
     }
 
 
-def _effective_default(configured: str | None) -> str | None:
+def _effective_default(configured: str | None, quiet: bool = False) -> str | None:
     from .managers import _select_installed_manager
 
     try:
-        return _select_installed_manager(ut.Platform.detect_package_managers(announce=False), configured)
+        return _select_installed_manager(ut.Platform.detect_package_managers(announce=False), configured, quiet=quiet)
     except RuntimeError:
         return None
 
@@ -153,7 +153,26 @@ def _manager_path(name: str, located: str | None) -> str | None:
     return chosen or located
 
 
-def _package_managers_section(include_versions: bool) -> dict:
+def package_managers_report(include_versions: bool = False, *, quiet: bool = False) -> dict:
+    """Return how Aplet sees the package managers of the host.
+
+    Used by ``aplet info`` and ``aplet doctor``. The settings come from
+    :class:`~aplet.utils.Config` (built-in defaults when it is not loaded).
+
+    Args:
+        include_versions: Also query each manager found for its version.
+        quiet: Log at debug level that the configured default manager is
+            unavailable, instead of as an error.
+
+    Returns:
+        A mapping with ``preference`` (the method order), ``configured_default``
+        (``DEFAULT_PACKAGE_MANAGER`` or ``None``), ``default`` (the manager
+        Aplet uses, or ``None`` when none is usable), and ``managers``: every
+        supported manager in preference order, with ``name``, ``available``,
+        ``unavailable_reason`` (why a manager found on ``PATH`` is unusable),
+        ``path`` (relative to ``~`` under the home directory), ``virtualenv``,
+        ``wsl_interop``, and, with ``include_versions``, ``version``.
+    """
     located = ut.Platform.locate_package_managers()
     preference = list(ut.Config.get('PREFERENCE') or ut.Config.DEFAULT_PREFERENCE)
     ordered = [name for name in preference if name in located]
@@ -179,7 +198,7 @@ def _package_managers_section(include_versions: bool) -> dict:
     return {
         'preference': preference,
         'configured_default': configured,
-        'default': _effective_default(configured),
+        'default': _effective_default(configured, quiet),
         'managers': managers,
     }
 
@@ -254,7 +273,7 @@ def collect_info(include_versions: bool = False) -> dict:
         'platform': _safe('platform', _platform_section, {'install_tokens': [], 'os_release': None}),
         'package_managers': _safe(
             'package_managers',
-            _package_managers_section,
+            package_managers_report,
             {'preference': [], 'configured_default': None, 'default': None, 'managers': []},
             include_versions,
         ),

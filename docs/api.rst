@@ -44,6 +44,24 @@ Run Results
 
 .. autoclass:: aplet.outcomes.Outcome
 
+Doctor Checks
+-------------
+
+``aplet doctor`` runs the checks registered in :mod:`aplet.doctor`. Other
+modules can add their own with :func:`aplet.doctor.register`.
+
+.. automodule:: aplet.doctor
+   :members: run, register, GROUPS
+
+.. autoclass:: aplet.doctor.Finding
+   :members: to_dict
+
+.. autoclass:: aplet.doctor.DoctorContext
+   :members: managers
+
+.. autoclass:: aplet.doctor.Report
+   :members: errors, warnings, failed, status, exit_code, to_dict
+
 Run Events
 ----------
 

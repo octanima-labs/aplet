@@ -4,6 +4,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import shlex
+from typing import NamedTuple
 import shutil
 import subprocess
 from urllib.parse import urlsplit
@@ -699,6 +700,46 @@ class InventoryLayer:
         return not any(fnmatchcase(name, pattern) for pattern in self.exclude)
 
 
+@dataclass(frozen=True)
+class LoadIssue:
+    """A problem found while loading the inventory layers, also logged as a warning.
+
+    Attributes:
+        kind: ``layer-missing`` (a source file does not exist),
+            ``layer-invalid`` (the file is not a usable Aplet inventory),
+            ``entry-invalid`` (an app entry the layer keeps is invalid), or
+            ``clash`` (several sources define the app).
+        layer: Name of the layer at fault; for ``clash``, the source whose
+            definition is used.
+        app: App name for ``entry-invalid`` and ``clash``.
+        message: The text logged for the problem.
+        extra: Kind-specific details: ``path`` and ``reason`` for layer
+            issues, ``reason`` for invalid entries, ``hidden`` (the hidden
+            sources, lowest priority first) for clashes.
+    """
+
+    kind: str
+    layer: str
+    app: str | None = None
+    message: str = ''
+    extra: dict = field(default_factory=dict, compare=False)
+
+
+class DependencyIssue(NamedTuple):
+    """A dependency of a catalog app that the catalog does not define.
+
+    Attributes:
+        app: The catalog app declaring the dependency.
+        dependency: The dependency name.
+        excluded_by: Layers that define the dependency but exclude it,
+            lowest priority first; empty when no layer defines it.
+    """
+
+    app: 'App'
+    dependency: str
+    excluded_by: list[str]
+
+
 class AppInventory:
     """Load, query, render, install, and uninstall inventory entries.
 
@@ -715,6 +756,10 @@ class AppInventory:
     runtime operations never modify inventory files. Apps recorded as
     installed that no layer defines are exposed as :attr:`orphans`.
 
+    Problems found by the last load (missing or invalid layers, invalid
+    entries, clashes between sources) are logged and kept in
+    :attr:`load_issues` as :class:`LoadIssue` values.
+
     Args:
         state: State store for recorded install state. Defaults to the
             platform's user state file.
@@ -724,6 +769,7 @@ class AppInventory:
         self._apps: list[App] = list()
         self._layers: list[InventoryLayer] = list()
         self._orphans: list[InstallRecord] = list()
+        self.load_issues: list[LoadIssue] = list()
         self._state = state if state is not None else StateStore()
         self._load_args: tuple[str | Path | None, bool] = (None, False)
         self._providers: dict[str, App | None] | None = None
@@ -800,6 +846,26 @@ class AppInventory:
         """Return the names of the layers that define ``name`` but exclude it, lowest priority first."""
         return [layer.name for layer in self._layers if name in layer.excluded]
 
+    def dependency_issues(self, known: set[str] | None = None) -> list[DependencyIssue]:
+        """Return every dependency of a catalog app that the catalog does not define.
+
+        Args:
+            known: Further app names that count as defined, such as the apps
+                of another inventory.
+
+        Returns:
+            One :class:`DependencyIssue` per app and missing dependency, in
+            catalog and declaration order. ``excluded_by`` names the layers
+            that define the dependency but exclude it (see :meth:`excluded_by`).
+        """
+        defined = {app.name for app in self._apps} | (known or set())
+        return [
+            DependencyIssue(app, dependency, self.excluded_by(dependency))
+            for app in self._apps
+            for dependency in app.dependencies
+            if dependency not in defined
+        ]
+
     def recorded_definition(self, app: App) -> App:
         """Return the definition to uninstall ``app`` with.
 
@@ -812,7 +878,7 @@ class AppInventory:
             return app
         return self.excluded_definition(app.name, record.source) or app
 
-    def load(self, path: str | Path | None = None, *, strict: bool = False):
+    def load(self, path: str | Path | None = None, *, strict: bool = False, quiet: bool = False):
         """Load the catalog and the recorded install state.
 
         Args:
@@ -821,11 +887,13 @@ class AppInventory:
                 by the user inventory.
             strict: Raise on the first invalid layer, invalid entry, or
                 undeclared dependency instead of warning and skipping it.
+            quiet: Log the problems found at debug level instead of as
+                warnings; they are still kept in :attr:`load_issues`.
 
         Returns:
             This inventory, for chaining.
         """
-        return self._load(path, strict=strict, quiet=False)
+        return self._load(path, strict=strict, quiet=quiet)
 
     def reload(self):
         """Load again with the arguments of the last :meth:`load` call.
@@ -837,7 +905,14 @@ class AppInventory:
 
     def _load(self, path: str | Path | None, *, strict: bool, quiet: bool):
         logger.debug("Loading inventory...")
-        warn = logger.debug if quiet else logger.warning
+        log = logger.debug if quiet else logger.warning
+        issues: list[LoadIssue] = []
+
+        def warn(issue: LoadIssue) -> None:
+            issues.append(issue)
+            log(issue.message)
+
+        self.load_issues = issues
         self._load_args = (path, strict)
         if path is None:
             layers = self.configured_layers()
@@ -872,7 +947,11 @@ class AppInventory:
             if strict:
                 raise FileNotFoundError(f"[-] Inventory file not found: '{layer.path}'")
             if layer.name != ut.Config.USER_LAYER:
-                warn(f"Skipping inventory source '{layer.name}': file not found at '{layer.path}'")
+                warn(LoadIssue(
+                    'layer-missing', layer.name,
+                    message=f"Skipping inventory source '{layer.name}': file not found at '{layer.path}'",
+                    extra={'path': layer.path, 'reason': 'file not found'},
+                ))
             return
         try:
             data = ut.Yaml.load(layer.path)
@@ -884,7 +963,11 @@ class AppInventory:
             layer.error = str(data) if isinstance(data, Exception) else "expected an 'apps' mapping"
             if strict:
                 raise ValueError(f"[-] Inventory '{layer.path}' is not a valid Aplet inventory: {layer.error}")
-            warn(f"Skipping inventory '{layer.name}' at '{layer.path}': {layer.error}")
+            warn(LoadIssue(
+                'layer-invalid', layer.name,
+                message=f"Skipping inventory '{layer.name}' at '{layer.path}': {layer.error}",
+                extra={'path': layer.path, 'reason': layer.error},
+            ))
             return
         names = [str(app_name) for app_name in (apps_data or {})]
         for app_name, app_data in (apps_data or {}).items():
@@ -895,8 +978,12 @@ class AppInventory:
                 if strict:
                     raise
                 detail = ut.error_text(exc)
+                message = f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}"
                 # Excluding a broken entry is a legitimate way to silence it.
-                (warn if selected else logger.debug)(f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}")
+                if selected:
+                    warn(LoadIssue('entry-invalid', layer.name, str(app_name), message, {'reason': detail}))
+                else:
+                    logger.debug(message)
                 continue
             app.source = layer.name
             (layer.apps if selected else layer.excluded)[app_name] = app
@@ -916,10 +1003,12 @@ class AppInventory:
         for app in resolved.values():
             if app.hidden_sources and app.source != ut.Config.USER_LAYER:
                 hidden = ', '.join(f"'{source}'" for source in app.hidden_sources)
-                warn(
+                warn(LoadIssue(
+                    'clash', app.source, app.name,
                     f"App '{app.name}' is defined by several sources: using '{app.source}', hiding {hidden}. "
-                    f"Define it in your user inventory, exclude it from a source, or remove a source to settle it."
-                )
+                    f"Define it in your user inventory, exclude it from a source, or remove a source to settle it.",
+                    {'hidden': list(app.hidden_sources)},
+                ))
         return list(resolved.values())
 
     def _apply_recorded_state(self) -> None:
@@ -3205,6 +3294,36 @@ def is_inventory_file(path: str | Path) -> bool:
         return False
 
 
+def _inventory_structure_problem(text: str, data) -> str | None:
+    """Return why parsed inventory ``text`` lacks the header or the ``apps`` mapping, or ``None``."""
+    first_line = text.lstrip('﻿').splitlines()[0].strip() if text.strip() else ''
+    if first_line not in INVENTORY_HEADERS:
+        return "The first line must be the Aplet inventory header '### APLET INVENTORY ###'"
+    if not isinstance(data, dict) or 'apps' not in data:
+        return "The inventory needs an 'apps' mapping"
+    if data['apps'] is not None and not isinstance(data['apps'], dict):
+        return "'apps' must be a mapping of app names to entries"
+    return None
+
+
+def inventory_file_problem(path: str | Path) -> str | None:
+    """Check that the file at ``path`` is readable YAML with the inventory header and an ``apps`` mapping.
+
+    App entries are not checked; loading the file reports invalid entries.
+
+    Returns:
+        ``None`` when the structure is acceptable, otherwise the reason.
+    """
+    try:
+        text = Path(path).read_text(encoding='utf-8')
+        data = yaml.safe_load(text)
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"Cannot read the file: {exc}"
+    except yaml.YAMLError as exc:
+        return f"Invalid YAML: {exc}"
+    return _inventory_structure_problem(text, data)
+
+
 def check_inventory_text(text: str) -> str | None:
     """Check edited inventory text before it is saved.
 
@@ -3224,16 +3343,12 @@ def check_inventory_text(text: str) -> str | None:
         data = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         return f"Invalid YAML: {exc}"
-    first_line = text.lstrip('﻿').splitlines()[0].strip() if text.strip() else ''
-    if first_line not in INVENTORY_HEADERS:
-        return "The first line must be the Aplet inventory header '### APLET INVENTORY ###'"
-    if not isinstance(data, dict) or 'apps' not in data:
-        return "The inventory needs an 'apps' mapping"
+    problem = _inventory_structure_problem(text, data)
+    if problem is not None:
+        return problem
     apps = data['apps']
     if apps is None:
         return None
-    if not isinstance(apps, dict):
-        return "'apps' must be a mapping of app names to entries"
     checker = AppInventory()
     for name, entry in apps.items():
         try:

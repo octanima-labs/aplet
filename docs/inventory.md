@@ -227,6 +227,17 @@ Inventories are human-authored files. Install, uninstall, and other runtime oper
 
 Indentation is normalized to Aplet's style (two spaces per level, list items indented under their key) on the first edit; later edits do not reformat the file.
 
+### Validating an inventory
+
+After editing an inventory by hand, check it with `aplet doctor --inventory PATH`. It works on any inventory file, registered or not, and reports a missing header or `apps` mapping, invalid YAML, invalid app entries, and dependencies that neither the file nor your configured inventories define. Add `--strict` to fail on warnings too, for example in the CI pipeline of a shared inventory:
+
+```bash
+aplet doctor --inventory ~/shared/alice.yml
+aplet doctor --inventory ./team.yml --strict
+```
+
+`aplet doctor` without `--inventory` checks every configured inventory together with your config, install state, and package managers. See [Doctor](cli.md#doctor).
+
 ## Managers
 
 Manager entries can be empty or define manager-specific fields:

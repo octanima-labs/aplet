@@ -43,6 +43,21 @@ HOME=$PWD python3 -m aplet inv
 
 Do not use `python3 -m aplet install ...` as a routine smoke test. Install commands can call real package managers and write to system locations.
 
+## Troubleshooting
+
+When something does not work as expected, start with:
+
+```bash
+aplet doctor
+```
+
+It checks your config file, your inventories, the install state, and the package managers without changing anything, and prints a hint for each problem, such as the command that fixes it. It exits with status 1 when it finds an error. See [Doctor](cli.md#doctor).
+
+- **Invalid config file**: every command except `aplet conf`, `aplet info`, and `aplet doctor` stops. Open the file with `aplet conf`, which shows it exactly as it is, and fix it.
+- **Warnings while loading inventories** (a missing source, an invalid entry, an app several sources define): `aplet doctor` lists them all at once with how to settle each.
+- **An inventory you edited by hand**: check it with `aplet doctor --inventory PATH` before sharing or registering it.
+- **A bug report**: include the output of `aplet info` and `aplet doctor`. Both show paths under your home directory with `~`; review the output before sharing it.
+
 ## Supported Managers
 
 Aplet currently has adapters for:

@@ -40,7 +40,19 @@ IMPLEMENTED = {
     'pipx',
 }
 
-def _select_installed_manager(installed_mgrs: list[str] | None, default_manager: str | None = None) -> str:
+def _select_installed_manager(
+    installed_mgrs: list[str] | None, default_manager: str | None = None, *, quiet: bool = False
+) -> str:
+    """Return the manager Aplet uses by default among ``installed_mgrs``.
+
+    ``default_manager`` wins when it is installed; otherwise the first
+    implemented manager is used and the fallback is logged as an error, or at
+    debug level with ``quiet``.
+
+    Raises:
+        RuntimeError: No implemented manager is installed.
+    """
+    report = logger.debug if quiet else logger.error
     if not installed_mgrs:
         raise RuntimeError(f"[!] No package manager found. Custom OS?")
 
@@ -53,9 +65,9 @@ def _select_installed_manager(installed_mgrs: list[str] | None, default_manager:
         return preferred_manager
 
     if preferred_manager and preferred_manager not in IMPLEMENTED:
-        logger.error(f"Configured default package manager '{default_manager}' is not implemented; using '{implemented_mgrs[0]}'")
+        report(f"Configured default package manager '{default_manager}' is not implemented; using '{implemented_mgrs[0]}'")
     elif preferred_manager and preferred_manager not in installed_mgrs:
-        logger.error(f"Configured default package manager '{default_manager}' is not installed; using '{implemented_mgrs[0]}'")
+        report(f"Configured default package manager '{default_manager}' is not installed; using '{implemented_mgrs[0]}'")
 
     return implemented_mgrs[0]
 

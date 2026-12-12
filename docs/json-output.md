@@ -96,3 +96,37 @@ See [Showing Apps](cli.md#showing-apps).
 ## Info
 
 `aplet info --json` puts the report sections `system`, `platform`, `package_managers`, and `aplet` in `result`, with `log` set to `null`. See [Info](cli.md#info).
+
+## Doctor
+
+`aplet doctor --json` sets `log` to `null` and `status` to `failed` when the run exits with status 1 (an error, or a warning with `--strict`), and `completed` otherwise. `result` holds:
+
+- `findings`: one entry per finding, in the order of the text report (groups `config`, `inventories`, `state`, `managers`; errors first within a group), with `group`, `severity` (`error` or `warning`), `subject`, `message`, and `hint`.
+- `skipped`: the groups that did not run, each with `group` and `reason`. With an invalid config file, these are `inventories` and `state`.
+- `managers`: the available package managers in preference order, with `name`, `version` (`null` when unknown), and `default`. Empty with `--inventory`.
+- `summary`: the `errors` and `warnings` counts.
+
+```json
+{
+  "schema_version": 2,
+  "command": "doctor",
+  "status": "failed",
+  "log": null,
+  "result": {
+    "findings": [
+      {
+        "group": "inventories",
+        "severity": "error",
+        "subject": "alice",
+        "message": "file not found: '~/shared/alice.yml'",
+        "hint": "Restore the file, or unregister the source with 'aplet inv source rm alice'"
+      }
+    ],
+    "skipped": [],
+    "managers": [{"name": "pacman", "version": "7.1.0", "default": true}],
+    "summary": {"errors": 1, "warnings": 0}
+  }
+}
+```
+
+See [Doctor](cli.md#doctor).

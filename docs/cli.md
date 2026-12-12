@@ -411,6 +411,60 @@ Aplet
 }
 ```
 
+## Doctor
+
+```bash
+aplet doctor
+aplet doctor --inventory ~/shared/alice.yml
+aplet doctor --inventory ./team.yml --strict
+aplet doctor --json
+```
+
+`aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file, installs, removes, or bootstraps nothing, and never asks a question. It runs even when your config file is invalid.
+
+Findings are grouped, and each one is an **error** (a configured part of Aplet is unusable) or a **warning** (Aplet works around it, or only some apps are affected). Each names its subject (a file, a source, an app, a pattern, or a package manager), describes the problem, and gives a hint such as a command to run.
+
+| Group | Errors | Warnings |
+|---|---|---|
+| `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
+| `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app |
+| `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
+| `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
+
+A missing user inventory is not a problem. The managers group also lists the available managers in preference order with their versions, marking the default one; it runs one command per manager, like `aplet info --versions`.
+
+The problems that other commands log as warnings while loading the configuration and the inventories appear here only as findings. When your config file is invalid, doctor reports it, skips the `inventories` and `state` groups, and checks the managers with the built-in defaults.
+
+```text
+Config
+  ok       no problems found
+
+Inventories
+  error    alice: file not found: '~/shared/alice.yml'
+           hint: Restore the file, or unregister the source with 'aplet inv source rm alice'
+  warning  dokcer: filter pattern of 'builtin' matches no app
+           hint: Fix or remove the pattern with 'aplet conf'
+
+State
+  ok       no problems found
+
+Managers
+  ok       no problems found
+  Available, in preference order:
+    pacman   7.1.0   default
+    flatpak  1.16.0
+
+1 error, 1 warning
+```
+
+The severity words carry the meaning; colors only reinforce them and are left out with `NO_COLOR` or when standard output is not a terminal.
+
+`--inventory PATH` checks only that inventory file, registered or not, as an author would before sharing it: the file itself, its entries, and its dependencies. A dependency counts as defined when the file or one of your configured inventories defines it. The other groups do not run.
+
+The exit status is 0 when doctor finds no error and 1 when it finds at least one. With `--strict`, warnings also give exit status 1, for CI pipelines that validate shared inventories.
+
+`--json` prints the findings in the [JSON envelope](json-output.md#doctor).
+
 ## Config
 
 ```bash

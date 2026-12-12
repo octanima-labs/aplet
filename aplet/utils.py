@@ -1300,6 +1300,33 @@ class Config:
         return cls.data
 
     @classmethod
+    def obsolete_key_notes(cls) -> list[tuple[str, str, str]]:
+        """Return the obsolete keys found by the last :meth:`load`, with what to tell the user.
+
+        Returns:
+            ``(key, problem, hint)`` tuples; ``f"{problem}. {hint}"`` is the
+            warning other commands log.
+        """
+        notes: list[tuple[str, str, str]] = []
+        if cls.obsolete_inventory_path is not None:
+            obsolete = cls.obsolete_inventory_path
+            notes.append((
+                cls.OBSOLETE_INVENTORY_KEY,
+                f"Config key '{cls.OBSOLETE_INVENTORY_KEY}' is no longer used (value: '{obsolete}')",
+                f"Register that inventory with 'aplet inv source add NAME {obsolete}', or move it to "
+                f"'{cls._display_path(cls.user_inventory_path())}', then remove the key from "
+                f"'{cls._display_path(cls.FILE)}'",
+            ))
+        if cls.obsolete_repo_dir:
+            notes.append((
+                cls.OBSOLETE_REPO_DIR_KEY,
+                f"Config key '{cls.OBSOLETE_REPO_DIR_KEY}' is no longer used: Aplet no longer clones "
+                "repositories (release assets install through the 'gitnest' manager)",
+                "Remove it with 'aplet conf'",
+            ))
+        return notes
+
+    @classmethod
     def get(cls, key: str, default=None):
         return cls.data.get(key, default)
 
