@@ -21,6 +21,8 @@ Inventory Objects
 
 .. autofunction:: aplet.is_inventory_file
 
+.. autofunction:: aplet.check_inventory_text
+
 Runner Objects
 --------------
 

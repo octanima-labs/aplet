@@ -3504,12 +3504,15 @@ def inventory_file_problem(path: str | Path) -> str | None:
 
 
 def check_inventory_text(text: str) -> str | None:
-    """Check edited inventory text before it is saved.
+    """Check inventory text, for example in an editor before it is saved.
 
-    The text must be valid YAML, start with an Aplet inventory header, define
-    ``apps`` as a mapping, and contain only valid app entries (including no
-    self-dependency). Dependencies on apps from other inventories are not
-    checked here; they are reported after saving.
+    This is the validation that editors which save inventory text exactly as
+    written (such as the planned TUI) run before saving. The text must be
+    valid YAML, start with an Aplet inventory header, define ``apps`` as a
+    mapping, and contain only valid app entries (including no
+    self-dependency). No file is read. Dependencies on apps from other
+    inventories are not checked; ``aplet doctor`` reports them for configured
+    layers and for ``aplet doctor --inventory PATH``.
 
     Args:
         text: Candidate inventory file contents.

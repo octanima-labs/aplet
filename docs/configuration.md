@@ -22,7 +22,7 @@ Aplet uses these files:
 | File | Default location (Linux) | Written by |
 |---|---|---|
 | Configuration | `~/.config/aplet/config.yaml` | You through `aplet conf`, plus `aplet inv source add` / `aplet inv source rm` |
-| User inventory | `~/.config/aplet/inventory.yml`, always next to your config file | You, plus `aplet inv add` / `aplet inv rm` / `aplet inv edit` |
+| User inventory | `~/.config/aplet/inventory.yml`, always next to your config file | You, in any editor (check it with `aplet doctor`), plus `aplet inv add` / `aplet inv rm` |
 | Install state | `~/.local/state/aplet/state.yml` | `aplet install` / `aplet uninstall` |
 | Diagnostic log | `~/.local/state/aplet/log/aplet.log` | Every command |
 | Session logs | `~/.local/state/aplet/log/sessions/` | `aplet install` / `aplet uninstall`, one file per run |
@@ -198,9 +198,8 @@ This release replaces Aplet's own config handling. These changes are breaking:
 - The config file is now `config.yaml`. `aplet.conf` is no longer read; copy the settings you changed into `config.yaml` with `aplet conf`.
 - On macOS, the config file and the user inventory now live in `~/.config/aplet/`; on Windows, in `%LOCALAPPDATA%\aplet\`. Files in the previous locations are not read.
 - Aplet no longer creates a config file on first run. A file copied from the old template sets every setting explicitly, so later changes to Aplet's defaults do not reach it; keep only the settings you changed.
-- `aplet conf` and `aplet inv edit` use the built-in terminal editor instead of `$EDITOR`.
+- `aplet conf` uses the built-in terminal editor instead of `$EDITOR`.
 - `aplet conf --read-only` shows the effective settings with their origin instead of printing the file.
-- `aplet inv edit` creates a missing user inventory only when you accept the edit.
 
 ## Migrating From Single-Inventory Versions
 

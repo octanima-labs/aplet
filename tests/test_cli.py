@@ -61,7 +61,6 @@ class TestCLI:
             'inv', 'search', '-d', '-n', 'http', '-c', 'dev > editors', '-t', 'favorite', 'cli', '-e', '--show-tags', '-i',
         ])
         rm_args = modules.main.cli_parser().parse_args(['inv', 'rm', '-f', 'demo'])
-        edit_args = modules.main.cli_parser().parse_args(['inv', 'edit'])
         add_args = modules.main.cli_parser().parse_args(['inv', 'add', '-f', '--source', 'item.yml'])
 
         assert list_args.cmd == 'inv'
@@ -80,7 +79,6 @@ class TestCLI:
         assert rm_args.inv_cmd == 'rm'
         assert rm_args.name == 'demo'
         assert rm_args.force is True
-        assert edit_args.inv_cmd == 'edit'
         assert add_args.inv_cmd == 'add'
         assert add_args.force is True
         assert add_args.source == 'item.yml'
@@ -320,22 +318,6 @@ class TestCLI:
 
         assert calls == [(['http'], ['dev > cli'], ['favorite'], True)]
         assert capsys.readouterr().out == ''
-
-    def test_main_inventory_edit_opens_default_inventory_path(self, modules, monkeypatch):
-        import edital
-
-        calls = []
-        monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'edit'])
-        monkeypatch.setattr(modules.main, '_require_terminal', lambda: True)
-        monkeypatch.setattr(
-            edital,
-            'edit_text',
-            lambda text, *, title, validator: calls.append(title) or edital.EditResult('cancelled'),
-        )
-
-        modules.main.main()
-
-        assert calls == [str(modules.utils.Config.user_inventory_path())]
 
     def test_main_inventory_rm_confirms_and_removes_exact_app(self, modules, monkeypatch, capsys, caplog):
         write_inventory(modules, DEMO_INVENTORY)

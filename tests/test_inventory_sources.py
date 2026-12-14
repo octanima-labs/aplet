@@ -469,24 +469,6 @@ class TestEditTargets:
         assert modules.inventory_path.read_text().startswith(HEADER)
         assert modules.main.INVENTORY.get_app('mytool').source == 'user'
 
-    def test_edit_opens_header_and_creates_the_user_inventory_on_accept(self, modules, monkeypatch):
-        import edital
-
-        modules.inventory_path.unlink()
-        seen = []
-
-        def accept(text, *, title, validator):
-            seen.append((text, modules.inventory_path.exists()))
-            return edital.EditResult('accepted', text)
-
-        monkeypatch.setattr(modules.main, '_require_terminal', lambda: True)
-        monkeypatch.setattr(edital, 'edit_text', accept)
-
-        run_cli(modules, monkeypatch, 'inv', 'edit')
-
-        assert seen == [(HEADER + 'apps: {}\n', False)]
-        assert modules.inventory_path.read_text() == HEADER + 'apps: {}\n'
-
     def test_inventory_option_targets_another_file(self, modules, monkeypatch):
         alice = write_inventory(modules.home.joinpath('shared', 'alice.yml'), {})
         before = modules.inventory_path.read_text()
@@ -514,7 +496,7 @@ class TestEditTargets:
         notes = modules.home.joinpath('notes.yml')
         notes.write_text('apps: {}\n')
 
-        run_cli(modules, monkeypatch, 'inv', 'edit', '--inventory', str(modules.home.joinpath('nope.yml')))
+        run_cli(modules, monkeypatch, 'inv', 'rm', 'x', '--inventory', str(modules.home.joinpath('nope.yml')))
         run_cli(modules, monkeypatch, 'inv', 'rm', 'x', '--inventory', str(notes))
 
         assert 'Inventory file not found' in caplog.text

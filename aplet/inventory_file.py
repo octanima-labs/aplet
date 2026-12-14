@@ -4,8 +4,10 @@ The inventory is a human-authored YAML document. Commands that modify it
 (``aplet inv add`` and ``aplet inv rm``) go through :class:`InventoryFile`, which
 uses ``ruamel.yaml`` in round-trip mode so comments, blank lines, block scalars,
 and entry order survive the edit. Indentation is normalized to the bundled
-inventory style on the first edit; later edits are stable. ``aplet inv edit``
-saves the accepted editor text unchanged through :meth:`InventoryFile.install_text`.
+inventory style on the first edit; later edits are stable. Editors that save
+validated text exactly as written, such as the planned TUI, use
+:meth:`InventoryFile.install_text` after checking it with
+:func:`aplet.check_inventory_text`.
 
 Validation is not done here: callers validate entries with
 :class:`~aplet.inventory.AppInventory` before writing.

@@ -5,7 +5,7 @@ exported here are the supported library entry points for loading and working
 with inventory data from Python.
 """
 
-from .inventory import App, AppInventory, InventoryLayer, is_inventory_file
+from .inventory import App, AppInventory, InventoryLayer, check_inventory_text, is_inventory_file
 from .runners import Action, Probe, Script
 
 
@@ -16,6 +16,7 @@ __all__ = [
     'InventoryLayer',
     'Probe',
     'Script',
+    'check_inventory_text',
     'is_inventory_file',
     'load_inventory',
 ]

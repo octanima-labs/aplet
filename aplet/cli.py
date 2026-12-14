@@ -24,7 +24,6 @@ from .inventory import (
     AppInventory,
     ConfirmationUnavailable,
     InstallPlan,
-    check_inventory_text,
     is_inventory_file,
 )
 from .inventory_file import InventoryFile
@@ -435,7 +434,6 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory search -c "dev > editors" -t favorite\n'
             '  aplet inventory show firefox\n'
             '  aplet inventory overrides\n'
-            '  aplet inventory edit\n'
             '  aplet inventory rm firefox\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
             '  aplet inventory new ~/shared/alice.yml\n'
@@ -621,25 +619,6 @@ def cli_parser() -> ArgumentParser:
         help='remove without prompting for confirmation, even an app installed with its custom installer',
     )
     _add_inventory_target_argument(inv_rm_parser)
-
-    inv_edit_parser = inv_subparsers.add_parser(
-        'edit',
-        help='edit your inventory in the built-in editor',
-        description=(
-            'Edit your user inventory, or the inventory given with --inventory, in the '
-            'built-in terminal editor. Invalid YAML or app entries are reported in the editor '
-            'and saved only once fixed; accepted text is saved exactly as written. A missing '
-            'user inventory opens with the inventory header and is created when you accept. '
-            'F2/F3 accept, Ctrl+Q cancels, F1 shows every key.'
-        ),
-        epilog=(
-            'Examples:\n'
-            '  aplet inventory edit\n'
-            '  aplet inventory edit --inventory ~/shared/alice.yml'
-        ),
-        formatter_class=RawDescriptionHelpFormatter,
-    )
-    _add_inventory_target_argument(inv_edit_parser)
 
     inv_add_parser = inv_subparsers.add_parser(
         'add',
@@ -1034,12 +1013,12 @@ def _handle_new(args):
 
 
 def _edit_target(args, *, create: bool) -> Path | None:
-    """Return the inventory file an edit command modifies, or ``None`` when it is refused.
+    """Return the inventory file ``inv add`` or ``inv rm`` modifies, or ``None`` when it is refused.
 
     Without ``--inventory`` the target is the user inventory, created first
-    when ``create`` is true (``add``); ``edit`` passes false and creates it
-    only when the edit is accepted. With ``--inventory`` the file must be an
-    existing, writable Aplet inventory.
+    when ``create`` is true (``add``); ``rm`` passes false and never creates
+    it. With ``--inventory`` the file must be an existing, writable Aplet
+    inventory.
     """
     raw_path = getattr(args, 'inventory_path', None)
     if raw_path is None:
@@ -1059,45 +1038,6 @@ def _edit_target(args, *, create: bool) -> Path | None:
         logger.warning(f"Not an Aplet inventory file: '{raw_path}'")
         return None
     return target
-
-
-def _handle_edit(args) -> int:
-    """Edit an inventory in the built-in editor and save it only when accepted and valid."""
-    import edital
-
-    target = _edit_target(args, create=False)
-    if target is None:
-        return 0
-    if not _require_terminal():
-        return 1
-    missing = not target.exists()
-    initial = InventoryFile.initial_text() if missing else target.read_bytes().decode('utf-8')
-    try:
-        result = edital.edit_text(initial, title=str(target), validator=check_inventory_text)
-    except ValueError as exc:  # mixed or bare-CR line endings in the file
-        logger.error(f"Cannot edit '{target}': {ut.error_text(exc)}")
-        return 1
-    if result.outcome != 'accepted' or result.text is None:
-        return _report_not_saved()
-    try:
-        InventoryFile.install_text(target, result.text, create_only=missing)
-    except FileExistsError as exc:
-        logger.error(f"{ut.error_text(exc)}; your edit was not saved")
-        return 1
-    logger.success(f"Saved {_target_label(target)}")
-    _warn_undefined_dependencies(result.text)
-    return 0
-
-
-def _warn_undefined_dependencies(text: str) -> None:
-    """Reload the catalog and warn about dependencies in ``text`` that no inventory defines."""
-    apps = (yaml.safe_load(text) or {}).get('apps') or {}
-    INVENTORY.reload()
-    known = {app.name for app in INVENTORY.apps} | set(apps)
-    for name, entry in apps.items():
-        for dependency in (entry or {}).get('dependencies') or []:
-            if dependency not in known:
-                logger.warning(f"'{name}' depends on the undefined app '{dependency}'")
 
 
 def _target_label(target: Path) -> str:
@@ -1394,8 +1334,6 @@ def _main(argv: list[str] | None = None) -> int:
         return _handle_conf(ARGS)
 
     if ARGS.cmd in {'inventory', 'inv'}:
-        if ARGS.inv_cmd == 'edit':
-            return _handle_edit(ARGS)
         if ARGS.inv_cmd == 'rm':
             return _handle_rm(ARGS)
         if ARGS.inv_cmd == 'overrides':

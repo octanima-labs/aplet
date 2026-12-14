@@ -203,7 +203,6 @@ aplet inv list
 aplet inv search -n firefox neovim
 aplet inv search -c "development > editors" -t favorite
 aplet inv show firefox
-aplet inv edit
 aplet inv add --source ./apps/firefox.yml
 aplet inv rm firefox
 aplet inv new ~/shared/alice.yml
@@ -316,19 +315,22 @@ When standard output is not a terminal, the blocks are printed without colors or
 
 ### Editing Inventories
 
-`add`, `rm`, and `edit` modify your user inventory (`~/.config/aplet/inventory.yml` on Linux). `add` creates it when it does not exist yet.
+`add` and `rm` modify your user inventory (`~/.config/aplet/inventory.yml` on Linux). `add` creates it when it does not exist yet.
 
 ```bash
 aplet inv add --source ./docker.yml                                   # overrides another source's docker
 aplet inv add --source ./neovim.yml --inventory ~/shared/alice.yml    # author a shared inventory
 aplet inv rm neovim --inventory ~/shared/alice.yml
-aplet inv edit --inventory ~/shared/alice.yml
+aplet doctor --inventory ~/shared/alice.yml                           # check a file edited by hand
 ```
+
+To make other changes, edit the inventory file in any editor, then check it: `aplet doctor` checks your user inventory and every registered source, and `aplet doctor --inventory PATH` checks a file that is not registered.
 
 - `--inventory PATH` targets another existing Aplet inventory, registered or not. The built-in inventory is read-only and is refused, also through symbolic links.
 - `--force` on `add` is needed only when the target file already defines the app.
 - `rm` removes the app only from the target file. When another source defines the app, Aplet names that source; when your entry was overriding a source, Aplet reports that the source's definition is active again.
 - `rm` refuses, with exit status 1, to remove an app recorded as installed from the target file through one of its custom installers: without the entry, Aplet could no longer uninstall it. Uninstall it first (`aplet uninstall NAME`), then remove the entry, then install it again with the definition that becomes active. `--force` removes the entry anyway and prints the same advice as a warning. Apps installed through a package manager are not guarded; they are uninstalled with the recorded package.
+- `new PATH` creates an empty inventory file, with the inventory header, without registering it.
 
 ### Reviewing Overrides
 
@@ -351,8 +353,6 @@ Mark overrides as reviewed with: aplet inv overrides --reviewed [NAME...]
 `--reviewed NAME...` remembers the current definitions of the named overrides, so they are `unchanged` again; without names it does so for every override with upstream changes. A name that is not a user override is reported, the other names are still marked, and the exit status is 1.
 
 `aplet inv list` ends with a note when overrides have upstream changes: `[!] 1 override has upstream changes: abc (run 'aplet inv overrides')`. Like the orphan note, it goes to standard error when standard output is not a terminal, and is left out with `--json`. Apps that two registered sources define are not overrides; they get a clash warning instead. See [Reviewing an override](inventory.md#reviewing-an-override) for the workflow.
-- `new PATH` creates an empty inventory file without registering it.
-- `edit` opens the file in Aplet's built-in terminal editor (**F2**/**F3** accept, **Ctrl+Q** cancels, **F1** lists every key). Invalid YAML, a missing inventory header or `apps` mapping, and invalid app entries are reported in the editor, naming the app, and nothing is saved until you fix them or cancel. Accepted text is saved exactly as written. After saving, Aplet warns about dependencies that no inventory defines. A missing user inventory opens with the inventory header and is created only when you accept. Cancelling exits with status 130; the editor needs an interactive terminal.
 
 ### Inventory Sources
 
