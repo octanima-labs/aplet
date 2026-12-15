@@ -434,6 +434,9 @@ class App:
             inventory file (see :func:`entry_fingerprint`), or ``None`` when
             the app was not loaded from a file. Comments, blank lines,
             indentation, quoting style, and key order do not affect it.
+        location: Where the entry starts, as ``file:line`` (1-based line,
+            home directory shown as ``~``), or ``None`` when the app was not
+            loaded from a file.
         versions: Declared versions by name (see :mod:`aplet.versions`).
         default_version: Version installed when none is requested;
             ``latest`` unless the entry sets ``default_version``.
@@ -476,6 +479,7 @@ class App:
         self.source: str | None = None
         self.hidden_sources: list[str] = []
         self.fingerprint: str | None = None
+        self.location: str | None = None
         self.versions: dict[str, VersionSpec] = {}
         self.default_version: str = LATEST
         self.manager_versions: dict[str, dict[str, str]] = {}
@@ -726,15 +730,20 @@ class LoadIssue:
     Attributes:
         kind: ``layer-missing`` (a source file does not exist),
             ``layer-invalid`` (the file is not a usable Aplet inventory),
-            ``entry-invalid`` (an app entry the layer keeps is invalid), or
+            ``entry-invalid`` (an app entry the layer keeps is invalid,
+            repeats a key, or is defined more than once in its file), or
             ``clash`` (several sources define the app).
         layer: Name of the layer at fault; for ``clash``, the source whose
             definition is used.
         app: App name for ``entry-invalid`` and ``clash``.
         message: The text logged for the problem.
         extra: Kind-specific details: ``path`` and ``reason`` for layer
-            issues, ``reason`` for invalid entries, ``hidden`` (the hidden
-            sources, lowest priority first) for clashes.
+            issues; ``reason`` and ``locations`` for invalid entries;
+            ``hidden`` (the hidden sources, lowest priority first) for
+            clashes. ``locations`` lists where the entry is defined as
+            ``file:line`` (1-based, home directory shown as ``~``): one
+            item, or one per definition when the file defines the app more
+            than once.
     """
 
     kind: str
@@ -1131,8 +1140,10 @@ class AppInventory:
                     extra={'path': layer.path, 'reason': 'file not found'},
                 ))
             return
+        document = None
         try:
-            data = ut.Yaml.load(layer.path)
+            document = ut.Yaml.document(layer.path.read_text(encoding='utf-8'))
+            data = document.data
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             data = exc
         apps_data = data.get('apps') if isinstance(data, dict) else None
@@ -1148,23 +1159,47 @@ class AppInventory:
             ))
             return
         names = [str(app_name) for app_name in (apps_data or {})]
+        display_path = ut.Config._display_path(layer.path)
         for app_name, app_data in (apps_data or {}).items():
             selected = layer.selects(str(app_name))
-            try:
-                app = self.parse_app_item(app_name, app_data)
-            except (TypeError, ValueError) as exc:
+            lines = document.app_lines.get(str(app_name), [])
+            locations = [f"{display_path}:{line}" for line in lines]
+            detail = None
+            if len(lines) > 1:
+                detail = f"defined {'twice' if len(lines) == 2 else f'{len(lines)} times'} in the same file"
                 if strict:
-                    raise
-                detail = ut.error_text(exc)
-                message = f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}"
+                    raise ValueError(
+                        f"[-] App '{app_name}' is defined more than once in '{layer.path}', "
+                        f"at lines {', '.join(map(str, lines))}"
+                    )
+            elif repeated := document.duplicates_under(('apps', app_name)):
+                detail = '; '.join(describe_repeated_key(duplicate, 2) for duplicate in repeated)
+                if strict:
+                    raise ValueError(f"[-] App '{app_name}' in '{layer.path}' {detail}")
+            else:
+                try:
+                    app = self.parse_app_item(app_name, app_data)
+                except (TypeError, ValueError) as exc:
+                    if strict:
+                        raise
+                    detail = ut.error_text(exc)
+            if detail is not None:
+                message = (
+                    f"Skipping app '{app_name}' in inventory '{layer.name}' ({format_locations(locations)}): {detail}"
+                    if locations else f"Skipping app '{app_name}' in inventory '{layer.name}': {detail}"
+                )
                 # Excluding a broken entry is a legitimate way to silence it.
                 if selected:
-                    warn(LoadIssue('entry-invalid', layer.name, str(app_name), message, {'reason': detail}))
+                    warn(LoadIssue(
+                        'entry-invalid', layer.name, str(app_name), message,
+                        {'reason': detail, 'locations': locations},
+                    ))
                 else:
                     logger.debug(message)
                 continue
             app.source = layer.name
             app.fingerprint = entry_fingerprint(app_data)
+            app.location = locations[0] if locations else None
             (layer.apps if selected else layer.excluded)[app_name] = app
         patterns = dict.fromkeys((*(layer.include or ()), *layer.exclude))
         layer.unmatched = [
@@ -3446,6 +3481,62 @@ class AppInventory:
         return status
 
 
+def format_locations(locations: list[str] | tuple[str, ...]) -> str:
+    """Return ``file:line`` locations as text, naming a shared file once.
+
+    ``['~/alice.yml:12', '~/alice.yml:88']`` reads ``~/alice.yml:12, :88``.
+    """
+    parts: list[str] = []
+    previous = None
+    for location in locations:
+        path, separator, line = location.rpartition(':')
+        parts.append(f":{line}" if separator and path == previous else location)
+        previous = path if separator else None
+    return ', '.join(parts)
+
+
+def _lines_text(lines) -> str:
+    return f"line {lines[0]}" if len(lines) == 1 else f"lines {', '.join(map(str, lines))}"
+
+
+def describe_repeated_key(duplicate: 'ut.Duplicate', depth: int = 0) -> str:
+    """Describe a repeated key relative to an entry, as ``repeats the key 'apt' in 'managers' at line 9 (first at line 8)``.
+
+    Args:
+        duplicate: The repeated key.
+        depth: Length of the entry's own path, such as 2 for
+            ``('apps', name)``; those leading keys are left out of the text.
+    """
+    inner = '.'.join(str(part) for part in duplicate.path[depth:])
+    where = f" in '{inner}'" if inner else ''
+    return (
+        f"repeats the key '{duplicate.key}'{where} at {_lines_text(duplicate.lines[1:])} "
+        f"(first at line {duplicate.lines[0]})"
+    )
+
+
+def repeated_keys_problem(document: 'ut.YamlDocument') -> str | None:
+    """Return the first repeated key of a parsed inventory, described with its lines, or ``None``.
+
+    An app defined more than once comes first, then a key repeated inside an
+    app entry, then any other repeated key, each in file order.
+    """
+    for name, lines in document.app_lines.items():
+        if len(lines) > 1:
+            return f"App '{name}' is defined more than once, at {_lines_text(lines)}"
+    inside, other = [], []
+    for duplicate in document.duplicates:
+        (inside if len(duplicate.path) >= 2 and duplicate.path[0] == 'apps' else other).append(duplicate)
+    if inside:
+        duplicate = inside[0]
+        return f"App '{duplicate.path[1]}' {describe_repeated_key(duplicate, 2)}"
+    if other:
+        duplicate = other[0]
+        where = f" in '{'.'.join(map(str, duplicate.path))}'" if duplicate.path else ''
+        return f"The key '{duplicate.key}'{where} is repeated at {_lines_text(duplicate.lines)}"
+    return None
+
+
 def is_inventory_file(path: str | Path) -> bool:
     """Return whether a path looks like an Aplet inventory YAML file.
 
@@ -3460,17 +3551,14 @@ def is_inventory_file(path: str | Path) -> bool:
     """
     path = Path(path)
     try:
-        with path.open('r', encoding='utf-8') as f:
-            content = yaml.safe_load(f) # validate yaml content
-            if content is None: # empty yaml file
-                return False
-            f.seek(0)
-            if f.readline().strip() in INVENTORY_HEADERS:
-                return True
+        text = path.read_text(encoding='utf-8')
+        if ut.Yaml.loads(text) is None:  # empty YAML file
             return False
-    except (yaml.YAMLError, PermissionError, UnicodeDecodeError, OSError):
+    except (yaml.YAMLError, UnicodeDecodeError, OSError):
         # Ignore parsing, permission, and binary file errors
         return False
+    lines = text.splitlines()
+    return bool(lines) and lines[0].strip() in INVENTORY_HEADERS
 
 
 def _inventory_structure_problem(text: str, data) -> str | None:
@@ -3495,7 +3583,7 @@ def inventory_file_problem(path: str | Path) -> str | None:
     """
     try:
         text = Path(path).read_text(encoding='utf-8')
-        data = yaml.safe_load(text)
+        data = ut.Yaml.loads(text)
     except (OSError, UnicodeDecodeError) as exc:
         return f"Cannot read the file: {exc}"
     except yaml.YAMLError as exc:
@@ -3509,8 +3597,10 @@ def check_inventory_text(text: str) -> str | None:
     This is the validation that editors which save inventory text exactly as
     written (such as the planned TUI) run before saving. The text must be
     valid YAML, start with an Aplet inventory header, define ``apps`` as a
-    mapping, and contain only valid app entries (including no
-    self-dependency). No file is read. Dependencies on apps from other
+    mapping, define each app once, and contain only valid app entries
+    (including no self-dependency) and no repeated keys. Repeated apps are
+    reported first, then keys repeated inside an entry, both with their
+    lines. No file is read. Dependencies on apps from other
     inventories are not checked; ``aplet doctor`` reports them for configured
     layers and for ``aplet doctor --inventory PATH``.
 
@@ -3522,10 +3612,13 @@ def check_inventory_text(text: str) -> str | None:
         naming the app when one entry is at fault.
     """
     try:
-        data = yaml.safe_load(text)
+        document = ut.Yaml.document(text)
     except yaml.YAMLError as exc:
         return f"Invalid YAML: {exc}"
+    data = document.data
     problem = _inventory_structure_problem(text, data)
+    if problem is None:
+        problem = repeated_keys_problem(document)
     if problem is not None:
         return problem
     apps = data['apps']

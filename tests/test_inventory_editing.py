@@ -178,6 +178,58 @@ class TestCheckInventoryText:
 
         assert 'cannot depend on itself' in message
 
+    def test_repeated_app_names_both_lines(self, modules):
+        message = self.check(modules, HEADER + 'apps:\n  mytool: {}\n  git: {}\n  mytool:\n    managers: apt\n')
+
+        assert message == "App 'mytool' is defined more than once, at lines 3, 5"
+
+    def test_repeated_key_inside_an_entry(self, modules):
+        message = self.check(modules, HEADER + 'apps:\n  mytool:\n    managers:\n      apt: {}\n      apt: {}\n')
+
+        assert message == "App 'mytool' repeats the key 'apt' in 'managers' at line 6 (first at line 5)"
+
+    def test_repeated_top_level_key(self, modules):
+        message = self.check(modules, HEADER + 'apps: {}\napps: {}\n')
+
+        assert message == "The key 'apps' is repeated at lines 2, 3"
+
+
+REPEATED_APP_TEXT = INVENTORY_TEXT + '''  htop:
+    managers:
+      apt:
+'''
+
+
+class TestRepeatedKeysRefused:
+    def test_add_refuses_a_target_with_a_repeated_app(self, modules, monkeypatch, tmp_path, caplog):
+        write_inventory(modules, REPEATED_APP_TEXT)
+        source = tmp_path / 'demo.yml'
+        source.write_text(SOURCE_TEXT)
+
+        run_cli(modules, monkeypatch, 'add', '--source', str(source))
+
+        assert modules.inventory_path.read_text() == REPEATED_APP_TEXT
+        assert "App 'htop' is defined more than once, at lines 4, 19" in caplog.text
+        assert "aplet doctor --inventory ~/.config/aplet/inventory.yml" in caplog.text
+
+    def test_rm_refuses_a_target_with_a_repeated_app(self, modules, monkeypatch, caplog):
+        write_inventory(modules, REPEATED_APP_TEXT)
+
+        run_cli(modules, monkeypatch, 'rm', 'git', '--force')
+
+        assert modules.inventory_path.read_text() == REPEATED_APP_TEXT
+        assert "Cannot edit your user inventory: App 'htop' is defined more than once" in caplog.text
+
+    def test_add_refuses_a_source_with_a_repeated_key(self, modules, monkeypatch, tmp_path, caplog):
+        write_inventory(modules)
+        source = tmp_path / 'mytool.yml'
+        source.write_text('mytool:\n  managers:\n    apt: {}\n    apt: {}\n')
+
+        run_cli(modules, monkeypatch, 'add', '--source', str(source))
+
+        assert modules.inventory_path.read_text() == INVENTORY_TEXT
+        assert "Source repeats the key 'apt' in 'mytool.managers' at line 4 (first at line 3)" in caplog.text
+
 
 class TestInventoryEditRemoved:
     def test_inv_edit_is_rejected_and_changes_nothing(self, modules, monkeypatch, capsys):

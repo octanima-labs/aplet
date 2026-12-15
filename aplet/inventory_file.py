@@ -9,8 +9,10 @@ validated text exactly as written, such as the planned TUI, use
 :meth:`InventoryFile.install_text` after checking it with
 :func:`aplet.check_inventory_text`.
 
-Validation is not done here: callers validate entries with
-:class:`~aplet.inventory.AppInventory` before writing.
+Entries are not validated here: callers validate them with
+:class:`~aplet.inventory.AppInventory` before writing, and check
+:meth:`InventoryFile.problem` first, since the round-trip writer rejects
+repeated keys.
 """
 
 import io
@@ -19,8 +21,12 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+
+from . import utils as ut
+from .inventory import repeated_keys_problem
 
 
 def _round_trip_yaml() -> YAML:
@@ -107,6 +113,22 @@ class InventoryFile:
         finally:
             Path(temporary).unlink(missing_ok=True)
         return cls(target)
+
+    def problem(self) -> str | None:
+        """Return why the file cannot be edited safely, or ``None``.
+
+        The round-trip writer rejects repeated keys, so an app defined more
+        than once or a key repeated anywhere is reported here, with its
+        lines, before any edit. A missing file has no problem; unreadable or
+        invalid YAML is left to the edit itself.
+        """
+        if not self.path.exists():
+            return None
+        try:
+            document = ut.Yaml.document(self.path.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return None
+        return repeated_keys_problem(document)
 
     def app_names(self) -> list[str]:
         """Return the app names defined in the file, or an empty list when it does not exist."""

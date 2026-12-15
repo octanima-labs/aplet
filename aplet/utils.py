@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import json
@@ -139,11 +139,188 @@ class Display:
             print(f"{ind:>3d}. {val}")
 
 
+HAS_LIBYAML: bool = bool(getattr(yaml, '__with_libyaml__', False))
+"""Whether PyYAML's C parser (libyaml) is available. :class:`Yaml` reads it on
+every call, so tests can set it to ``False`` to force the pure-Python parser."""
+
+_MERGE_TAG = 'tag:yaml.org,2002:merge'
+
+
+@dataclass(frozen=True)
+class Duplicate:
+    """A key repeated inside one YAML mapping.
+
+    Attributes:
+        path: Keys leading to the mapping that repeats the key, from the
+            document root; ``()`` for the root mapping. Sequence items are
+            given by their index.
+        key: The repeated key, as constructed (``'apt'``, ``1``...).
+        lines: 1-based line of every occurrence of the key, in file order.
+    """
+
+    path: tuple
+    key: object
+    lines: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class YamlDocument:
+    """A parsed YAML document, with the keys it repeats and the lines of its apps.
+
+    Attributes:
+        data: The plain data, as ``yaml.safe_load`` returns it (the last of
+            repeated keys wins).
+        duplicates: Every key repeated inside a mapping, in file order. Merge
+            keys (``<<``) are not reported.
+        app_lines: For each key of the top-level ``apps`` mapping, as text,
+            the 1-based line of every definition; empty when the document has
+            no ``apps`` mapping.
+    """
+
+    data: object
+    duplicates: tuple[Duplicate, ...] = ()
+    app_lines: dict[str, list[int]] = field(default_factory=dict)
+
+    def duplicates_under(self, path: tuple) -> list[Duplicate]:
+        """Return the duplicates inside the node at ``path``, such as ``('apps', 'docker')``.
+
+        A key repeated in the mapping that holds ``path`` (for example a
+        second ``docker`` under ``apps``) is not inside it and is left out.
+        """
+        path = tuple(path)
+        return [duplicate for duplicate in self.duplicates if duplicate.path[:len(path)] == path]
+
+
 class Yaml:
+    """Aplet's single entry point for parsing YAML.
+
+    Every reader uses PyYAML's safe loader on its C parser when
+    :data:`HAS_LIBYAML` is true, and on the pure-Python parser otherwise; both
+    yield the same data. When the C parser rejects the text, the text is
+    parsed again with the pure-Python parser so the error reads the same
+    (with its source excerpt) wherever Aplet runs.
+    """
+
     @staticmethod
-    def load(path: str | Path):
-        with open(path, 'r') as file:
-            return yaml.safe_load(file)
+    def _loaders() -> list[type]:
+        """Return the loader classes to try, fastest first."""
+        if HAS_LIBYAML and hasattr(yaml, 'CSafeLoader'):
+            return [yaml.CSafeLoader, yaml.SafeLoader]
+        return [yaml.SafeLoader]
+
+    @classmethod
+    def _parse(cls, text: str, parse):
+        """Run ``parse(loader_class)``; on a YAML error from the C parser, run it again with the pure-Python one."""
+        loaders = cls._loaders()
+        try:
+            return parse(loaders[0])
+        except yaml.YAMLError:
+            if len(loaders) == 1:
+                raise
+        return parse(loaders[-1])
+
+    @classmethod
+    def loads(cls, text: str):
+        """Parse ``text`` like ``yaml.safe_load``: the last of repeated keys wins.
+
+        Raises:
+            yaml.YAMLError: The text is not valid YAML; the message is the
+                pure-Python parser's.
+        """
+        return cls._parse(text, lambda loader: yaml.load(text, Loader=loader))
+
+    @classmethod
+    def load(cls, path: str | Path):
+        """Read the UTF-8 file at ``path`` and parse it with :meth:`loads`.
+
+        Raises:
+            OSError: The file cannot be read.
+            UnicodeDecodeError: The file is not UTF-8.
+            yaml.YAMLError: The file is not valid YAML.
+        """
+        return cls.loads(Path(path).read_text(encoding='utf-8'))
+
+    @classmethod
+    def document(cls, text: str) -> YamlDocument:
+        """Parse ``text`` into a :class:`YamlDocument` in a single pass.
+
+        The node tree is composed first, walked to record repeated keys and
+        the lines of the ``apps`` entries, and then constructed into the same
+        data :meth:`loads` returns.
+
+        Raises:
+            yaml.YAMLError: The text is not valid YAML.
+        """
+        return cls._parse(text, lambda loader: cls._document(text, loader))
+
+    @classmethod
+    def _document(cls, text: str, loader_class: type) -> YamlDocument:
+        loader = loader_class(text)
+        try:
+            node = loader.get_single_node()
+            if node is None:
+                return YamlDocument(None)
+            duplicates: list[Duplicate] = []
+            cls._walk(loader, node, (), duplicates, set())
+            app_lines = cls._app_lines(loader, node)
+            data = loader.construct_document(node)
+        finally:
+            loader.dispose()
+        duplicates.sort(key=lambda duplicate: duplicate.lines)
+        return YamlDocument(data, tuple(duplicates), app_lines)
+
+    @staticmethod
+    def _key(loader, node):
+        """Return the constructed value of a scalar key node, or ``None`` when it is not a hashable scalar."""
+        if not isinstance(node, yaml.ScalarNode):
+            return None
+        try:
+            value = loader.construct_object(node)
+            hash(value)
+        except (yaml.YAMLError, TypeError):
+            return (node.tag, node.value)
+        return value
+
+    @classmethod
+    def _walk(cls, loader, node, path: tuple, duplicates: list[Duplicate], seen: set[int]) -> None:
+        """Record the repeated keys of every mapping under ``node``; aliased nodes are walked once."""
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            for index, item in enumerate(node.value):
+                cls._walk(loader, item, (*path, index), duplicates, seen)
+            return
+        if not isinstance(node, yaml.MappingNode):
+            return
+        lines: dict[object, list[int]] = {}
+        for key_node, value_node in node.value:
+            if key_node.tag == _MERGE_TAG:
+                continue
+            key = cls._key(loader, key_node)
+            if key is not None:
+                lines.setdefault(key, []).append(key_node.start_mark.line + 1)
+            cls._walk(loader, value_node, (*path, key), duplicates, seen)
+        duplicates.extend(
+            Duplicate(path, key, tuple(key_lines)) for key, key_lines in lines.items() if len(key_lines) > 1
+        )
+
+    @classmethod
+    def _app_lines(cls, loader, root) -> dict[str, list[int]]:
+        """Return the 1-based lines of each key of the top-level ``apps`` mapping (the last ``apps`` key wins)."""
+        if not isinstance(root, yaml.MappingNode):
+            return {}
+        apps = None
+        for key_node, value_node in root.value:
+            if cls._key(loader, key_node) == 'apps':
+                apps = value_node
+        if not isinstance(apps, yaml.MappingNode):
+            return {}
+        lines: dict[str, list[int]] = {}
+        for key_node, _ in apps.value:
+            if key_node.tag != _MERGE_TAG:
+                lines.setdefault(str(cls._key(loader, key_node)), []).append(key_node.start_mark.line + 1)
+        return lines
 
 
 class CommandError(subprocess.CalledProcessError):

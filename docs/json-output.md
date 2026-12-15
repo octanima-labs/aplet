@@ -101,7 +101,7 @@ See [Showing Apps](cli.md#showing-apps).
 
 `aplet doctor --json` sets `log` to `null` and `status` to `failed` when the run exits with status 1 (an error, or a warning with `--strict`), and `completed` otherwise. `result` holds:
 
-- `findings`: one entry per finding, in the order of the text report (groups `config`, `inventories`, `state`, `managers`; errors first within a group), with `group`, `severity` (`error` or `warning`), `subject`, `message`, and `hint`.
+- `findings`: one entry per finding, in the order of the text report (groups `config`, `inventories`, `state`, `managers`; errors first within a group), with `group`, `severity` (`error` or `warning`), `subject`, `message`, `hint`, and `locations`: the places in files the finding refers to, as `file:line` (home directory shown as `~`), empty when it has none. Findings about app entries carry the line where each entry starts; an app defined twice in one file has one location per definition.
 - `skipped`: the groups that did not run, each with `group` and `reason`. With an invalid config file, these are `inventories` and `state`.
 - `managers`: the available package managers in preference order, with `name`, `version` (`null` when unknown), and `default`. Empty with `--inventory`.
 - `summary`: the `errors` and `warnings` counts.
@@ -119,12 +119,21 @@ See [Showing Apps](cli.md#showing-apps).
         "severity": "error",
         "subject": "alice",
         "message": "file not found: '~/shared/alice.yml'",
-        "hint": "Restore the file, or unregister the source with 'aplet inv source rm alice'"
+        "hint": "Restore the file, or unregister the source with 'aplet inv source rm alice'",
+        "locations": []
+      },
+      {
+        "group": "inventories",
+        "severity": "error",
+        "subject": "docker",
+        "message": "invalid entry in 'bob': defined twice in the same file",
+        "hint": "Fix the entry in '~/shared/bob.yml', or leave it out with an 'exclude' pattern for 'bob' in 'aplet conf'",
+        "locations": ["~/shared/bob.yml:12", "~/shared/bob.yml:88"]
       }
     ],
     "skipped": [],
     "managers": [{"name": "pacman", "version": "7.1.0", "default": true}],
-    "summary": {"errors": 1, "warnings": 0}
+    "summary": {"errors": 2, "warnings": 0}
   }
 }
 ```

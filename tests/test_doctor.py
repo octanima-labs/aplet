@@ -509,6 +509,16 @@ class TestSingleInventory:
         assert 'missing.yml' in finding.subject
         assert report.exit_code == 1
 
+    def test_repeated_app_fails_with_both_lines(self, doctor, modules, host, capsys):
+        shared = modules.home.joinpath('shared', 'alice.yml')
+        shared.parent.mkdir(parents=True)
+        shared.write_text(HEADER + 'apps:\n  docker: {}\n  git: {}\n  docker:\n    tags: [b]\n')
+
+        assert modules.main.main(['doctor', '--inventory', str(shared)]) == 1
+
+        out = capsys.readouterr().out
+        assert "docker: invalid entry in 'alice': defined twice in the same file (~/shared/alice.yml:3, :5)" in out
+
     def test_cli_option(self, doctor, modules, host, capsys):
         shared = write_inventory(modules.home.joinpath('shared.yml'), {'broken': {'managers': 'pacman'}})
 
@@ -552,11 +562,41 @@ class TestExitStatusAndJson:
         [finding] = result['findings']
         assert finding == {
             'group': 'inventories', 'severity': 'error', 'subject': 'alice',
-            'message': finding['message'], 'hint': finding['hint'],
+            'message': finding['message'], 'hint': finding['hint'], 'locations': [],
         }
         assert result['skipped'] == []
         assert result['managers'] == [{'name': 'pacman', 'version': '7.1.0', 'default': True}]
         assert result['summary'] == {'errors': 1, 'warnings': 0}
+
+    def test_json_locations_of_a_repeated_app(self, doctor, modules, host, capsys):
+        alice = modules.home.joinpath('alice.yml')
+        alice.write_text(HEADER + 'apps:\n  docker: {}\n  git: {}\n  docker: {}\n')
+        write_config(modules, sources_config(('alice', alice)))
+
+        assert modules.main.main(['doctor', '--json']) == 1
+
+        [finding] = json.loads(capsys.readouterr().out)['result']['findings']
+        assert finding['subject'] == 'docker'
+        assert finding['locations'] == ['~/alice.yml:3', '~/alice.yml:5']
+
+    def test_json_locations_of_entry_findings(self, doctor, modules, host, capsys):
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'mytool': {'dependencies': ['ghost']}, 'broken': {'tags': 'x'}})
+        write_config(modules, sources_config(('alice', alice)))
+
+        assert modules.main.main(['doctor', '--json']) == 1
+
+        findings_by_subject = {f['subject']: f for f in json.loads(capsys.readouterr().out)['result']['findings']}
+        assert findings_by_subject['broken']['locations'] == ['~/alice.yml:6']
+        assert findings_by_subject['mytool']['locations'] == ['~/alice.yml:3']
+
+    def test_clash_names_every_definition(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'git': {}, 'docker': {}})
+        write_config(modules, sources_config(('base', base), ('alice', alice)))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert finding.locations == ('~/alice.yml:4', '~/base.yml:3')
 
     def test_json_strict(self, doctor, modules, host, capsys):
         self.warnings_only(modules)

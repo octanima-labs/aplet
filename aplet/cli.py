@@ -24,6 +24,7 @@ from .inventory import (
     AppInventory,
     ConfirmationUnavailable,
     InstallPlan,
+    describe_repeated_key,
     is_inventory_file,
 )
 from .inventory_file import InventoryFile
@@ -1046,6 +1047,17 @@ def _target_label(target: Path) -> str:
     return f"'{target}'"
 
 
+def _target_problem(target: Path) -> str | None:
+    """Explain why ``target`` cannot be edited because it repeats an app or a key, or return ``None``."""
+    problem = InventoryFile(target).problem()
+    if problem is None:
+        return None
+    return (
+        f"Cannot edit {_target_label(target)}: {problem}. Nothing was changed; "
+        f"check the file with 'aplet doctor --inventory {ut.Config._display_path(target)}'"
+    )
+
+
 def _overridden_source(app) -> str | None:
     """Return the highest-priority layer below the user inventory that defines ``app``."""
     if app is None:
@@ -1082,6 +1094,10 @@ def _handle_rm(args) -> int:
     target = _edit_target(args, create=False)
     if target is None:
         return 0
+    problem = _target_problem(target)
+    if problem is not None:
+        logger.error(problem)
+        return 1
     catalog_app = INVENTORY.get_app(args.name)
     if args.name not in InventoryFile(target).app_names():
         if catalog_app is not None and catalog_app.source is not None:
@@ -1127,7 +1143,11 @@ def _handle_add(args) -> None:
     if source_path.suffix.lower() not in {'.yml', '.yaml'}:
         logger.warning(f"Source must be a YAML file: '{args.source}'")
         return
-    source_data = ut.Yaml.load(source_path)
+    source = ut.Yaml.document(source_path.read_text(encoding='utf-8'))
+    if source.duplicates:
+        logger.warning(f"Source {describe_repeated_key(source.duplicates[0])}: '{args.source}'")
+        return
+    source_data = source.data
     if not isinstance(source_data, dict) or len(source_data) != 1:
         logger.warning(f"Source must contain exactly one inventory item: '{args.source}'")
         return
@@ -1139,6 +1159,10 @@ def _handle_add(args) -> None:
         return
     target = _edit_target(args, create=True)
     if target is None:
+        return
+    problem = _target_problem(target)
+    if problem is not None:
+        logger.error(problem)
         return
     if app_name in InventoryFile(target).app_names() and not args.force:
         logger.error(f"App '{app_name}' already defined in {_target_label(target)}; use --force to replace it")

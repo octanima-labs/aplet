@@ -445,12 +445,12 @@ aplet doctor --json
 
 `aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file, installs, removes, or bootstraps nothing, and never asks a question. It runs even when your config file is invalid.
 
-Findings are grouped, and each one is an **error** (a configured part of Aplet is unusable) or a **warning** (Aplet works around it, or only some apps are affected). Each names its subject (a file, a source, an app, a pattern, or a package manager), describes the problem, and gives a hint such as a command to run.
+Findings are grouped, and each one is an **error** (a configured part of Aplet is unusable) or a **warning** (Aplet works around it, or only some apps are affected). Each names its subject (a file, a source, an app, a pattern, or a package manager), describes the problem, and gives a hint such as a command to run. Findings about app entries end with where each entry starts, such as `(~/shared/alice.yml:12, :88)` for an app defined twice in one file.
 
 | Group | Errors | Warnings |
 |---|---|---|
 | `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
-| `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
+| `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries, including apps defined more than once in a file and entries that repeat a key (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
 | `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
 | `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
 

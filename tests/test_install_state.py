@@ -109,8 +109,8 @@ class TestStateStore:
         path.write_text(yaml.safe_dump({'apps': {'docker': {'installed': True}, 'htop': {'installed': False}}}))
         store = modules.state.StateStore(path)
         parses = []
-        real_load = modules.state.yaml.safe_load
-        monkeypatch.setattr(modules.state.yaml, 'safe_load', lambda text: (parses.append(1), real_load(text))[1])
+        real_load = modules.state.ut.Yaml.load
+        monkeypatch.setattr(modules.state.ut.Yaml, 'load', lambda path: (parses.append(1), real_load(path))[1])
 
         for _ in range(60):
             store.record('docker')
@@ -157,8 +157,8 @@ class TestStateStore:
         store = modules.state.StateStore(path)
         store.load()
         parses = []
-        real_load = modules.state.yaml.safe_load
-        monkeypatch.setattr(modules.state.yaml, 'safe_load', lambda text: (parses.append(1), real_load(text))[1])
+        real_load = modules.state.ut.Yaml.load
+        monkeypatch.setattr(modules.state.ut.Yaml, 'load', lambda path: (parses.append(1), real_load(path))[1])
 
         store.reload()
         store.load()

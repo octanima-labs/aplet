@@ -56,7 +56,8 @@ class TestParsing:
 
         assert inventory.get_app('demo') is None
         assert inventory.get_app('other') is not None
-        assert f"Skipping app 'demo' in inventory 'layer': {message}" in caplog.text
+        assert f"Skipping app 'demo' in inventory 'layer' ({modules.utils.Config._display_path(path)}:" in caplog.text
+        assert f"): {message}" in caplog.text
 
 
 class TestPlaceholderScope:

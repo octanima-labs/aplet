@@ -48,7 +48,9 @@ Aplet only notices changes made after it first sees your override. Changes to so
 A broken layer does not stop Aplet:
 
 - A missing or unreadable source file, or a file without an `apps` mapping, is skipped with a warning; `aplet inv source list` shows its status.
-- An invalid app entry is skipped with a warning naming the layer and the app; the other entries of that layer are kept. `aplet inv add` still rejects invalid entries.
+- An invalid app entry is skipped with a warning naming the layer, the app, and where the entry starts as `file:line`; the other entries of that layer are kept. `aplet inv add` still rejects invalid entries.
+- Each app is defined once per file. An app defined more than once in the same file is an invalid entry: every definition of it in that file is skipped, the warning names the line of each one, and the definition from the next lower layer, if any, is used. For example: `Skipping app 'docker' in inventory 'alice' (~/shared/alice.yml:12, :88): defined twice in the same file`.
+- An app entry that repeats a key, such as two `apt` keys under `managers`, is an invalid entry too; the warning names the key and its line: `repeats the key 'apt' in 'managers' at line 9 (first at line 8)`.
 - An app whose dependency no layer defines is listed normally, but `aplet install` of that app fails with an error naming the missing dependency.
 
 ## App Fields
@@ -239,9 +241,11 @@ Inventories are human-authored files. Install, uninstall, and other runtime oper
 
 Indentation is normalized to Aplet's style (two spaces per level, list items indented under their key) on the first edit; later edits do not reformat the file.
 
+Both commands refuse a file that defines an app more than once or repeats a key, naming the lines and suggesting `aplet doctor --inventory PATH`, and leave every file unchanged. `inv add` also refuses a source file that repeats a key.
+
 ### Validating an inventory
 
-After editing an inventory by hand, check it with `aplet doctor --inventory PATH`. It works on any inventory file, registered or not, and reports a missing header or `apps` mapping, invalid YAML, invalid app entries, and dependencies that neither the file nor your configured inventories define. Add `--strict` to fail on warnings too, for example in the CI pipeline of a shared inventory:
+After editing an inventory by hand, check it with `aplet doctor --inventory PATH`. It works on any inventory file, registered or not, and reports a missing header or `apps` mapping, invalid YAML, invalid app entries (including apps defined more than once and repeated keys, with their lines), and dependencies that neither the file nor your configured inventories define. Add `--strict` to fail on warnings too, for example in the CI pipeline of a shared inventory:
 
 ```bash
 aplet doctor --inventory ~/shared/alice.yml

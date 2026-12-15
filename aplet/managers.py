@@ -3463,7 +3463,7 @@ class Gitnest(_PackageManager):
             raise ut.CommandError(
                 result.returncode, cmd, output=result.stdout, stderr=getattr(result, 'stderr', None), display=display
             )
-        document = yaml.safe_load(result.stdout or '')
+        document = ut.Yaml.loads(result.stdout or '')
         if not isinstance(document, dict):
             raise ValueError(f"[-] gitnest returned no YAML document for '{display}'")
         return document
@@ -3497,7 +3497,7 @@ class Gitnest(_PackageManager):
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, check=False, timeout=cls.VERSION_TIMEOUT,
             )
-            document = yaml.safe_load(result.stdout or '') if result.returncode == 0 else None
+            document = ut.Yaml.loads(result.stdout or '') if result.returncode == 0 else None
         except subprocess.TimeoutExpired:
             cls._status = GitnestStatus(
                 path=path, reason=f"'gitnest --yaml --version' did not answer within {cls.VERSION_TIMEOUT} seconds"

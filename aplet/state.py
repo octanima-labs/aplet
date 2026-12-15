@@ -270,7 +270,7 @@ class StateStore:
     def _parse(path: Path, warn) -> tuple[dict[str, object], str | None]:
         """Return the recorded apps of ``path`` and why the file was ignored (``None`` when usable)."""
         try:
-            data = yaml.safe_load(path.read_text())
+            data = ut.Yaml.load(path)
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             warn(f"Ignoring unreadable state file '{path}': {exc}")
             return {}, str(exc)
@@ -333,7 +333,7 @@ class OverrideStore:
             return {}
         warn = logger.debug if self._state._quiet else logger.warning
         try:
-            data = yaml.safe_load(path.read_text())
+            data = ut.Yaml.load(path)
         except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
             warn(f"Ignoring unreadable override file '{path}': {exc}")
             return {}

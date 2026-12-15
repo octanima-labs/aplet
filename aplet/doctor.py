@@ -33,7 +33,7 @@ from rich.markup import escape
 
 from . import sysinfo
 from . import utils as ut
-from .inventory import AppInventory, inventory_file_problem
+from .inventory import AppInventory, format_locations, inventory_file_problem
 from .state import OverrideStore, StateStore
 
 
@@ -60,6 +60,8 @@ class Finding:
             pattern, or a package manager.
         message: The problem.
         hint: How to fix it, such as a command to run.
+        locations: The places in files the finding refers to, as
+            ``file:line``; empty when it has none.
     """
 
     group: str
@@ -67,6 +69,7 @@ class Finding:
     subject: str
     message: str
     hint: str | None = None
+    locations: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         """Return the finding as a JSON-compatible mapping."""
@@ -76,6 +79,7 @@ class Finding:
             'subject': self.subject,
             'message': self.message,
             'hint': self.hint,
+            'locations': list(self.locations),
         }
 
 
@@ -313,6 +317,18 @@ def _layer_path(ctx: DoctorContext, name: str) -> Path | None:
     return layer.path if layer is not None else None
 
 
+def _entry_locations(ctx: DoctorContext, app: str, layers: Iterable[str]) -> tuple[str, ...]:
+    """Return the locations of the definitions of ``app`` in ``layers``, in the given order."""
+    by_name = {layer.name: layer for layer in ctx.inventory.layers}
+    locations = []
+    for name in layers:
+        layer = by_name.get(name)
+        definition = layer.apps.get(app) if layer is not None else None
+        if definition is not None and definition.location:
+            locations.append(definition.location)
+    return tuple(locations)
+
+
 def _is_source(ctx: DoctorContext, name: str) -> bool:
     return ctx.target is None and name != ut.Config.USER_LAYER
 
@@ -367,7 +383,10 @@ def check_inventory_entries(ctx: DoctorContext) -> Iterable[Finding]:
         hint = f"Fix the entry in '{_path(path)}'" if path is not None else 'Fix the entry'
         if _is_source(ctx, issue.layer):
             hint += f", or leave it out with an 'exclude' pattern for '{issue.layer}' in 'aplet conf'"
-        yield Finding('inventories', ERROR, issue.app, f"invalid entry in '{issue.layer}': {issue.extra.get('reason')}", hint)
+        yield Finding(
+            'inventories', ERROR, issue.app, f"invalid entry in '{issue.layer}': {issue.extra.get('reason')}", hint,
+            tuple(issue.extra.get('locations') or ()),
+        )
 
 
 @register('inventories')
@@ -383,6 +402,7 @@ def check_dependencies(ctx: DoctorContext) -> Iterable[Finding]:
         if ctx.target is not None and ctx.catalog is not None:
             excluded_by = excluded_by or ctx.catalog.excluded_by(issue.dependency)
         app, dependency = issue.app, issue.dependency
+        locations = (app.location,) if app.location else ()
         if excluded_by:
             verb = 'excludes' if len(excluded_by) == 1 else 'exclude'
             yield Finding(
@@ -390,12 +410,14 @@ def check_dependencies(ctx: DoctorContext) -> Iterable[Finding]:
                 f"depends on '{dependency}', which {_quoted(excluded_by)} {verb} (entry in '{app.source}')",
                 f"Change the filters of {_quoted(excluded_by)} with 'aplet conf', or define '{dependency}' "
                 "in your user inventory",
+                locations,
             )
         else:
             yield Finding(
                 'inventories', ERROR, app.name,
                 f"depends on '{dependency}', which no inventory defines (entry in '{app.source}')",
                 f"Define '{dependency}' in an inventory, or remove it from the dependencies of '{app.name}'",
+                locations,
             )
 
 
@@ -411,6 +433,7 @@ def check_clashes(ctx: DoctorContext) -> Iterable[Finding]:
             'inventories', WARNING, issue.app,
             f"defined by several sources: using '{issue.layer}', hiding {_quoted(issue.extra.get('hidden', []))}",
             'Define it in your user inventory, exclude it from a source, or remove a source to settle it',
+            _entry_locations(ctx, issue.app, [issue.layer, *issue.extra.get('hidden', [])]),
         )
 
 
@@ -444,6 +467,7 @@ def check_overrides_with_upstream_changes(ctx: DoctorContext) -> Iterable[Findin
             f"your user inventory overrides it, and the definition from {_quoted(changed)} changed since",
             f"Review it with 'aplet inv overrides', then keep your entry with "
             f"'aplet inv overrides --reviewed {review.name}' or remove it with 'aplet inv rm {review.name}'",
+            _entry_locations(ctx, review.name, [ut.Config.USER_LAYER, *changed]),
         )
 
 
@@ -575,8 +599,8 @@ def summary_line(report: Report) -> str:
 def render_text(report: Report, console: Console | None = None) -> None:
     """Print ``report`` grouped by check group, ending with the summary line.
 
-    Each finding shows its severity word, subject, and problem, with the hint
-    on the next line. Colors only reinforce the words; they are left out when
+    Each finding shows its severity word, subject, and problem, followed by
+    its ``file:line`` locations in parentheses, with the hint on the next line. Colors only reinforce the words; they are left out when
     stdout is not a terminal or ``NO_COLOR`` is set.
     """
     color = ut.Display.supports_color()
@@ -597,7 +621,10 @@ def render_text(report: Report, console: Console | None = None) -> None:
             console.print(f"  {styled('ok', 'green')}{' ' * (width - 2)}  no problems found", soft_wrap=True)
         for finding in findings:
             word = styled(finding.severity, SEVERITY_STYLES[finding.severity]) + ' ' * (width - len(finding.severity))
-            console.print(f"  {word}  {escape(finding.subject)}: {escape(finding.message)}", soft_wrap=True)
+            message = finding.message
+            if finding.locations:
+                message += f" ({format_locations(finding.locations)})"
+            console.print(f"  {word}  {escape(finding.subject)}: {escape(message)}", soft_wrap=True)
             if finding.hint:
                 console.print(f"  {' ' * width}  {styled('hint: ' + escape(finding.hint), 'dim')}", soft_wrap=True)
         if group == 'managers' and report.managers:

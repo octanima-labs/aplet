@@ -308,6 +308,84 @@ class TestLayeredCatalog:
         assert not modules.inventory_path.exists()
 
 
+REPEATED_APP = HEADER + '''apps:
+  docker:
+    tags: [a]
+  neovim: {}
+  docker:
+    tags: [b]
+'''
+
+REPEATED_KEY = HEADER + '''apps:
+  mytool:
+    managers:
+      apt: {}
+      apt: {}
+  neovim: {}
+'''
+
+
+class TestRepeatedKeys:
+    def alice(self, modules, text):
+        path = modules.home.joinpath('alice.yml')
+        path.write_text(text)
+        return path
+
+    def test_repeated_app_is_left_out_and_the_lower_layer_shows_through(self, modules, caplog):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {'tags': ['base']}})
+        register(modules, ('base', base), ('alice', self.alice(modules, REPEATED_APP)))
+
+        inventory = load(modules)
+
+        docker = inventory.get_app('docker')
+        assert (docker.source, docker.tags, docker.hidden_sources) == ('base', ['base'], [])
+        assert inventory.get_app('neovim').source == 'alice'
+        assert "Skipping app 'docker' in inventory 'alice' (~/alice.yml:3, :6): defined twice" in caplog.text
+        [issue] = inventory.load_issues
+        assert (issue.kind, issue.layer, issue.app) == ('entry-invalid', 'alice', 'docker')
+        assert issue.extra['locations'] == ['~/alice.yml:3', '~/alice.yml:6']
+        alice = inventory.layers[1]
+        assert 'docker' not in alice.apps and 'docker' not in alice.excluded
+
+    def test_repeated_key_invalidates_only_that_entry(self, modules, caplog):
+        modules.inventory_path.write_text(REPEATED_KEY)
+
+        inventory = load(modules)
+
+        assert inventory.get_app('mytool') is None
+        assert inventory.get_app('neovim') is not None
+        location = f"{modules.utils.Config._display_path(modules.inventory_path)}:3"
+        [issue] = inventory.load_issues
+        assert issue.extra == {
+            'reason': "repeats the key 'apt' in 'managers' at line 6 (first at line 5)",
+            'locations': [location],
+        }
+        assert f"Skipping app 'mytool' in inventory 'user' ({location}): repeats the key 'apt'" in caplog.text
+
+    def test_valid_entries_carry_their_location(self, modules):
+        register(modules, ('alice', self.alice(modules, REPEATED_APP)))
+
+        assert load(modules).get_app('neovim').location == '~/alice.yml:5'
+
+    def test_excluded_repeated_app_is_only_logged_at_debug_level(self, modules, caplog):
+        modules.utils.Config.data['INVENTORY_SOURCES'] = [
+            modules.utils.InventorySource('alice', self.alice(modules, REPEATED_APP), exclude=('docker',)),
+        ]
+
+        inventory = load(modules)
+
+        assert inventory.load_issues == []
+        assert inventory.layers[0].unmatched == []
+        records = [record for record in caplog.records if "Skipping app 'docker'" in record.getMessage()]
+        assert records and all(record.levelname == 'DEBUG' for record in records)
+
+    def test_strict_load_names_the_app_and_lines(self, modules):
+        path = self.alice(modules, REPEATED_APP)
+
+        with pytest.raises(ValueError, match=r"'docker' is defined more than once .* lines 3, 6"):
+            modules.inventory.AppInventory().load(path, strict=True)
+
+
 class TestProvenanceAndOrphans:
     def test_install_through_manager_records_provenance(self, modules, monkeypatch):
         base = write_inventory(modules.home.joinpath('base.yml'), {'htop': {'managers': {'brew': {'candidate': 'htop-pkg'}}}})

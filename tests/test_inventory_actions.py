@@ -194,7 +194,11 @@ class TestPatchFileMapping:
 
         assert inventory.get_app('demo') is None
         assert inventory.get_app('other') is not None
-        assert f"Skipping app 'demo' in inventory 'invalid': Inventory entry 'demo' installer 'linux': {message}" in caplog.text
+        location = f"{modules.utils.Config._display_path(inventory_path)}:2"
+        assert (
+            f"Skipping app 'demo' in inventory 'invalid' ({location}): Inventory entry 'demo' installer 'linux': {message}"
+            in caplog.text
+        )
 
     @pytest.mark.parametrize(
         ('payload', 'error_type', 'message'),
