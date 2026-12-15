@@ -28,6 +28,7 @@ from .inventory import (
     is_inventory_file,
 )
 from .inventory_file import InventoryFile
+from .patterns import parse_patterns
 from .outcomes import EXIT_CODES, CANCELLED, RunResult
 
 
@@ -226,7 +227,7 @@ def _handle_conf(args) -> int:
 
 
 def _check_saved_config() -> None:
-    """Load the saved config and the catalog, and warn about filter patterns that match no app."""
+    """Load the saved config and the catalog, and warn about filter and hidden patterns that match no app."""
     try:
         ut.Config.load()
     except ut.ConfigError as exc:
@@ -237,6 +238,8 @@ def _check_saved_config() -> None:
     with _busy('Loading inventory…'):
         inventory = AppInventory().load()
     _warn_unmatched_patterns(inventory)
+    for pattern in inventory.hidden_unmatched:
+        logger.warning(f"Hidden pattern '{pattern}' matches no app")
 
 
 def _log_level_from_verbosity(verbosity: int) -> str:
@@ -435,6 +438,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory search -c "dev > editors" -t favorite\n'
             '  aplet inventory show firefox\n'
             '  aplet inventory overrides\n'
+            "  aplet inventory hide 'tag:games'\n"
             '  aplet inventory rm firefox\n'
             '  aplet inventory add --source ./apps/firefox.yml\n'
             '  aplet inventory new ~/shared/alice.yml\n'
@@ -459,7 +463,9 @@ def cli_parser() -> ArgumentParser:
             'method `aplet install` would use otherwise; `none` when Aplet would use '
             'none. Custom installers and uninstallers are written x:NAME; a manager '
             'Aplet installs first is written +NAME. Apps recorded as installed that '
-            'no inventory defines anymore (orphaned apps) are named after the table.\n'
+            'no inventory defines anymore (orphaned apps) are named after the table. '
+            'Apps hidden with HIDDEN_APPS (`aplet inv hide`) are left out and counted '
+            'in a note; --hidden lists only them, with the pattern that hides each one.\n'
             '\n'
             'When standard output is not a terminal, each app is one line of '
             'tab-separated cells, without header or colors.'
@@ -470,6 +476,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory list --all\n'
             '  aplet inventory list --all --all-methods --icons\n'
             '  aplet inventory list --details\n'
+            '  aplet inventory list --hidden --all\n'
             '  aplet inventory list --json\n'
             '  aplet inv list --all | cut -f2'
         ),
@@ -480,6 +487,11 @@ def cli_parser() -> ArgumentParser:
         '--all',
         action='store_true',
         help='list every catalog app and add the INSTALLED column (✓)',
+    )
+    inv_list_parser.add_argument(
+        '--hidden',
+        action='store_true',
+        help='list only the apps HIDDEN_APPS hides, with the HIDDEN BY column',
     )
     _add_listing_arguments(inv_list_parser)
 
@@ -595,6 +607,43 @@ def cli_parser() -> ArgumentParser:
         metavar='NAME',
         help='mark the named overrides, or every changed one, as reviewed',
     )
+
+    inv_hide_parser = inv_subparsers.add_parser(
+        'hide',
+        help='hide apps from listings and searches',
+        description=(
+            'Add app patterns to HIDDEN_APPS in your config file. Hidden apps are left out '
+            'of `aplet inv list` and `aplet inv search`, but stay in the catalog: they still '
+            'install, satisfy dependencies, and receive updates from their inventory. '
+            'Patterns are app names (with *, ?, [...]), tag:GLOB, or category:A > B. '
+            'Patterns set in the system config file are kept.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet inventory hide docker\n'
+            "  aplet inventory hide 'tag:games' 'category:graphics > 3d'\n"
+            '  aplet inventory list --hidden --all'
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    inv_hide_parser.add_argument('patterns', nargs='+', metavar='PATTERN', help='app pattern to hide')
+
+    inv_unhide_parser = inv_subparsers.add_parser(
+        'unhide',
+        help='show hidden apps again',
+        description=(
+            'Remove app patterns from HIDDEN_APPS and save the result to your config file. '
+            'For an app hidden by another pattern (such as a tag), the patterns that hide it '
+            'are named and nothing changes for it.'
+        ),
+        epilog=(
+            'Examples:\n'
+            '  aplet inventory unhide docker\n'
+            "  aplet inventory unhide 'tag:games'"
+        ),
+        formatter_class=RawDescriptionHelpFormatter,
+    )
+    inv_unhide_parser.add_argument('patterns', nargs='+', metavar='PATTERN', help='pattern to remove from HIDDEN_APPS')
 
     inv_rm_parser = inv_subparsers.add_parser(
         'rm',
@@ -737,8 +786,12 @@ def cli_parser() -> ArgumentParser:
             '                           priority first; manage with `aplet inv source add|rm|list`.\n'
             '                           Entries combine by name with the system file: give only\n'
             '                           `name` and the fields you change. Fields: path, include\n'
-            '                           and exclude (app-name patterns: *, ?, [...]), enabled\n'
-            '  USER_INVENTORY           exclude: app-name patterns your user inventory leaves out\n'
+            '                           and exclude (app patterns), enabled\n'
+            '  USER_INVENTORY           exclude: app patterns your user inventory leaves out\n'
+            '  HIDDEN_APPS              app patterns listings and searches leave out; manage\n'
+            '                           with `aplet inv hide|unhide`\n'
+            '                           App patterns: names with *, ?, [...]; tag:GLOB;\n'
+            '                           category:A > B (category path prefix)\n'
             '  DEFAULT_PACKAGE_MANAGER  package manager to prefer, or null to detect it\n'
             '  PREFERENCE               installation method order\n'
             '  ICON_OVERRIDES           icons for `aplet inv list --icons` (sections defaults,\n'
@@ -833,16 +886,19 @@ def _listing_error(args, command: str, message: str) -> int:
     return 0
 
 
-def _show_listing(args, views, orphans, *, header: str, column_names: list[str], extra_note: str | None = None) -> None:
+def _show_listing(
+    args, views, orphans, *, header: str, column_names: list[str], extra_notes: tuple[str | None, ...] = (),
+) -> None:
     """Print a listing as a table or detail blocks (see :mod:`aplet.listing`).
 
     In an interactive terminal the listing starts with ``header`` and ends
-    with the orphan note, ``extra_note`` (the upstream-changes note of
-    ``inv list``), and the marker legend. Otherwise only the rows (or blocks)
-    go to standard output, without colors, and the notes go to standard error.
+    with the orphan note, ``extra_notes`` (the upstream-changes and
+    hidden-apps notes of ``inv list``), and the marker legend. Otherwise only
+    the rows (or blocks) go to standard output, without colors, and the notes
+    go to standard error.
     """
     details = getattr(args, 'details', False)
-    notes = [note for note in (listing.orphan_note(orphans), extra_note) if note]
+    notes = [note for note in (listing.orphan_note(orphans), *extra_notes) if note]
     if not sys.stdout.isatty():
         if details:
             text = '\n\n'.join(block.plain for block in listing.detail_blocks(views))
@@ -876,26 +932,36 @@ def _handle_list(args) -> int:
     none of the listing options.
     """
     all_apps = getattr(args, 'all', False)
+    hidden = getattr(args, 'hidden', False)
     as_json = getattr(args, 'json', False)
     icons = getattr(args, 'icons', False) and not as_json
     with _busy('Checking installed apps…'):
         INVENTORY.prefetch_install_state(INVENTORY.apps)
         views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
+    catalog_size = sum((view.hidden_by is not None) == hidden for view in views)
     if not all_apps:
         views = [view for view in views if view.installed]
-    orphans = listing.build_orphans(INVENTORY.orphans, INVENTORY.excluded_by)
+    left_out = sum(view.hidden_by is not None for view in views) if not hidden else 0
+    # Hidden apps are a view preference: --hidden shows only them, otherwise they are left out.
+    views = [view for view in views if (view.hidden_by is not None) == hidden]
+    orphans = [] if hidden else listing.build_orphans(INVENTORY.orphans, INVENTORY.excluded_by)
     if as_json:
         jsonout.emit(jsonout.envelope('inventory list', 'completed', listing.to_json(views, orphans)))
         return 0
     installed = sum(view.installed for view in views) + len(orphans)
     if not all_apps and installed == 0:
-        header = listing.empty_hint(len(INVENTORY.apps))
+        header = listing.empty_hint(catalog_size, hidden=hidden)
     else:
-        header = listing.list_header(shown=len(views) + len(orphans), installed=installed, all_apps=all_apps)
-    column_names = listing.columns(installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False))
+        header = listing.list_header(
+            shown=len(views) + len(orphans), installed=installed, all_apps=all_apps, hidden=hidden,
+        )
+    column_names = listing.columns(
+        installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False), hidden=hidden,
+    )
     changed = [review.name for review in INVENTORY.override_reviews() if review.changed]
     _show_listing(
-        args, views, orphans, header=header, column_names=column_names, extra_note=listing.override_note(changed)
+        args, views, orphans, header=header, column_names=column_names,
+        extra_notes=(listing.override_note(changed), listing.hidden_note(left_out, installed_only=not all_apps)),
     )
     return 0
 
@@ -913,6 +979,7 @@ def _handle_search(args) -> int:
     with _busy('Checking installed apps…'):
         INVENTORY.prefetch_install_state(matches)
         views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
+    views = [view for view in views if view.hidden_by is None]
     if args.json:
         jsonout.emit(jsonout.envelope(command, 'completed', listing.to_json(views)))
         return 0
@@ -1249,6 +1316,62 @@ def _handle_overrides(args) -> int:
     return status
 
 
+def _handle_hide(args) -> int:
+    """Add patterns to ``HIDDEN_APPS`` (``aplet inv hide``); warn about new patterns that match no app."""
+    try:
+        added, present = ut.Config.hide_patterns(args.patterns)
+    except (TypeError, ValueError) as exc:
+        logger.error(f"{ut.error_text(exc)}; nothing was hidden")
+        return 1
+    if present:
+        logger.info(f"Already hidden: {', '.join(present)}")
+    if not added:
+        return 0
+    logger.success(f"Hidden: {', '.join(added)}")
+    INVENTORY.reload()
+    for pattern in INVENTORY.hidden_unmatched:
+        if pattern in added:
+            logger.warning(f"Hidden pattern '{pattern}' matches no app")
+    return 0
+
+
+def _hiding_patterns(name: str) -> list[str]:
+    """Return every ``HIDDEN_APPS`` pattern that hides the catalog app ``name``."""
+    app = INVENTORY.get_app(name)
+    if app is None:
+        return []
+    return [pattern.text for pattern in parse_patterns(ut.Config.hidden_apps()) if pattern.matches_app(app)]
+
+
+def _handle_unhide(args) -> int:
+    """Remove patterns from ``HIDDEN_APPS`` (``aplet inv unhide``).
+
+    Returns:
+        1 when a name is not in ``HIDDEN_APPS``, reporting the patterns that
+        hide it when it names a hidden app; 0 otherwise.
+    """
+    try:
+        removed, missing = ut.Config.unhide_patterns(args.patterns)
+    except (TypeError, ValueError) as exc:
+        logger.error(ut.error_text(exc))
+        return 1
+    if removed:
+        logger.success(f"Removed from HIDDEN_APPS: {', '.join(removed)}")
+        INVENTORY.reload()
+        for name in removed:
+            hiding = _hiding_patterns(name)
+            if hiding:
+                logger.info(f"'{name}' is still hidden by {', '.join(repr(pattern) for pattern in hiding)}")
+    for name in missing:
+        hiding = _hiding_patterns(name)
+        if hiding:
+            patterns = ', '.join(f"'{pattern}'" for pattern in hiding)
+            logger.error(f"'{name}' is hidden by {patterns}; unhide {'it' if len(hiding) == 1 else 'them'} instead")
+        else:
+            logger.error(f"'{name}' is not in HIDDEN_APPS and no pattern hides an app with that name")
+    return 1 if missing else 0
+
+
 def _print_overrides() -> None:
     """Print one block per user override: its hidden layers with their status, and a user-only installer."""
     reviews = INVENTORY.override_reviews()
@@ -1360,6 +1483,10 @@ def _main(argv: list[str] | None = None) -> int:
     if ARGS.cmd in {'inventory', 'inv'}:
         if ARGS.inv_cmd == 'rm':
             return _handle_rm(ARGS)
+        if ARGS.inv_cmd == 'hide':
+            return _handle_hide(ARGS)
+        if ARGS.inv_cmd == 'unhide':
+            return _handle_unhide(ARGS)
         if ARGS.inv_cmd == 'overrides':
             return _handle_overrides(ARGS)
         if ARGS.inv_cmd == 'add':

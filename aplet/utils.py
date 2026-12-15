@@ -17,6 +17,8 @@ import warnings
 import yaml
 from confease import DEF, SYS, USR, Confease, ConfeaseWarning, KeyedList
 
+from .patterns import parse_pattern
+
 
 PACKAGE_DIR: Path = Path(__file__).parent
 RESOURCE_DIR: Path = PACKAGE_DIR / 'resources'
@@ -1110,6 +1112,7 @@ class Config:
     BUILTIN_SOURCE = 'builtin'
     USER_LAYER = 'user'
     SOURCES_KEY = 'INVENTORY_SOURCES'
+    HIDDEN_KEY = 'HIDDEN_APPS'
     SOURCE_FIELDS = ('name', 'path', 'include', 'exclude', 'enabled')
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
     OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
@@ -1154,13 +1157,16 @@ class Config:
         and user files combine per app. ``LOG_RETENTION_DAYS`` is how many
         days session logs are kept (``null`` keeps them all), and
         ``OUTPUT_LINES`` how many output lines of the running app the live
-        install display shows. ``USER_INVENTORY.exclude`` lists app-name
-        patterns the user inventory leaves out of the catalog while keeping
-        their definitions in the file.
+        install display shows. ``USER_INVENTORY.exclude`` lists app patterns
+        the user inventory leaves out of the catalog while keeping their
+        definitions in the file. ``HIDDEN_APPS`` lists app patterns that
+        listings and searches leave out without changing the catalog. Patterns
+        follow :mod:`aplet.patterns` (names, ``tag:`` and ``category:``).
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
             'USER_INVENTORY': {'exclude': []},
+            'HIDDEN_APPS': [],
             'DEFAULT_PACKAGE_MANAGER': None,
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
             'VERSIONS': {},
@@ -1221,13 +1227,21 @@ class Config:
 
     @staticmethod
     def _normalize_patterns(value: object, where: str) -> tuple[str, ...]:
-        """Validate a list of app-name patterns and return it as a tuple.
+        """Validate a list of app patterns (see :mod:`aplet.patterns`) and return the texts as a tuple.
 
         Raises:
             TypeError: The value is not a list of non-empty strings.
+            ValueError: A pattern has an unknown prefix, nothing after its
+                prefix, or a malformed category path; the message names
+                ``where``.
         """
         if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
-            raise TypeError(f"[-] {where} must be a list of app-name patterns (non-empty strings)")
+            raise TypeError(f"[-] {where} must be a list of app patterns (non-empty strings)")
+        for item in value:
+            try:
+                parse_pattern(item)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"[-] {where}: {error_text(exc)}") from exc
         return tuple(value)
 
     @classmethod
@@ -1280,7 +1294,7 @@ class Config:
 
     @classmethod
     def _normalize_user_inventory(cls, value: object) -> dict[str, list[str]]:
-        """Validate ``USER_INVENTORY``: only ``exclude``, a list of app-name patterns.
+        """Validate ``USER_INVENTORY``: only ``exclude``, a list of app patterns (see :mod:`aplet.patterns`).
 
         Raises:
             TypeError: The setting is not a mapping or ``exclude`` is not a
@@ -1344,6 +1358,8 @@ class Config:
         conf.pop(cls.OBSOLETE_REPO_DIR_KEY, None)
         conf['INVENTORY_SOURCES'] = cls._normalize_sources(conf.get('INVENTORY_SOURCES'))
         conf['USER_INVENTORY'] = cls._normalize_user_inventory(conf.get('USER_INVENTORY'))
+        hidden = conf.get('HIDDEN_APPS')
+        conf['HIDDEN_APPS'] = [] if hidden is None else list(cls._normalize_patterns(hidden, "'HIDDEN_APPS'"))
         if conf.get('DEFAULT_PACKAGE_MANAGER'):
             conf['DEFAULT_PACKAGE_MANAGER'] = str(conf['DEFAULT_PACKAGE_MANAGER']).lower()
         preference = conf.get('PREFERENCE')
@@ -1517,9 +1533,14 @@ class Config:
 
     @classmethod
     def user_inventory_exclude(cls) -> tuple[str, ...]:
-        """Return the app-name patterns ``USER_INVENTORY.exclude`` leaves out of the user inventory."""
+        """Return the app patterns ``USER_INVENTORY.exclude`` leaves out of the user inventory."""
         user_inventory = cls.data.get('USER_INVENTORY') or {}
         return tuple(user_inventory.get('exclude') or ())
+
+    @classmethod
+    def hidden_apps(cls) -> tuple[str, ...]:
+        """Return the ``HIDDEN_APPS`` patterns in effect, in order."""
+        return tuple(cls.data.get('HIDDEN_APPS') or ())
 
     @classmethod
     def edit(cls) -> str:
@@ -1635,6 +1656,60 @@ class Config:
             cls._conf = None  # drop the rejected in-memory value
             raise
         cls.load()
+
+    @classmethod
+    def _save_hidden_apps(cls, conf: Confease, patterns: list[str]) -> None:
+        """Save ``patterns`` as the user file's ``HIDDEN_APPS`` and reload :attr:`data`.
+
+        Only that setting changes; other settings and comments stay. An empty
+        list is written as such, so it also replaces the system file's list.
+        """
+        try:
+            conf.set(cls.HIDDEN_KEY, patterns)
+            conf.save()
+        except Exception:
+            cls._conf = None  # drop the rejected in-memory value
+            raise
+        cls.load()
+
+    @classmethod
+    def hide_patterns(cls, patterns: list[str]) -> tuple[list[str], list[str]]:
+        """Add ``patterns`` to ``HIDDEN_APPS`` in the user config file.
+
+        Starts from the list in effect (which may come from the system config
+        file), so its patterns stay hidden.
+
+        Returns:
+            The patterns added, and those already in the list.
+
+        Raises:
+            ValueError: A pattern is invalid (see :mod:`aplet.patterns`);
+                nothing is saved.
+        """
+        for pattern in patterns:
+            parse_pattern(pattern)
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        current = list(conf.get(cls.HIDDEN_KEY) or [])
+        added = [pattern for pattern in dict.fromkeys(patterns) if pattern not in current]
+        present = [pattern for pattern in dict.fromkeys(patterns) if pattern in current]
+        if added:
+            cls._save_hidden_apps(conf, [*current, *added])
+        return added, present
+
+    @classmethod
+    def unhide_patterns(cls, patterns: list[str]) -> tuple[list[str], list[str]]:
+        """Remove ``patterns`` from ``HIDDEN_APPS`` and save the result to the user config file.
+
+        Returns:
+            The patterns removed, and those not in the list in effect.
+        """
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        current = list(conf.get(cls.HIDDEN_KEY) or [])
+        removed = [pattern for pattern in dict.fromkeys(patterns) if pattern in current]
+        missing = [pattern for pattern in dict.fromkeys(patterns) if pattern not in current]
+        if removed:
+            cls._save_hidden_apps(conf, [pattern for pattern in current if pattern not in removed])
+        return removed, missing
 
     @classmethod
     def _find_source(cls, sources: list[InventorySource], name: str) -> InventorySource | None:

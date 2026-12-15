@@ -321,3 +321,5 @@ apps:
 ## Classification
 
 Use `category` for hierarchy and `tags` for cross-cutting filters. See [](taxonomies.md) for the recommended shared vocabulary.
+
+Categories and tags also drive [app patterns](configuration.md#app-patterns), so consistent ones make a large inventory easy to curate: `exclude: ['tag:games']` on a source leaves out every game, `include: ['category:development']` keeps only development tools, and `aplet inv hide 'tag:beta'` hides beta apps from your listings without removing them from the catalog.

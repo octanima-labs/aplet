@@ -35,6 +35,7 @@ METHOD = 'METHOD'
 METHODS = 'METHODS'
 UNAVAILABLE = 'UNAVAILABLE METHODS'
 TAGS = 'TAGS'
+HIDDEN_BY = 'HIDDEN BY'
 
 INSTALLED_MARK = '✓'
 NONE = 'none'
@@ -119,6 +120,7 @@ class AppView:
     source: str | None = None
     overrides: tuple[str, ...] = ()
     record: InstallRecord | None = None
+    hidden_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +206,7 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
         source=app.source,
         overrides=tuple(app.hidden_sources),
         record=record if record is not None and record.installed else None,
+        hidden_by=inventory.hidden_by(app.name) if hasattr(inventory, 'hidden_by') else None,
     )
 
 
@@ -232,7 +235,9 @@ def build_orphans(records: list[InstallRecord], excluded_by=None) -> list[Orphan
     return sorted(views, key=lambda view: (view.name.casefold(), view.name))
 
 
-def columns(*, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False) -> list[str]:
+def columns(
+    *, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
+) -> list[str]:
     """Return the table columns, in display order, for the given options.
 
     Args:
@@ -240,6 +245,7 @@ def columns(*, installed: bool = False, icons: bool = False, all_methods: bool =
         icons: Show the ``ICON`` column.
         all_methods: Show ``METHODS`` and ``UNAVAILABLE METHODS`` instead of ``METHOD``.
         tags: Show the ``TAGS`` column (search ``--show-tags``).
+        hidden: Show the ``HIDDEN BY`` column (``inv list --hidden``).
     """
     result = []
     if installed:
@@ -250,6 +256,8 @@ def columns(*, installed: bool = False, icons: bool = False, all_methods: bool =
     result.extend([METHODS, UNAVAILABLE] if all_methods else [METHOD])
     if tags:
         result.append(TAGS)
+    if hidden:
+        result.append(HIDDEN_BY)
     return result
 
 
@@ -296,6 +304,8 @@ def _cell(view: AppView, column: str) -> Text:
         return _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
     if column == TAGS:
         return Text(', '.join(view.tags), style='green')
+    if column == HIDDEN_BY:
+        return Text(view.hidden_by or '', style='yellow')
     raise ValueError(f'unknown listing column: {column}')
 
 
@@ -398,6 +408,8 @@ def _detail_lines(view: AppView, *, record: bool = False) -> list[tuple[str, Tex
     lines.append(('source', Text(view.source) if view.source else Text(NONE, style='dim')))
     if view.overrides:
         lines.append(('overrides', _value(view.overrides)))
+    if view.hidden_by:
+        lines.append(('hidden', Text(f"by '{view.hidden_by}'", style='yellow')))
     return lines
 
 
@@ -454,17 +466,19 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
-def list_header(*, shown: int, installed: int, all_apps: bool) -> str:
+def list_header(*, shown: int, installed: int, all_apps: bool, hidden: bool = False) -> str:
     """Return the first line of ``aplet inv list``.
 
     Args:
         shown: Number of listed apps, orphans included.
         installed: Number of installed apps among them, orphans included.
         all_apps: Whether ``--all`` was given.
+        hidden: Whether ``--hidden`` was given (only hidden apps are listed).
     """
+    kind = 'hidden app' if hidden else 'app'
     if all_apps:
-        return f"[*] Showing all {_plural(shown, 'app')} ({installed} installed)"
-    return f"[*] Showing {shown} installed {'app' if shown == 1 else 'apps'}"
+        return f"[*] Showing all {_plural(shown, kind)} ({installed} installed)"
+    return f"[*] Showing {shown} installed {kind if shown == 1 else kind + 's'}"
 
 
 def search_header(*, shown: int, installed: int) -> str:
@@ -472,8 +486,17 @@ def search_header(*, shown: int, installed: int) -> str:
     return f"[*] Showing {shown} matching {'app' if shown == 1 else 'apps'} ({installed} installed)"
 
 
-def empty_hint(catalog_size: int) -> str:
-    """Return the line shown when the default listing finds no installed app."""
+def empty_hint(catalog_size: int, *, hidden: bool = False) -> str:
+    """Return the line shown when the default listing finds no installed app.
+
+    ``catalog_size`` counts the apps ``--all`` would show: visible apps, or
+    hidden apps with ``hidden`` (``--hidden``).
+    """
+    if hidden:
+        return (
+            f"[*] No installed hidden apps; 'aplet inv list --hidden --all' shows all "
+            f"{_plural(catalog_size, 'hidden app')}"
+        )
     return f"[*] No installed apps; 'aplet inv list --all' shows all {_plural(catalog_size, 'app')}"
 
 
@@ -483,6 +506,21 @@ def override_note(names: list[str]) -> str | None:
         return None
     verb = 'has' if len(names) == 1 else 'have'
     return f"[!] {_plural(len(names), 'override')} {verb} upstream changes: {', '.join(names)} (run 'aplet inv overrides')"
+
+
+def hidden_note(count: int, *, installed_only: bool) -> str | None:
+    """Return the ``[i]`` note counting the hidden apps a listing left out, or ``None`` when there are none.
+
+    Args:
+        count: Number of hidden apps the listing would otherwise show.
+        installed_only: Whether the listing shows installed apps only
+            (``aplet inv list`` without ``--all``).
+    """
+    if not count:
+        return None
+    apps = _plural(count, 'installed app' if installed_only else 'app')
+    verb = 'is' if count == 1 else 'are'
+    return f"[i] {apps} {verb} hidden (run 'aplet inv list --hidden')"
 
 
 def orphan_note(orphans: list[OrphanView]) -> str | None:
@@ -567,6 +605,7 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
         'commands': list(view.commands),
         'source': view.source,
         'overrides': list(view.overrides),
+        'hidden': view.hidden_by,
     }
     if record:
         result['record'] = _record_json(view.record)

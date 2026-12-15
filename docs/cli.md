@@ -203,6 +203,7 @@ aplet inv list
 aplet inv search -n firefox neovim
 aplet inv search -c "development > editors" -t favorite
 aplet inv show firefox
+aplet inv hide 'tag:games'
 aplet inv add --source ./apps/firefox.yml
 aplet inv rm firefox
 aplet inv new ~/shared/alice.yml
@@ -230,6 +231,7 @@ x: custom installer or uninstaller   +: manager Aplet installs first
 - `METHOD` is the method Aplet would use now: for an installed app, the one `aplet uninstall` would use (the method recorded at install time when known); otherwise the one `aplet install APP` would use, taking a pinned version into account. `none` means Aplet would use none, including when an uninstall would be refused because another inventory now defines the app.
 - `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A legend line explains the markers shown.
 - Apps are sorted by name. Apps recorded as installed that no inventory defines anymore (orphaned) are named after the table.
+- [Hidden apps](#hiding-apps) are left out of the table, the counts, and the header. When the listing leaves some out, it ends with a note such as `[i] 2 installed apps are hidden (run 'aplet inv list --hidden')`.
 - Every piece of information is written as text or symbols; colors only reinforce it, so the output reads the same with `NO_COLOR`.
 
 | Option | Effect |
@@ -238,16 +240,17 @@ x: custom installer or uninstaller   +: manager Aplet installs first
 | `-A`, `--all-methods` | Replace `METHOD` with `METHODS` (usable on this host, in preference order, starting with the method `METHOD` would show) and `UNAVAILABLE METHODS`. For an installed app they are uninstall methods. |
 | `-i`, `--icons` | Add the `ICON` column (see [icons](configuration.md#icons)). |
 | `-d`, `--details` | Show one block per app instead of the table. Cannot be combined with `--all-methods`. |
+| `--hidden` | List only [hidden apps](#hiding-apps) (installed ones, or all with `--all`), with the `HIDDEN BY` column: the pattern that hides each one. |
 | `--json` | Print one JSON document (see below). |
 
-When standard output is not a terminal, each app is one line of tab-separated cells, without header, colors, or the legend, and the orphan note goes to standard error:
+When standard output is not a terminal, each app is one line of tab-separated cells, without header, colors, or the legend, and the orphan and hidden-app notes go to standard error:
 
 ```bash
 aplet inv list | wc -l              # number of installed apps
 aplet inv list --all | cut -f2      # every app name
 ```
 
-`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `description` and `homepage` when the inventory declares them, `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, and `overrides` when the definition hides other inventories. Empty values show `none`.
+`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `description` and `homepage` when the inventory declares them, `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, `overrides` when the definition hides other inventories, and `hidden` with the pattern that hides the app when it is hidden. Empty values show `none`.
 
 ```text
 git
@@ -353,6 +356,20 @@ Mark overrides as reviewed with: aplet inv overrides --reviewed [NAME...]
 `--reviewed NAME...` remembers the current definitions of the named overrides, so they are `unchanged` again; without names it does so for every override with upstream changes. A name that is not a user override is reported, the other names are still marked, and the exit status is 1.
 
 `aplet inv list` ends with a note when overrides have upstream changes: `[!] 1 override has upstream changes: abc (run 'aplet inv overrides')`. Like the orphan note, it goes to standard error when standard output is not a terminal, and is left out with `--json`. Apps that two registered sources define are not overrides; they get a clash warning instead. See [Reviewing an override](inventory.md#reviewing-an-override) for the workflow.
+
+### Hiding Apps
+
+```bash
+aplet inv hide docker 'tag:games' 'category:graphics > 3d'
+aplet inv list --hidden --all
+aplet inv unhide docker
+```
+
+`aplet inv hide PATTERN...` adds [app patterns](configuration.md#app-patterns) to `HIDDEN_APPS` in your config file, and `aplet inv unhide PATTERN...` removes them. Hidden apps only disappear from `aplet inv list` and `aplet inv search`; they still install by name, satisfy dependencies, provide package managers, and keep receiving changes from their inventory. See [Hiding Apps](configuration.md#hiding-apps).
+
+- Both commands write only `HIDDEN_APPS` and keep the rest of your config file, comments included. They start from the list in effect, so patterns set in the system config file are kept.
+- `hide` skips patterns already in the list, rejects an invalid pattern (such as `tgas:games`) without saving anything, and warns about patterns that match no app while still adding them.
+- `unhide` of a name that is not in the list but names an app hidden by another pattern reports that pattern, for example `'steam' is hidden by 'tag:games'`, and exits with status 1. After removing a pattern, it says when the app is still hidden by another one.
 
 ### Inventory Sources
 

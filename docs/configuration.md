@@ -55,6 +55,7 @@ INVENTORY_SOURCES.builtin.path     builtin  (default)
 INVENTORY_SOURCES.company.path     /srv/aplet/company.yml  (system)
 INVENTORY_SOURCES.company.exclude  [steam]  (user)
 USER_INVENTORY.exclude             []  (default)
+HIDDEN_APPS                        ['tag:games']  (user)
 DEFAULT_PACKAGE_MANAGER    flatpak  (system)
 PREFERENCE                 [pacman, flatpak]  (user)
 ICON_OVERRIDES.apps        {}  (default)
@@ -68,7 +69,8 @@ Nested settings use dotted keys. Each field of each inventory source has its own
 | Setting | Default | Meaning |
 |---|---|---|
 | `INVENTORY_SOURCES` | only `builtin` | Inventories combined with your user inventory; see below. |
-| `USER_INVENTORY` | `{exclude: []}` | App-name patterns your user inventory leaves out; see [Excluding Your Own Apps](#excluding-your-own-apps). |
+| `USER_INVENTORY` | `{exclude: []}` | App patterns your user inventory leaves out; see [Excluding Your Own Apps](#excluding-your-own-apps). |
+| `HIDDEN_APPS` | `[]` | App patterns that listings and searches leave out, without changing the catalog; see [Hiding Apps](#hiding-apps). |
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
@@ -118,8 +120,8 @@ Each entry accepts these fields:
 |---|---|
 | `name` | Source name; required. |
 | `path` | Inventory file, or `builtin`. Required where the source is first declared. |
-| `include` | App-name patterns: the source contributes only the apps they match. Omit it to contribute every app. |
-| `exclude` | App-name patterns the source leaves out, even when `include` matches them. |
+| `include` | [App patterns](#app-patterns): the source contributes only the apps they match. Omit it to contribute every app. |
+| `exclude` | App patterns the source leaves out, even when `include` matches them. |
 | `enabled` | `false` registers the source without loading it. Defaults to `true`. |
 
 ### Combining Sources Across Files
@@ -131,9 +133,26 @@ The entries of the built-in default, the system config file, and your config fil
 - An administrator's later changes to the system file, such as a new source or a new `exclude`, reach you unless your file sets the same field.
 - `aplet inv source add|rm` write only your own entries and keep every field of them; they never copy entries from the system file or the built-in default. Removing a source that the system file or the built-in default declares disables it with `enabled: false` in your file; `aplet inv source add NAME` enables it again.
 
-### Filters
+### App Patterns
 
-`include` and `exclude` hold app-name patterns. A pattern matches names case-sensitively: `*` matches any run of characters, `?` one character, and `[...]` one character from a set; a pattern without them matches that exact name.
+`include`, `exclude`, `USER_INVENTORY.exclude`, and `HIDDEN_APPS` hold app patterns:
+
+| Pattern | Matches |
+|---|---|
+| `NAME` | App names, case-sensitively: `*` matches any run of characters, `?` one character, and `[...]` one character from a set; a pattern without them matches that exact name. |
+| `tag:GLOB` | Apps with a tag that matches `GLOB`, with the same rules, for example `tag:games` or `tag:lang-*`. |
+| `category:A > B` | Apps whose category path starts with `A > B`, as `aplet inv search -c` does: `category:development` matches `development > editors > terminal`. |
+
+```yaml
+INVENTORY_SOURCES:
+  - name: builtin
+    exclude: ['tag:games', 'category:graphics > 3d', docker]
+```
+
+- `tag:` and `category:` patterns match only valid entries; an invalid entry can only be left out with a name pattern.
+- Any other text before a `:` (for example `tgas:games`), a prefix with nothing after it, or a category path with an empty or non-lowercase segment makes the config file invalid.
+
+### Filters
 
 - Filters apply to their source before layers are resolved. When the highest-priority definition of an app is excluded, the next definition that is not excluded is used, and no duplicate-definition warning is shown.
 - An app that every layer excludes is absent from listings and searches, cannot be installed, does not satisfy dependencies, and does not provide a package manager. An install that depends on it fails, naming the layers that exclude it.
@@ -143,12 +162,36 @@ The entries of the built-in default, the system config file, and your config fil
 
 ### Excluding Your Own Apps
 
-`USER_INVENTORY.exclude` holds app-name patterns, with the same rules as source filters, that your user inventory leaves out of the catalog while keeping their definitions in the file. The user inventory accepts no `include`.
+`USER_INVENTORY.exclude` holds [app patterns](#app-patterns) that your user inventory leaves out of the catalog while keeping their definitions in the file. The user inventory accepts no `include`.
 
 ```yaml
 USER_INVENTORY:
   exclude: [mytool, docker]   # docker: try the definition of a source instead of my override
 ```
+
+### Hiding Apps
+
+`HIDDEN_APPS` holds [app patterns](#app-patterns) for apps you never want to see. It only changes what you see:
+
+```yaml
+HIDDEN_APPS: [docker, 'tag:games']
+```
+
+- `aplet inv list` and `aplet inv search` leave hidden apps out. When installed apps are hidden, `aplet inv list` ends with a note such as `[i] 2 installed apps are hidden (run 'aplet inv list --hidden')`.
+- `aplet inv list --hidden` lists only hidden apps, with the pattern that hides each one, and `aplet inv show NAME` adds a `hidden` line.
+- Hidden apps stay in the catalog: they install by name, satisfy dependencies, provide package managers, and keep receiving changes from their inventory, because no entry of your user inventory is involved.
+- Patterns match the definition in use: hiding `tag:beta` does not hide an app whose active definition (for example your override) has no `beta` tag.
+- Manage the list with `aplet inv hide PATTERN...` and `aplet inv unhide PATTERN...` (see [CLI](cli.md#hiding-apps)).
+- `HIDDEN_APPS` is a personal setting: like other lists, your file's list replaces the system file's whole list. `aplet inv hide` starts from the list in effect, so the administrator's patterns are kept in your file, but later changes to the system list no longer reach you.
+- `aplet doctor` and `aplet conf` (after you accept changes) warn about hidden patterns that match no app.
+
+Excluding and hiding differ:
+
+| | Exclude (`INVENTORY_SOURCES[].exclude`, `USER_INVENTORY.exclude`) | Hide (`HIDDEN_APPS`) |
+|---|---|---|
+| Purpose | Curate which definitions exist | Choose what you see |
+| Catalog | The definition is left out; a lower layer's definition shows through | Unchanged |
+| `aplet install NAME`, dependencies, managers | Only through another definition | Work as usual |
 
 ### Example: A Shared Family Setup
 

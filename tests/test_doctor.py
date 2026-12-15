@@ -260,6 +260,15 @@ class TestInventoryChecks:
 
         assert findings(doctor.run(), 'inventories') == []
 
+    def test_unmatched_hidden_pattern(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'steam': {'tags': ['games']}})
+        write_config(modules, sources_config(('base', base), extra="HIDDEN_APPS: ['tag:games', 'tag:gmaes']\n"))
+
+        [finding] = findings(doctor.run(), 'inventories')
+
+        assert (finding.severity, finding.subject) == ('warning', 'tag:gmaes')
+        assert "aplet inv unhide 'tag:gmaes'" in finding.hint
+
     def test_errors_come_first(self, doctor, modules, host):
         base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
         write_config(modules, sources_config(('base', base, {'exclude': ['dokcer']})))

@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from fnmatch import fnmatchcase
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +12,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from .outcomes import BOOTSTRAP, DEPENDENCY, REQUESTED, AppResult, Outcome, RunResult
+from .patterns import METADATA_TOKEN_PATTERN, AppPattern, parse_patterns
 from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, Status, VersionContext
 from .state import InstallRecord, OverrideStore, StateStore
 from .versions import LATEST, ResolutionCache, ResolutionError, VersionRequest, VersionSpec
@@ -25,7 +25,6 @@ from . import versions as vs
 logger = ut.get_logger(__name__)
 
 
-METADATA_TOKEN_PATTERN = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 LEGACY_SPECIFIER_PATTERN = re.compile(r'^(?P<name>[^=<>!~]+?)\s*(?P<operator>==|>=|<=|~=|!=|<|>)\s*(?P<version>\S*)$')
 INVENTORY_HEADERS = {'### APLET INVENTORY ###', '### APPLET INVENTORY ###'}
 # Managers removed from Aplet, mapped to the manager that replaces them.
@@ -690,15 +689,16 @@ class InventoryLayer:
             or ``invalid`` when it cannot be read as an Aplet inventory.
         apps: Valid app entries of this layer that its filters keep, by name.
         error: Reason the layer could not be loaded.
-        include: App-name patterns the layer is limited to, or ``None`` to
-            keep every app.
-        exclude: App-name patterns the layer leaves out, even when
-            ``include`` matches them.
+        include: App patterns (see :mod:`aplet.patterns`) the layer is
+            limited to, or ``None`` to keep every app.
+        exclude: App patterns the layer leaves out, even when ``include``
+            matches them.
         excluded: Valid app entries the filters leave out, by name. They are
             not part of the catalog but stay available to uninstall apps
             installed from them.
-        unmatched: Filter patterns that match no entry of the loaded layer,
-            invalid entries included.
+        unmatched: Filter patterns that match no entry of the loaded layer.
+            Name patterns count every entry, invalid ones included; ``tag:``
+            and ``category:`` patterns count valid entries only.
     """
 
     name: str
@@ -711,16 +711,47 @@ class InventoryLayer:
     exclude: tuple[str, ...] = ()
     excluded: dict[str, 'App'] = field(default_factory=dict)
     unmatched: list[str] = field(default_factory=list)
+    _compiled: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def loaded(self) -> bool:
         return self.status == 'ok'
 
-    def selects(self, name: str) -> bool:
-        """Return whether the filters keep the app called ``name`` (case-sensitive glob patterns)."""
-        if self.include is not None and not any(fnmatchcase(name, pattern) for pattern in self.include):
+    def _patterns(self) -> tuple[tuple[AppPattern, ...] | None, tuple[AppPattern, ...]]:
+        if self._compiled is None:
+            include = None if self.include is None else parse_patterns(self.include)
+            self._compiled = (include, parse_patterns(self.exclude))
+        return self._compiled
+
+    def selects(self, name: str, app: 'App | None' = None) -> bool:
+        """Return whether the filters keep the app called ``name``.
+
+        Args:
+            name: App name.
+            app: The parsed entry, or ``None`` when it is invalid; ``tag:``
+                and ``category:`` patterns only match parsed entries.
+        """
+        include, exclude = self._patterns()
+        tags = app.tags if app is not None else None
+        category = app.category if app is not None else None
+        if include is not None and not any(pattern.matches(name, tags, category) for pattern in include):
             return False
-        return not any(fnmatchcase(name, pattern) for pattern in self.exclude)
+        return not any(pattern.matches(name, tags, category) for pattern in exclude)
+
+    def unmatched_patterns(self, names, apps) -> list[str]:
+        """Return the filter patterns that match none of ``names`` (name patterns) or ``apps`` (other patterns)."""
+        include, exclude = self._patterns()
+        unmatched: dict[str, None] = {}
+        for pattern in (*(include or ()), *exclude):
+            if pattern.text in unmatched:
+                continue
+            if pattern.kind == 'name':
+                found = any(pattern.matches(name) for name in names)
+            else:
+                found = any(pattern.matches_app(app) for app in apps)
+            if not found:
+                unmatched[pattern.text] = None
+        return list(unmatched)
 
 
 @dataclass(frozen=True)
@@ -849,6 +880,8 @@ class AppInventory:
         self._overrides = overrides if overrides is not None else OverrideStore(self._state)
         self._override_reviews: list[OverrideReview] = []
         self._override_fingerprints: dict[str, dict[str, str]] = {}
+        self._hidden: dict[str, str] = {}
+        self._hidden_unmatched: list[str] = []
         self._load_args: tuple[str | Path | None, bool] = (None, False)
         self._providers: dict[str, App | None] | None = None
         self._bootstrap_cache: dict[str, BootstrapPlan] = {}
@@ -1021,7 +1054,35 @@ class AppInventory:
             self._track_overrides()
         else:
             self._override_reviews, self._override_fingerprints = [], {}
+        self._compute_hidden()
         return self
+
+    def _compute_hidden(self) -> None:
+        """Match ``HIDDEN_APPS`` against the resolved apps; the catalog itself is unchanged."""
+        patterns = parse_patterns(ut.Config.hidden_apps())
+        hidden: dict[str, str] = {}
+        matched: set[str] = set()
+        for app in self._apps:
+            for pattern in patterns:
+                if pattern.matches_app(app):
+                    hidden.setdefault(app.name, pattern.text)
+                    matched.add(pattern.text)
+        self._hidden = hidden
+        self._hidden_unmatched = list(dict.fromkeys(p.text for p in patterns if p.text not in matched))
+
+    def hidden_by(self, name: str) -> str | None:
+        """Return the first ``HIDDEN_APPS`` pattern that hides the catalog app ``name``, or ``None``.
+
+        Hiding only affects what listings and searches show: hidden apps stay
+        in :attr:`apps` and install, satisfy dependencies, and provide
+        package managers like any other app.
+        """
+        return self._hidden.get(name)
+
+    @property
+    def hidden_unmatched(self) -> list[str]:
+        """``HIDDEN_APPS`` patterns that match no app of the catalog, in order."""
+        return list(self._hidden_unmatched)
 
     # User overrides
 
@@ -1160,8 +1221,9 @@ class AppInventory:
             return
         names = [str(app_name) for app_name in (apps_data or {})]
         display_path = ut.Config._display_path(layer.path)
+        valid_apps: list[App] = []
         for app_name, app_data in (apps_data or {}).items():
-            selected = layer.selects(str(app_name))
+            app = None
             lines = document.app_lines.get(str(app_name), [])
             locations = [f"{display_path}:{line}" for line in lines]
             detail = None
@@ -1183,6 +1245,7 @@ class AppInventory:
                     if strict:
                         raise
                     detail = ut.error_text(exc)
+            selected = layer.selects(str(app_name), app if detail is None else None)
             if detail is not None:
                 message = (
                     f"Skipping app '{app_name}' in inventory '{layer.name}' ({format_locations(locations)}): {detail}"
@@ -1200,11 +1263,9 @@ class AppInventory:
             app.source = layer.name
             app.fingerprint = entry_fingerprint(app_data)
             app.location = locations[0] if locations else None
+            valid_apps.append(app)
             (layer.apps if selected else layer.excluded)[app_name] = app
-        patterns = dict.fromkeys((*(layer.include or ()), *layer.exclude))
-        layer.unmatched = [
-            pattern for pattern in patterns if not any(fnmatchcase(name, pattern) for name in names)
-        ]
+        layer.unmatched = layer.unmatched_patterns(names, valid_apps)
 
     @staticmethod
     def _resolve_layers(layers: list[InventoryLayer], *, warn) -> list[App]:

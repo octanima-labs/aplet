@@ -454,6 +454,19 @@ def check_unmatched_patterns(ctx: DoctorContext) -> Iterable[Finding]:
 
 
 @register('inventories')
+def check_unmatched_hidden_patterns(ctx: DoctorContext) -> Iterable[Finding]:
+    """Report ``HIDDEN_APPS`` patterns that match no app of the catalog."""
+    if ctx.inventory is None or ctx.target is not None:
+        return
+    for pattern in ctx.inventory.hidden_unmatched:
+        yield Finding(
+            'inventories', WARNING, pattern,
+            'hidden pattern matches no app',
+            f"Remove it with \"aplet inv unhide '{pattern}'\" or fix it with 'aplet conf'",
+        )
+
+
+@register('inventories')
 def check_overrides_with_upstream_changes(ctx: DoctorContext) -> Iterable[Finding]:
     """Report user overrides whose hidden definitions changed since they were first seen."""
     if ctx.inventory is None or ctx.target is not None:
