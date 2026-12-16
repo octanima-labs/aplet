@@ -1015,6 +1015,63 @@ class AppInventory:
             if dependency not in defined
         ]
 
+    def defined_names(self) -> set[str]:
+        """Return the names every loaded layer defines, entries their filters exclude included."""
+        return {name for layer in self._layers for name in (*layer.apps, *layer.excluded)}
+
+    def undefined_dependencies(self, dependencies, also_defined=()) -> list[str]:
+        """Return the dependencies that no loaded layer defines, in order.
+
+        This is the check ``aplet doctor --inventory`` reports as an error,
+        for one entry being edited: a dependency counts as defined when a
+        configured layer defines it (even if its filters exclude it) or when
+        it is in ``also_defined``, such as the other apps of the file being
+        edited.
+        """
+        defined = self.defined_names() | set(also_defined)
+        return [name for name in dict.fromkeys(dependencies or ()) if name not in defined]
+
+    #: Entry fields that :meth:`check_field` validates on their own; the
+    #: others depend on further fields and are checked with the whole entry.
+    STANDALONE_FIELDS = (
+        'description', 'homepage', 'candidate', 'category', 'tags', 'dependencies', 'provides', 'commands', 'versions',
+    )
+
+    def check_field(self, name: str, key: str, value) -> str | None:
+        """Validate one field of the entry ``name`` as loading the inventory would, for editors.
+
+        Args:
+            name: App name (used in messages, and for self-dependencies).
+            key: One of :attr:`STANDALONE_FIELDS`; other keys are not checked
+                here and return ``None``.
+            value: The field's value, as loaded from YAML.
+
+        Returns:
+            ``None`` when the value is acceptable, otherwise the reason.
+        """
+        if key not in self.STANDALONE_FIELDS or value is None:
+            return None
+        try:
+            self.parse_app_item(name, {key: value})
+        except (TypeError, ValueError) as exc:
+            return ut.error_text(exc)
+        return None
+
+    def custom_installer_guard(self, name: str, layer: str) -> str | None:
+        """Return the custom installer that only the entry of ``layer`` can uninstall ``name`` with, or ``None``.
+
+        That is the case when ``name`` is recorded as installed from ``layer``
+        through a custom installer: its uninstaller lives in that entry, so
+        removing or renaming the entry strands the install. Package-manager
+        installs are removed with the recorded package and return ``None``.
+        """
+        record = self._state.record(name)
+        if record is None or not record.installed or record.source != layer:
+            return None
+        if record.via_manager or record.method is None or record.method in _get_managers():
+            return None
+        return record.method
+
     def recorded_definition(self, app: App) -> App:
         """Return the definition to uninstall ``app`` with.
 
@@ -3747,7 +3804,7 @@ def check_inventory_text(text: str) -> str | None:
     """Check inventory text, for example in an editor before it is saved.
 
     This is the validation that editors which save inventory text exactly as
-    written (such as the planned TUI) run before saving. The text must be
+    written run before saving. The text must be
     valid YAML, start with an Aplet inventory header, define ``apps`` as a
     mapping, define each app once, and contain only valid app entries
     (including no self-dependency) and no repeated keys. Repeated apps are

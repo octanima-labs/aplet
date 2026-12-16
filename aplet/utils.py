@@ -250,6 +250,25 @@ class Yaml:
         return cls.loads(Path(path).read_text(encoding='utf-8'))
 
     @classmethod
+    def compose(cls, text: str):
+        """Return the node tree of ``text`` (``yaml.compose``), or ``None`` for an empty document.
+
+        Nodes carry their start and end marks (0-based line and column), which
+        editors use to locate entries in the text without reformatting it.
+
+        Raises:
+            yaml.YAMLError: The text is not valid YAML.
+        """
+        def compose(loader_class):
+            loader = loader_class(text)
+            try:
+                return loader.get_single_node()
+            finally:
+                loader.dispose()
+
+        return cls._parse(text, compose)
+
+    @classmethod
     def document(cls, text: str) -> YamlDocument:
         """Parse ``text`` into a :class:`YamlDocument` in a single pass.
 
@@ -1194,6 +1213,7 @@ class Config:
     HIDDEN_KEY = 'HIDDEN_APPS'
     VERSIONS_KEY = 'VERSIONS'
     USER_EXCLUDE_KEY = 'USER_INVENTORY.exclude'
+    APP_ICONS_KEY = 'ICON_OVERRIDES.apps'
     PREFERENCE_KEY = 'PREFERENCE'
     DEFAULT_MANAGER_KEY = 'DEFAULT_PACKAGE_MANAGER'
     #: Settings the TUI edits; see :meth:`user_values` and :meth:`save_changes`.
@@ -1964,7 +1984,8 @@ class Config:
         Values are copies. Keys the user file does not set are left out.
         ``INVENTORY_SOURCES`` holds the user's own entries as dicts, in file
         order, with only the fields the user file sets; ``VERSIONS`` holds the
-        user's pins only.
+        user's pins only, and ``ICON_OVERRIDES.apps`` the user's app icons
+        only.
 
         Returns:
             ``(values, lower)``: the user's values by key, and the names of
@@ -1974,7 +1995,7 @@ class Config:
         conf, _merged, user_entries, lower = cls._source_state()
         missing = object()
         values: dict[str, object] = {}
-        for key in cls.EDITABLE_KEYS:
+        for key in (*cls.EDITABLE_KEYS, cls.APP_ICONS_KEY):
             value = conf.get_user(key, missing)
             if value is missing:
                 continue
@@ -1989,8 +2010,9 @@ class Config:
         sources of the other files stay in effect.
 
         Raises:
-            ValueError: A key is not one of :attr:`EDITABLE_KEYS` or a
-                ``VERSIONS.<app>`` key, or an app name holds a dot.
+            ValueError: A key is not one of :attr:`EDITABLE_KEYS`, a
+                ``VERSIONS.<app>`` key, or an ``ICON_OVERRIDES.apps.<app>``
+                key, or an app name holds a dot.
         """
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', ConfeaseWarning)
@@ -1998,10 +2020,15 @@ class Config:
                 conf.get(key)  # initialize the deferred load before changing anything
         for key, value in changes.items():
             pin = key.startswith(f"{cls.VERSIONS_KEY}.")
-            if key not in cls.EDITABLE_KEYS and not pin:
+            icon = key.startswith(f"{cls.APP_ICONS_KEY}.")
+            if key not in cls.EDITABLE_KEYS and not pin and not icon:
                 raise ValueError(f"[-] '{key}' cannot be changed here; edit it with 'aplet conf'")
             if pin and '.' in key[len(cls.VERSIONS_KEY) + 1:]:
                 raise ValueError(f"[-] Cannot pin '{key[len(cls.VERSIONS_KEY) + 1:]}' here: app names with a dot need 'aplet conf'")
+            if icon and '.' in key[len(cls.APP_ICONS_KEY) + 1:]:
+                raise ValueError(
+                    f"[-] Cannot set the icon of '{key[len(cls.APP_ICONS_KEY) + 1:]}' here: app names with a dot need 'aplet conf'"
+                )
             if value is cls.DELETE or (key == cls.SOURCES_KEY and not value):
                 conf.delete(key)
             else:
@@ -2084,7 +2111,8 @@ class Config:
     def save_changes(cls, changes: dict[str, object]) -> None:
         """Write several settings to the user config file at once, then reload :attr:`data`.
 
-        Each key is one of :attr:`EDITABLE_KEYS` or ``VERSIONS.<app>``; its
+        Each key is one of :attr:`EDITABLE_KEYS`, ``VERSIONS.<app>``, or
+        ``ICON_OVERRIDES.apps.<app>`` (one app's icon); its
         value replaces the user file's value, and :attr:`DELETE` removes it so
         the system file or the built-in default applies again. For
         ``INVENTORY_SOURCES`` the value is the user's own entries (see

@@ -242,6 +242,19 @@ class StateStore:
         if apps.pop(app_name, None) is not None:
             self._write({'apps': apps})
 
+    def rename(self, old: str, new: str) -> bool:
+        """Move the record of ``old`` to ``new`` atomically; return whether there was one.
+
+        A record already stored for ``new`` is replaced. Renaming an app in
+        the inventory calls this so its recorded state follows it.
+        """
+        apps = self._read_apps()
+        if old not in apps:
+            return False
+        apps[new] = apps.pop(old)
+        self._write({'apps': apps})
+        return True
+
     def reload(self) -> None:
         """Forget the parsed file, so the next lookup reads it again."""
         self._cache = None

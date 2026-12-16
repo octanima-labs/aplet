@@ -241,7 +241,7 @@ cat:
   targets: [kitty]
 fire:
   icon: "🔥"
-  targets: [alacritty]
+  targets: [alacritty, flameshot]
 ghost:
   icon: "👻"
   targets: [ghostty]

@@ -47,6 +47,9 @@ Each row shows whether the app is selected, its state, its icon, its name, and t
 | `↓` install | The app is not installed and a method is usable on this host |
 | `↺` switch version | The app is installed and another version can be installed |
 | `✕` uninstall | The app is installed, or is an orphan Aplet can uninstall |
+| `✎` edit | Any app an inventory defines (see [Editing apps](#editing-apps)) |
+
+A `Δ` after the name marks an [override whose upstream definition changed](#reviewing-overrides).
 
 The TUI opens as soon as the inventories are loaded and detects which apps are installed in the background; rows show `…` until their state is known, and their actions appear then.
 
@@ -61,7 +64,7 @@ The TUI opens as soon as the inventories are loaded and detects which apps are i
 
 The search box matches approximately: the typed characters must appear in order, not necessarily together, in an app's name, description, categories, or tags. `lzgt` finds `lazygit`. Names rank above tags and categories, and those above descriptions; in the tree view only the groups with matches are shown, expanded.
 
-The filter dialog (`≡` or `f`) narrows the catalog by category (a category matches its subcategories too), tag, inventory (the layer whose definition is in use), method (the method Aplet would use), and state (installed, not installed, orphaned, hidden). Values of the same kind are alternatives; different kinds must all match. Choosing the hidden state shows the hidden apps, each with the pattern that hides it.
+The filter dialog (`≡` or `f`) narrows the catalog by category (a category matches its subcategories too), tag, inventory (the layer whose definition is in use), method (the method Aplet would use), and state (installed, not installed, orphaned, hidden, upstream changed). Values of the same kind are alternatives; different kinds must all match. Choosing the hidden state shows the hidden apps, each with the pattern that hides it.
 
 ### Selecting and hiding
 
@@ -95,6 +98,72 @@ When the run needs administrator rights, the TUI steps aside: the terminal shows
 The [switching rules](cli.md#switching-versions) apply: an upgrade continues to the plan, a downgrade or a switch whose direction is unknown needs Force, and the installed version is nothing to do without Force.
 
 When `VERSIONS` pins the app to another version, a later plain install would move it back to the pin, so the picker offers to pin the chosen version too. The pin is written to your config file only when the switch succeeds.
+
+## Editing apps
+
+The TUI edits your inventories without writing YAML by hand, and checks every change as you type with the rules `aplet doctor --inventory` applies.
+
+### Which inventories you can edit
+
+You can edit your user inventory, even before its file exists, and the sources that only your config file registers, when Aplet can write their file. The built-in inventory, the sources of the system config file, and files you cannot write are read-only. The details of each app say which inventory defines it and whether you can edit it; in Settings, the details of each inventory say the same.
+
+### Editing an app
+
+`e`, `✎ Edit`, or the row's `✎` opens the editor on the highlighted app.
+
+- For an app of an editable inventory, the editor changes its entry in place.
+- For an app of a read-only inventory, the editor works on a copy of the whole definition, comments included. Saving adds the copy to your user inventory, where it [overrides](inventory.md#inventory-layers) the original, and the original file is unchanged. When `USER_INVENTORY.exclude` leaves the app out of your user inventory, the editor says so: the copy is used only after you remove that pattern. If your user inventory already defines the app but excludes it (while you [try upstream](#reviewing-overrides)), the editor opens your entry instead.
+
+```text
+| ＜ Edit tmux      | Saving writes to your user inventory.            |
++-------------------+--------------------------------------------------+
+| General           | Description                                      |
+| Versions          | [Terminal multiplexer                          ] |
+| Managers          | Homepage                                         |
+| Installers        | [example.com                                   ] |
+| Uninstallers      | must be an absolute http:// or https:// URL      |
+| Post-install      | Tags                                             |
+| Probes            | [cli, terminal                                 ] |
+| Other             | ...                                              |
+| [Save] [Discard]  |                                                  |
+```
+
+The navigation column lists the sections, and `ctrl+up` and `ctrl+down` move between them:
+
+- **General**: the description, homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated.
+- **Versions**: one row per version name with its optional value, and the default version. A value such as `{resolve: {github: OWNER/REPO}}` uses a [resolver](custom-installers.md#version-resolvers).
+- **Managers**, **Installers**, **Uninstallers**, **Post-install**, and **Probes**: the field as YAML, with syntax highlighting, starting with its key (`managers:`). Comments are kept as you write them.
+- **Other**: keys the editor has no field for. They are kept.
+
+An invalid field shows its error below it, a YAML section shows the error with its line, and `⚠` marks each section that holds an error. `Save` (`ctrl+s`) is available when there are changes and nothing is invalid; it also refuses a dependency that no inventory defines. `Discard` (`ctrl+r`) drops the changes.
+
+Saving writes only that entry. Every other line of the file stays as it was, and the fields you did not change keep their text and comments. When the entry changed in the file since the editor opened it, the TUI asks whether to reload it, which drops your changes, or to overwrite it; changes to other entries are kept either way. After saving, the catalog loads the inventories again and highlights the app. Leaving the editor (`escape`), quitting, or refreshing with unsaved changes asks whether to save, discard, or stay.
+
+### Creating an app
+
+`n`, `+`, or the `+` button opens the editor on a new app; in Settings, `New app` (`n`) does the same for the highlighted inventory. Choose the inventory (your user inventory by default) and a name. An app with only a name is valid, but it has no install method until you add one.
+
+When another inventory defines the same name, the editor warns before you save: the new app would override that definition, and you can edit a copy of it instead; or, when that inventory has a higher priority, its definition would hide the new app.
+
+### Removing and renaming
+
+`delete` (`Remove`) removes the highlighted app from its editable inventory after a confirmation; the rest of the file is unchanged. When your entry was hiding a definition from another inventory, the TUI tells you that definition is now active. When the app is installed with a custom installer that only that entry provides, the confirmation explains that Aplet could no longer uninstall it and suggests uninstalling it first; the default answer is Cancel.
+
+`r` (`Rename`) asks for the new name and previews every place that names the app, marking each as updated or not:
+
+- Updated: the entry, keeping its position and comments; the install record; your config file's `VERSIONS`, `ICON_OVERRIDES.apps`, `HIDDEN_APPS`, `USER_INVENTORY.exclude`, and the include and exclude patterns of the sources, when they name the app exactly; and the dependencies on the app in every inventory you can edit.
+- Not updated, with the reason: values of the system config file, dependencies in read-only inventories, and `tag:`, `category:`, or glob patterns whose match changes with the new name.
+
+Rename refuses an installed app (uninstall it, rename it, and install it again), an app that another inventory also defines (remove your entry or create a new app instead), and a name that an inventory already uses. In a shared inventory, the preview reminds you that other people's configurations may still use the old name. If writing one of the files fails, the files already written are restored.
+
+### Reviewing overrides
+
+The details of an app of your user inventory that hides definitions from other inventories (an [override](inventory.md#reviewing-an-override)) list each hidden inventory with its status, `changed` or `unchanged`, and offer:
+
+- **Compare** (`o`): your definition and the upstream one side by side, with the differing lines marked. Comments, formatting, and key order never count as differences. When several inventories are hidden, choose which one to compare with.
+- **Mark reviewed**: like `aplet inv overrides --reviewed NAME`; the `Δ` marker goes away.
+- **Try upstream**: adds the app to `USER_INVENTORY.exclude`, so the upstream definition becomes active while your entry stays in your file. The app's details then offer **Use mine again**, which removes that name from `USER_INVENTORY.exclude`. Installed apps are left as they are.
+- **Revert to upstream**: removes your entry, with the confirmation of Remove.
 
 ## Settings
 
@@ -139,6 +208,7 @@ Each row shows the layer's status: loaded, disabled (greyed out), missing, or un
 | `space` | Enable or disable a source of the system config file or the built-in default. A disabled source stays listed so you can enable it again. |
 | `x` | Unregister one of your own sources, after a confirmation. Its file and your installed apps stay untouched. |
 | `i`, `e` | Edit the include or exclude patterns. For `user`, `e` edits `USER_INVENTORY.exclude`. |
+| `n` | Create an app in the highlighted inventory, when you can edit it (see [Creating an app](#creating-an-app)). |
 
 ### Pattern editor
 
@@ -180,7 +250,7 @@ Before the TUI writes your config file (hiding an app, pinning a version), it ch
 
 ## Shortcuts
 
-`F1` shows the shortcuts of the current screen.
+`F1` shows the shortcuts of the current screen. In the app editor: `ctrl+s` saves, `ctrl+r` discards, `ctrl+up` and `ctrl+down` move between sections, and `escape` goes back.
 
 | Key | Action |
 |---|---|
@@ -195,6 +265,11 @@ Before the TUI writes your config file (hiding an app, pinning a version), it ch
 | `u` | Uninstall |
 | `s` | Switch version |
 | `h` | Hide or unhide |
+| `e` | Edit the app (see [Editing apps](#editing-apps)) |
+| `n`, `+` | New app |
+| `r` | Rename the app |
+| `delete` | Remove the app from its inventory |
+| `o` | Compare an override with upstream |
 | `p` | Problems found while loading |
 | `,` | Settings (see [Settings](#settings) for their shortcuts) |
 | `F5` | Refresh |

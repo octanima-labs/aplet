@@ -115,6 +115,12 @@ class CatalogScreen(Screen):
         Binding('h', 'hide', 'Hide/unhide'),
         Binding('p', 'app.problems', 'Loading problems'),
         Binding('comma', 'app.settings', 'Settings'),
+        Binding('e', 'edit', 'Edit the app'),
+        Binding('n', 'new_app', 'New app'),
+        Binding('plus', 'new_app', 'New app', show=False),
+        Binding('r', 'rename', 'Rename the app'),
+        Binding('delete', 'remove', 'Remove the app from its inventory'),
+        Binding('o', 'compare', 'Compare the override with upstream'),
     ]
 
     def __init__(self):
@@ -139,6 +145,7 @@ class CatalogScreen(Screen):
                     yield Label('Catalog', id='nav-title')
                     yield Button(symbols['views'], id='views', classes='icon', tooltip='Tree/list view (v)')
                     yield Button('', id='problems', classes='icon badge', tooltip='Loading problems (p)')
+                    yield Button(symbols['new'], id='new-app', classes='icon', tooltip='New app (n)')
                     yield Button(symbols['settings'], id='settings', classes='icon', tooltip='Settings (,)')
                 with Horizontal(id='search-row'):
                     yield Input(placeholder=f"{symbols['search']} Search", id='search')
@@ -152,6 +159,11 @@ class CatalogScreen(Screen):
                     yield Button('Install', id='do-install', classes='action', variant='success')
                     yield Button('Uninstall', id='do-uninstall', classes='action', variant='error')
                     yield Button('Hide', id='do-hide', classes='action')
+                with Horizontal(id='edit-bar'):
+                    yield Button(f"{symbols['edit']} Edit", id='do-edit', tooltip='Edit the app (e)')
+                    yield Button('Rename', id='do-rename', tooltip='Rename the app (r)')
+                    yield Button('Remove', id='do-remove', variant='error', tooltip='Remove the app from its inventory (delete)')
+                    yield Button(f"{symbols['upstream']} Compare", id='do-compare', tooltip='Compare with upstream (o)')
                 with VerticalScroll(id='detail-scroll'):
                     yield Static('', id='detail-body')
 
@@ -219,13 +231,18 @@ class CatalogScreen(Screen):
         selected = symbols['selected'] if entry.name in self.model.selected else symbols['unselected']
         state = m.HIDDEN if entry.hidden_by else entry.state
         icon = symbols.icon(entry.icon)
+        row_actions = [*entry.actions(), *((m.EDIT,) if not entry.is_orphan else ())]
         actions = ' '.join(
             f"[@click=screen.act({_arg(action)},{_arg(entry.name)})]{escape(symbols[action])}[/]"
-            for action in entry.actions()
+            for action in row_actions
         )
         width = max(8, self._name_width(depth))
         name = entry.name if len(entry.name) <= width else entry.name[: width - 1] + '…'
-        label = f"{selected}{escape(symbols[state])} {escape(icon + ' ' if icon else '')}{escape(name.ljust(width))} {actions}"
+        marker = symbols['upstream'] if entry.upstream_changed else ' '
+        label = (
+            f"{selected}{escape(symbols[state])} {escape(icon + ' ' if icon else '')}{escape(name.ljust(width))}"
+            f"{escape(marker)}{actions}"
+        )
         text = Text.from_markup(label)
         if entry.hidden_by:
             text.stylize('dim')
@@ -235,7 +252,7 @@ class CatalogScreen(Screen):
     def _name_width(self, depth: int) -> int:
         tree = self.query_one(CatalogTree)
         width = tree.size.width or 30
-        return width - 2 * (depth + 1) - 12
+        return width - 2 * (depth + 1) - 15
 
     def _restore_cursor(self, tree: CatalogTree) -> None:
         target = self.highlighted
@@ -288,6 +305,11 @@ class CatalogScreen(Screen):
         hide = self.query_one('#do-hide', Button)
         hide.display = entry is not None and not entry.is_orphan
         hide.label = 'Unhide' if entry is not None and entry.hidden_by else 'Hide'
+        editable = entry is not None and not entry.is_orphan and self.app.editable.get(entry.layer, '') is None
+        self.query_one('#do-edit', Button).display = entry is not None and not entry.is_orphan
+        self.query_one('#do-rename', Button).display = editable
+        self.query_one('#do-remove', Button).display = editable
+        self.query_one('#do-compare', Button).display = entry is not None and entry.override is not None
         if entry is None:
             title.update('')
             body.update('Highlight an app to see its details.')
@@ -296,10 +318,52 @@ class CatalogScreen(Screen):
         title.update(f"{icon} {entry.name}" if icon else entry.name)
         if entry.is_orphan:
             body.update(listing.orphan_block(entry.orphan))
-        elif entry.detected:
-            body.update(listing.detail_block(entry.view, record=True))
+            return
+        text = listing.detail_block(entry.view, record=True) if entry.detected else self._static_details(entry)
+        text = text.copy()
+        text.append_text(self._editing_details(entry))
+        body.update(text)
+
+    def _editing_details(self, entry: m.CatalogEntry) -> Text:
+        """Return where the app is edited, its override review, and a user entry it hides by exclusion."""
+        from .overrides import excluded_user_entry
+
+        text = Text('\n')
+        reason = self.app.editable.get(entry.layer, 'it is not loaded')
+        text.append(f"{'inventory':<{listing.KEY_WIDTH}}  ", style='bold')
+        if reason is None:
+            text.append(f"{entry.layer} (editable)\n")
         else:
-            body.update(self._static_details(entry))
+            text.append(f"{entry.layer} (read-only: {reason}; Edit saves a copy to your user inventory)\n", style='dim')
+        review = entry.override
+        if review is not None:
+            text.append(f"{'upstream':<{listing.KEY_WIDTH}}  ", style='bold')
+            text.append(', '.join(f"{item.layer} {item.status}" for item in review.hidden), style='yellow' if review.changed else '')
+            text.append('\n')
+            installer = self.app.inventory.user_only_installer(review)
+            if installer is not None:
+                text.append(
+                    f"{'':<{listing.KEY_WIDTH}}  installed with '{installer}', which only your definition provides\n",
+                    style='yellow',
+                )
+            links = [('compare', 'Compare'), ('try', 'Try upstream'), ('revert', 'Revert to upstream')]
+            if review.changed:
+                links.insert(1, ('reviewed', 'Mark reviewed'))
+            text.append(f"{'':<{listing.KEY_WIDTH}}  ")
+            text.append_text(Text.from_markup('  '.join(
+                f"[@click=screen.override({_arg(action)},{_arg(entry.name)})][u]{label}[/u][/]" for action, label in links
+            )))
+            text.append('\n')
+        pattern = excluded_user_entry(self.app, entry.name)
+        if pattern is not None:
+            text.append(f"{'yours':<{listing.KEY_WIDTH}}  ", style='bold')
+            text.append(f"your user inventory defines '{entry.name}' but excludes it by '{pattern}'  ")
+            if pattern == entry.name:
+                text.append_text(Text.from_markup(
+                    f"[@click=screen.override('mine',{_arg(entry.name)})][u]Use mine again[/u][/]"
+                ))
+            text.append('\n')
+        return text
 
     def _static_details(self, entry: m.CatalogEntry) -> Text:
         view = entry.view
@@ -354,6 +418,11 @@ class CatalogScreen(Screen):
             'filters': self.action_filters,
             'problems': self.app.action_problems,
             'settings': self.app.action_settings,
+            'new-app': self.action_new_app,
+            'do-edit': self.action_edit,
+            'do-rename': self.action_rename,
+            'do-remove': self.action_remove,
+            'do-compare': self.action_compare,
             'do-install': self.action_install,
             'do-uninstall': self.action_uninstall,
             'do-switch': self.action_switch,
@@ -373,7 +442,67 @@ class CatalogScreen(Screen):
         self.highlighted = name
         self._restore_cursor(self.query_one(CatalogTree))
         self.show_details()
-        {m.INSTALL: self.action_install, m.UNINSTALL: self.action_uninstall, m.SWITCH: self.action_switch}[action]()
+        {
+            m.INSTALL: self.action_install, m.UNINSTALL: self.action_uninstall, m.SWITCH: self.action_switch,
+            m.EDIT: self.action_edit,
+        }[action]()
+
+    def _highlighted_app(self) -> str | None:
+        entry = self.model.get(self.highlighted) if self.highlighted else None
+        if entry is None or entry.is_orphan:
+            self.notify('Highlight an app of the catalog first', severity='warning')
+            return None
+        return entry.name
+
+    def action_edit(self) -> None:
+        from .editor import open_editor
+
+        name = self._highlighted_app()
+        if name is not None:
+            open_editor(self.app, name)
+
+    def action_new_app(self) -> None:
+        from .editor import open_new_app
+
+        open_new_app(self.app)
+
+    def action_rename(self) -> None:
+        from .dialogs import start_rename
+
+        name = self._highlighted_app()
+        if name is not None:
+            start_rename(self.app, name)
+
+    def action_remove(self) -> None:
+        from .dialogs import start_remove
+
+        name = self._highlighted_app()
+        if name is not None:
+            start_remove(self.app, name)
+
+    def action_compare(self) -> None:
+        from .overrides import open_compare
+
+        name = self._highlighted_app()
+        if name is not None:
+            open_compare(self.app, name)
+
+    def action_override(self, action: str, name: str) -> None:
+        """Run an override action from a link of the details."""
+        from . import overrides
+
+        if action == 'compare':
+            overrides.open_compare(self.app, name)
+        elif action == 'reviewed':
+            overrides.mark_reviewed(self.app, name)
+        elif action == 'try':
+            overrides.try_upstream(self.app, name)
+        elif action == 'mine':
+            overrides.use_mine_again(self.app, name)
+        elif action == 'revert':
+            from .dialogs import start_remove
+
+            start_remove(self.app, name, revert=True)
 
     def action_focus_search(self) -> None:
         self.query_one('#search', Input).focus()

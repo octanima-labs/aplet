@@ -17,9 +17,10 @@ NOT_INSTALLED = 'not installed'
 ORPHANED = 'orphaned'
 HIDDEN = 'hidden'
 DETECTING = 'detecting'
+UPSTREAM_CHANGED = 'upstream changed'
 
-STATES = (INSTALLED, NOT_INSTALLED, ORPHANED, HIDDEN)
-"""Values of the state filter."""
+STATES = (INSTALLED, NOT_INSTALLED, ORPHANED, HIDDEN, UPSTREAM_CHANGED)
+"""Values of the state filter; ``upstream changed`` matches user overrides with upstream changes."""
 
 FILTER_KINDS = ('category', 'tag', 'inventory', 'method', 'state')
 """Filter kinds, in the order the filter dialog shows them."""
@@ -27,6 +28,7 @@ FILTER_KINDS = ('category', 'tag', 'inventory', 'method', 'state')
 INSTALL = 'install'
 UNINSTALL = 'uninstall'
 SWITCH = 'switch'
+EDIT = 'edit'
 
 CATEGORY_SEPARATOR = ' > '
 
@@ -46,6 +48,8 @@ class CatalogEntry:
         orphan: The orphan's install record; ``None`` for a catalog app.
         switchable: The app is installed and can move to another version.
         orphan_uninstallable: Aplet can uninstall the orphan.
+        override: The app's user-override review (the definitions it hides
+            and whether they changed upstream), or ``None``.
     """
 
     name: str
@@ -53,6 +57,12 @@ class CatalogEntry:
     orphan: OrphanView | None = None
     switchable: bool = False
     orphan_uninstallable: bool = False
+    override: object | None = None
+
+    @property
+    def upstream_changed(self) -> bool:
+        """Whether the app is a user override whose hidden definitions changed upstream."""
+        return self.override is not None and self.override.changed
 
     @property
     def is_orphan(self) -> bool:
@@ -189,13 +199,15 @@ class CatalogModel:
 
         Hidden apps pass only when the state filter asks for hidden apps.
         The installed, not installed, and orphaned states match only entries
-        whose state is known.
+        whose state is known; ``upstream changed`` matches user overrides
+        with upstream changes, whatever their state.
         """
         states = self.filters['state']
+        upstream = UPSTREAM_CHANGED in states and entry.upstream_changed
         if entry.hidden_by is not None:
             if HIDDEN not in states:
                 return False
-        elif states and entry.state not in states:
+        elif states and entry.state not in states and not upstream:
             return False
         if self.filters['category'] and not self.filters['category'] & set(entry.category_paths()):
             return False

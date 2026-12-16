@@ -34,6 +34,9 @@ UNICODE = {
     'running': '▶',
     'settings': '⚙',
     'back': '＜',
+    'edit': '✎',
+    'new': '+',
+    'upstream': 'Δ',
 }
 
 ASCII = {
@@ -59,6 +62,9 @@ ASCII = {
     'running': '>',
     'settings': 'S',
     'back': '<',
+    'edit': 'e',
+    'new': '+',
+    'upstream': '~',
 }
 
 

@@ -77,26 +77,44 @@ AREAS = {
     'rerun_info': 'System info',
     'info_versions': 'System info',
     'refresh_logs': 'Session logs',
+    'edit': 'Editing apps',
+    'new_app': 'Editing apps',
+    'rename': 'Editing apps',
+    'remove': 'Editing apps',
+    'compare': 'Overrides',
+    'next_section': 'Editor',
+    'previous_section': 'Editor',
+    'save_app': 'Editor',
+    'discard_app': 'Editor',
+    'back_editor': 'Editor',
 }
+
+
+def override_of(inventory, name: str):
+    """Return the user-override review of ``name``, or ``None`` when it is not a user override."""
+    return next((review for review in inventory.override_reviews() if review.name == name), None)
 
 
 def entry_for_app(inventory, app, *, icon_resolver=None, probe: bool) -> m.CatalogEntry:
     """Return the catalog entry of ``app``: the static view, or the probed one with ``probe``."""
+    override = override_of(inventory, app.name)
     if not probe:
-        return m.CatalogEntry(app.name, listing.build_static_view(inventory, app, icon_resolver=icon_resolver))
+        return m.CatalogEntry(
+            app.name, listing.build_static_view(inventory, app, icon_resolver=icon_resolver), override=override,
+        )
     try:
         view = listing.build_view(inventory, app, icon_resolver=icon_resolver)
     except Exception as exc:  # one broken app must not stop detection
         logger.warning(f"Unable to detect whether '{app.name}' is installed: {ut.error_text(exc)}")
         view = replace(listing.build_static_view(inventory, app, icon_resolver=icon_resolver), detected=True)
-        return m.CatalogEntry(app.name, view)
+        return m.CatalogEntry(app.name, view, override=override)
     switchable = False
     if view.installed:
         try:
             switchable = can_switch(inventory, app, pin=view.pinned_version)
         except Exception:
             logger.debug(f"Unable to list the versions of '{app.name}'", exc_info=True)
-    return m.CatalogEntry(app.name, view, switchable=switchable)
+    return m.CatalogEntry(app.name, view, switchable=switchable, override=override)
 
 
 def orphan_entries(inventory) -> list[m.CatalogEntry]:
@@ -286,6 +304,26 @@ class AppletApp(App):
     #settings-actions Button { min-width: 10; margin: 0 1; }
     #panes { width: 1fr; }
     #panes > Vertical { padding: 0 1; }
+    #edit-bar { height: 3; align: left middle; padding: 0 1; }
+    #edit-bar Button { min-width: 8; width: auto; margin-right: 1; }
+    #editor-nav { width: 24; border-right: solid $panel-lighten-2; }
+    #editor-sections { height: 1fr; }
+    #editor-error { height: auto; max-height: 6; padding: 0 1; }
+    #editor-panes { width: 1fr; }
+    #editor-panes > VerticalScroll, #editor-panes > Vertical { padding: 0 1; }
+    #editor-notice { height: auto; padding: 0 1; }
+    #editor-notice Button { margin-left: 1; min-width: 8; width: auto; }
+    .field-label { padding-top: 1; text-style: bold; }
+    .field-error { color: $error; height: auto; }
+    .field-error.empty { display: none; }
+    .yaml-text { height: 1fr; min-height: 8; }
+    .version-row { height: 3; }
+    .version-row Input { width: 1fr; }
+    .version-row Button { min-width: 5; width: auto; }
+    #rename-preview { height: auto; max-height: 50vh; }
+    .compare-columns { height: 1fr; }
+    .compare-pane { width: 1fr; height: 1fr; border: round $panel-lighten-2; }
+    .dialog.full { width: 98%; max-width: 200; height: 90%; }
     .pane-title { width: 1fr; text-style: bold; }
     #panes .bar Button { min-width: 5; width: auto; margin-left: 1; }
     #panes .bar Label { width: auto; padding: 1 1 0 0; }
@@ -329,6 +367,7 @@ class AppletApp(App):
         self.running = False
         self.backend_lock = threading.Lock()
         self.detecting = False
+        self.editable: dict[str, str | None] = {}
         self._log_handler: TuiLogHandler | None = None
 
     # Lifecycle
@@ -362,6 +401,13 @@ class AppletApp(App):
 
     def load_entries(self) -> None:
         """Fill the model with static entries and the orphans, and collect the loading problems."""
+        from ..inventory_file import editable_layers
+
+        try:
+            self.editable = editable_layers(self.inventory)
+        except Exception:  # an unreadable config never blocks the catalog
+            logger.debug('Unable to tell which inventories are editable', exc_info=True)
+            self.editable = {}
         entries = [entry_for_app(self.inventory, app, icon_resolver=self.icons, probe=False) for app in self.inventory.apps]
         entries.extend(orphan_entries(self.inventory))
         self.model.set_entries(entries)
@@ -464,34 +510,45 @@ class AppletApp(App):
 
         return next((screen for screen in self.screen_stack if isinstance(screen, SettingsScreen)), None)
 
-    def _unsaved_settings(self):
-        settings = self.settings_screen()
-        return settings if settings is not None and settings.draft.dirty else None
+    def editor_screen(self):
+        """Return the open app editor, or ``None``."""
+        from .editor import AppEditorScreen
+
+        return next((screen for screen in self.screen_stack if isinstance(screen, AppEditorScreen)), None)
+
+    def _unsaved_screens(self) -> list:
+        """Return the screens holding unsaved changes (the app editor, Settings), topmost first."""
+        return [
+            screen for screen in reversed(self.screen_stack)
+            if getattr(screen, 'has_unsaved_changes', None) is not None and screen.has_unsaved_changes()
+        ]
 
     async def action_quit(self) -> None:
         if self.running:
             self.notify('A run is in progress: wait for it to end, or cancel it first', severity='warning')
             return
-        settings = self._unsaved_settings()
-        if settings is not None:
-            self._leave_settings_then(settings, lambda: self.exit(0))
+        screens = self._unsaved_screens()
+        if screens:
+            self._leave_screens_then(screens, lambda: self.exit(0))
             return
         self.exit(0)
 
     def action_refresh(self) -> None:
         if self.running:
             return
-        settings = self._unsaved_settings()
-        if settings is not None:
-            self._leave_settings_then(settings, self.refresh_all)
+        screens = self._unsaved_screens()
+        if screens:
+            self._leave_screens_then(screens, self.refresh_all)
             return
         self.refresh_all()
 
     @work(exclusive=True, group='settings-leave')
-    async def _leave_settings_then(self, settings, then) -> None:
-        """Ask what to do with the pending changes of ``settings``, then call ``then`` unless the user stays."""
-        if await settings.confirm_leave():
-            then()
+    async def _leave_screens_then(self, screens, then) -> None:
+        """Ask what to do with the unsaved changes of each screen, then call ``then`` unless the user stays."""
+        for screen in screens:
+            if not await screen.confirm_leave():
+                return
+        then()
 
     def refresh_all(self) -> None:
         """Load the configuration and the inventories again, and detect again, without asking anything."""

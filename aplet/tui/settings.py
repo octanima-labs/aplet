@@ -36,6 +36,7 @@ SECTIONS = (
 #: Section of each section-specific action; others apply everywhere.
 ACTION_SECTIONS = {
     'add_source': d.INVENTORIES_SECTION,
+    'new_app': d.INVENTORIES_SECTION,
     'move_up': d.INVENTORIES_SECTION,
     'move_down': d.INVENTORIES_SECTION,
     'toggle_source': d.INVENTORIES_SECTION,
@@ -62,13 +63,25 @@ class UnsavedChangesScreen(ModalScreen[str]):
 
     BINDINGS = [Binding('escape', "dismiss('stay')", 'Stay')]
 
+    def __init__(
+        self,
+        message: str = 'Your settings have changes that are not saved yet.',
+        *,
+        save: str = 'Save all',
+        discard: str = 'Discard all',
+    ):
+        super().__init__()
+        self.message = message
+        self.save_label = save
+        self.discard_label = discard
+
     def compose(self) -> ComposeResult:
         with Vertical(classes='dialog'):
             yield Label('Unsaved changes', classes='dialog-title')
-            yield Static('Your settings have changes that are not saved yet.')
+            yield Static(self.message)
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Save all', id='save', variant='primary')
-                yield Button('Discard all', id='discard', variant='warning')
+                yield Button(self.save_label, id='save', variant='primary')
+                yield Button(self.discard_label, id='discard', variant='warning')
                 yield Button('Stay', id='stay')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -102,6 +115,7 @@ class SettingsScreen(Screen):
         Binding('r', 'rerun_info', 'Collect system info again'),
         Binding('v', 'info_versions', 'Include manager versions'),
         Binding('r', 'refresh_logs', 'List the logs again'),
+        Binding('n', 'new_app', 'New app in this inventory'),
     ]
 
     def __init__(self):
@@ -275,6 +289,10 @@ class SettingsScreen(Screen):
         """Drop every pending change."""
         self.reload_draft()
 
+    def has_unsaved_changes(self) -> bool:
+        """Whether Settings holds changes that are not saved yet."""
+        return self.draft.dirty
+
     async def confirm_leave(self) -> bool:
         """Return whether Settings may be left, asking first when changes are pending.
 
@@ -315,6 +333,9 @@ class SettingsScreen(Screen):
 
     def action_add_source(self) -> None:
         self.pane().add_source()
+
+    def action_new_app(self) -> None:
+        self.pane().new_app()
 
     def action_move_up(self) -> None:
         self.pane().move(+1)

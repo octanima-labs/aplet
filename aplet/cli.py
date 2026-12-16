@@ -1124,16 +1124,12 @@ def _installer_guard(name: str, target: Path) -> str | None:
     target's layer through a custom installer: its uninstaller lives in the
     entry. Package-manager installs are removed with the recorded package.
     """
-    record = INVENTORY.state.record(name)
     layer = INVENTORY.layer_for_path(target)
-    if record is None or not record.installed or layer is None or record.source != layer.name:
-        return None
-    from .managers import MANAGERS
-
-    if record.via_manager or record.method is None or record.method in MANAGERS:
+    installer = INVENTORY.custom_installer_guard(name, layer.name) if layer is not None else None
+    if installer is None:
         return None
     return (
-        f"'{name}' is installed with the custom installer '{record.method}' from {_target_label(target)}; "
+        f"'{name}' is installed with the custom installer '{installer}' from {_target_label(target)}; "
         f"without its entry Aplet can no longer uninstall it. Uninstall it first ('aplet uninstall {name}'), "
         f"then remove the entry ('aplet inv rm {name}'), and install it again with the definition that "
         f"becomes active ('aplet install {name}')"

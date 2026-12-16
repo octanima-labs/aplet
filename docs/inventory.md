@@ -43,6 +43,8 @@ To decide whether to keep your entry:
 2. If it works for you, remove your entry with `aplet inv rm abc` and drop the exclude pattern. When the app is installed with a custom installer that only your entry provides, `aplet inv rm` refuses until you uninstall it first; then install it again with the upstream definition.
 3. If you prefer yours, drop the exclude pattern. Excluding your entry made Aplet forget the override, so it is remembered again, as `unchanged`, the next time a command loads it. Without trying, `aplet inv overrides --reviewed abc` marks it as reviewed directly.
 
+The TUI offers the same steps from the app's details, with a side-by-side comparison: see [Reviewing overrides](tui.md#reviewing-overrides).
+
 Aplet only notices changes made after it first sees your override. Changes to sources that two registered sources define, without a user entry, are not tracked: they produce a clash warning instead.
 
 A broken layer does not stop Aplet:
@@ -242,6 +244,8 @@ Inventories are human-authored files. Install, uninstall, and other runtime oper
 Indentation is normalized to Aplet's style (two spaces per level, list items indented under their key) on the first edit; later edits do not reformat the file.
 
 Both commands refuse a file that defines an app more than once or repeats a key, naming the lines and suggesting `aplet doctor --inventory PATH`, and leave every file unchanged. `inv add` also refuses a source file that repeats a key.
+
+The TUI's [app editor](tui.md#editing-apps) creates, edits, renames, and removes apps with a form and validation as you type. It changes only the edited entry: every other line of the file, indentation included, stays as it was. Editing an app of a read-only inventory saves a copy, comments included, to your user inventory.
 
 ### Validating an inventory
 

@@ -138,6 +138,7 @@ class InventoriesPane(Pane):
             yield Button('Exclude…', id='edit-exclude', tooltip='Edit exclude patterns (e)')
             yield Button('Disable', id='toggle-source', tooltip='Enable or disable (space)')
             yield Button('Unregister', id='unregister', variant='error', tooltip='Unregister your source (x)')
+            yield Button('New app', id='new-app', tooltip='Create an app in this inventory (n)')
         with VerticalScroll(id='layer-details'):
             yield Static('', id='layer-body')
 
@@ -249,6 +250,9 @@ class InventoriesPane(Pane):
         if row.reason:
             text.append(f" ({row.reason})")
         text.append('\n')
+        editable = self.app.editable.get(row.name, 'it is not loaded') if row.saved and row.enabled else 'save the settings first'
+        text.append('apps edit ', style='dim')
+        text.append('editable: New app (n) creates an app here\n' if editable is None else f"read-only: {editable}\n")
         include = self.patterns(row, INCLUDE)
         exclude = self.patterns(row, EXCLUDE) or []
         subjects = row.subjects()
@@ -287,6 +291,7 @@ class InventoriesPane(Pane):
         self.query_one('#edit-include', Button).disabled = row.is_user
         self.query_one('#move-up', Button).disabled = not row.own
         self.query_one('#move-down', Button).disabled = not row.own
+        self.query_one('#new-app', Button).disabled = editable is not None
 
     def _entry_changed(self, name: str) -> bool:
         draft = self.settings.draft
@@ -308,6 +313,7 @@ class InventoriesPane(Pane):
             'edit-exclude': lambda: self.edit_patterns(EXCLUDE),
             'toggle-source': self.toggle,
             'unregister': self.unregister,
+            'new-app': self.new_app,
         }
         handler = handlers.get(event.button.id)
         if handler is not None:
@@ -374,6 +380,25 @@ class InventoriesPane(Pane):
             f"'{row.name}' leaves the list when you save. Its file and your installed apps stay untouched.",
             confirm='Unregister',
         ), confirmed)
+
+    def new_app(self) -> None:
+        """Open the app editor on a new app in the highlighted inventory, after settling pending changes."""
+        row = self.row()
+        if row is None:
+            return
+        reason = self.app.editable.get(row.name, 'it is not loaded') if row.saved and row.enabled else 'save the settings first'
+        if reason is not None:
+            self.notify(f"'{row.name}' is read-only: {reason}", severity='warning')
+            return
+        self._new_app(row.name)
+
+    @work(exclusive=True, group='settings-new-app')
+    async def _new_app(self, layer: str) -> None:
+        from .editor import open_new_app
+
+        if not await self.settings.confirm_leave():
+            return
+        open_new_app(self.app, layer)
 
     def edit_patterns(self, field_name: str) -> None:
         row = self.row()
