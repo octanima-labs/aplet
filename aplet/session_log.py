@@ -25,6 +25,7 @@ forge token variables. Files older than ``LOG_RETENTION_DAYS`` are deleted
 when a new run starts.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 import os
@@ -69,6 +70,53 @@ def prune(directory: Path, retention_days: int | None, *, now: datetime | None =
         except OSError as exc:
             logger.debug(f"Unable to delete old session log '{path}': {exc}")
     return deleted
+
+
+_NAME_PATTERN = re.compile(
+    r'^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})_(?P<command>[a-z]+)(?:-(?P<index>\d+))?\.log$'
+)
+
+
+@dataclass(frozen=True)
+class SessionLogInfo:
+    """A session log file, as listed by :func:`list_logs`.
+
+    Attributes:
+        path: The log file.
+        started: Start time of the run, from the file name.
+        command: ``install`` or ``uninstall``.
+    """
+
+    path: Path
+    started: datetime
+    command: str
+
+
+def list_logs(directory: Path | None = None) -> list[SessionLogInfo]:
+    """Return the session logs in ``directory`` (:func:`sessions_dir` by default), newest first.
+
+    Files whose name does not follow the session log pattern are left out. A
+    missing directory gives an empty list. Runs started in the same second
+    (``…_install-2.log``) are ordered by their index.
+    """
+    directory = directory or sessions_dir()
+    found: list[tuple[datetime, int, SessionLogInfo]] = []
+    try:
+        paths = list(directory.glob('*.log')) if directory.is_dir() else []
+    except OSError:
+        paths = []
+    for path in paths:
+        match = _NAME_PATTERN.match(path.name)
+        if match is None:
+            continue
+        try:
+            started = datetime.strptime(match['time'], '%Y-%m-%dT%H-%M-%S')
+        except ValueError:
+            continue
+        index = int(match['index'] or 1)
+        found.append((started, index, SessionLogInfo(path, started, match['command'])))
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [info for _, _, info in found]
 
 
 def _open_new(directory: Path, stem: str):

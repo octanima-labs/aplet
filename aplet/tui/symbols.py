@@ -32,6 +32,8 @@ UNICODE = {
     'not run': '·',
     'incomplete': '!',
     'running': '▶',
+    'settings': '⚙',
+    'back': '＜',
 }
 
 ASCII = {
@@ -55,6 +57,8 @@ ASCII = {
     'not run': '.',
     'incomplete': '!',
     'running': '>',
+    'settings': 'S',
+    'back': '<',
 }
 
 

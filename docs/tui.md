@@ -96,6 +96,80 @@ The [switching rules](cli.md#switching-versions) apply: an upgrade continues to 
 
 When `VERSIONS` pins the app to another version, a later plain install would move it back to the pin, so the picker offers to pin the chosen version too. The pin is written to your config file only when the switch succeeds.
 
+## Settings
+
+`⚙` in the catalog, or `,`, opens Settings. The navigation column lists the sections and the main panel shows the selected one; `＜` or `escape` returns to the catalog as you left it.
+
+```text
+| ＜ Settings       | Inventories, highest priority first      [+] ▲ ▼ |
++-------------------+--------------------------------------------------+
+| Inventories •     | user     loaded                                   |
+| Hidden apps       | alice    loaded   new                             |
+| Version pins      | company  loaded                                   |
+| Preference        | builtin  disabled                                 |
+| Doctor            | [Include…] [Exclude…] [Enable] [Unregister]       |
+| System info       | alice                                             |
+| Session logs      | path      ~/shared/alice.yml                      |
+| [Save] [Discard]  | ...                                               |
+```
+
+### Saving and discarding
+
+Every change in Settings stays pending until you save it. A `•` marks the sections with pending changes.
+
+- `Save` (`ctrl+s`) writes all the pending changes at once. Only the settings that changed are written; every other setting, comment, and blank line of your config file stays. It is available only when every field is valid.
+- `Discard` (`ctrl+r`) drops all the pending changes.
+
+Leaving Settings, quitting, or refreshing (`F5`) with pending changes asks whether to save all, discard all, or stay. As elsewhere in the TUI, saving first checks whether the config file changed since it was loaded. After a save, the TUI loads the configuration and the inventories again, so the catalog shows the result.
+
+### Inventories
+
+The section lists the [inventory layers](configuration.md#inventory-sources), highest priority first:
+
+1. `user`, your user inventory, always first.
+2. Your own sources, the ones only your config file declares.
+3. The sources of the system config file and the built-in default, in fixed positions.
+
+Each row shows the layer's status: loaded, disabled (greyed out), missing, or unreadable. The selected layer shows its path, where it is declared, its status with the reason, how many apps it defines, how many its filters leave out, and how many higher layers override. It also lists its invalid entries with their `file:line`, and its include and exclude patterns, each with where its value comes from.
+
+| Key | Action |
+|---|---|
+| `a`, `+`, `[+]` | Register a source: a name and the path of an inventory file. When the file does not exist, an empty inventory is created there when you save. |
+| `shift+up`, `shift+down`, `▲`, `▼` | Move one of your own sources up or down. Other sources keep their positions. |
+| `space` | Enable or disable a source of the system config file or the built-in default. A disabled source stays listed so you can enable it again. |
+| `x` | Unregister one of your own sources, after a confirmation. Its file and your installed apps stay untouched. |
+| `i`, `e` | Edit the include or exclude patterns. For `user`, `e` edits `USER_INVENTORY.exclude`. |
+
+### Pattern editor
+
+The pattern editor takes one [pattern](configuration.md#app-patterns) per line: an app name or glob, `tag:PATTERN`, or `category:PATH`. Each line is checked as you type, and an invalid one shows the reason that `aplet conf` gives. The preview lists the apps each pattern matches, marks the patterns that match nothing, and shows which apps the layer lets through and which it leaves out. `ctrl+o` (`Pick apps…`) adds app names picked from a list.
+
+- `ctrl+s` (`Apply`) keeps the patterns in the pending changes, and `escape` cancels.
+- `ctrl+t` (`Reset`) removes your value, so the value of the system config file or the built-in default applies again. It is offered when your config file sets the field of a source declared elsewhere.
+- Removing every include pattern lets every app through. When the system config file sets `include` for that source, your config file gets `include: ['*']`, because a value set elsewhere cannot be removed from your file. Reset removes it again.
+
+### Hidden apps
+
+The section edits [`HIDDEN_APPS`](configuration.md#hiding-apps) in the same editor, and the preview lists the catalog apps each pattern hides. The list starts from the patterns in effect, so the patterns of the system config file stay unless you remove them. `ctrl+t` (`Reset`) removes your list.
+
+### Version pins
+
+The section lists the [pins](configuration.md#version-pins) in effect with where each comes from. A pin for an app that no inventory defines is marked as having no effect.
+
+- `a` (`Add`) picks an app, then a version.
+- `c` (`Change`) picks another version. The versions are those the version picker offers. When a usable package manager accepts any version, you can also type one.
+- `x` (`Remove`) removes your pin. A pin of the system config file cannot be removed, only replaced by your own; removing your replacement restores it.
+
+### Preference
+
+The section shows [`PREFERENCE`](configuration.md#preference-order) in order. `shift+up` and `shift+down` move the highlighted method, and `r` (`Reset`) removes your order. Below it, choose `DEFAULT_PACKAGE_MANAGER` among the package managers available on this host, or automatic detection; `t` (`Reset`) removes your choice.
+
+### Doctor, system info, and session logs
+
+- **Doctor** runs the checks of [`aplet doctor`](cli.md#doctor) on the configuration and the inventories the TUI loaded, and shows the findings with their locations and hints. With pending changes, it reminds you that the findings describe the saved configuration. `r` runs the checks again.
+- **System info** shows the report of `aplet info`. `v` adds the package manager versions, as `aplet info --versions` does, and `r` collects it again.
+- **Session logs** lists the [session logs](cli.md#session-logs), newest first, and shows the contents of the highlighted one. `r` lists them again.
+
 ## Problems and refreshing
 
 The problems that other commands print while loading appear behind the `⚠` badge instead (`p`), each with its location and hint: skipped system config files, obsolete settings, missing or invalid inventory files, invalid entries with their `file:line`, apps that several sources define, and an unreadable state file. Warnings that appear while the TUI is open show as notifications.
@@ -122,6 +196,7 @@ Before the TUI writes your config file (hiding an app, pinning a version), it ch
 | `s` | Switch version |
 | `h` | Hide or unhide |
 | `p` | Problems found while loading |
+| `,` | Settings (see [Settings](#settings) for their shortcuts) |
 | `F5` | Refresh |
 | `F1` | Shortcuts |
 | `q`, `ctrl+q` | Quit (not during a run) |

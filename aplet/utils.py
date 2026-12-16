@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import copy
 import json
 import platformdirs
 import os
@@ -1113,6 +1114,36 @@ class ConfigError(ValueError):
         super().__init__(f"Invalid config file '{path}': {self.reason}")
 
 
+class _Delete:
+    """Marker of a setting to remove from the user config file (see :meth:`Config.save_changes`)."""
+
+    def __repr__(self) -> str:
+        return 'DELETE'
+
+
+@dataclass(frozen=True)
+class ConfigPreview:
+    """The configuration that a set of changes would produce, without writing anything.
+
+    Attributes:
+        settings: The normalized settings, as :attr:`Config.data` would hold
+            them (sources as :class:`InventorySource`, disabled ones included).
+        origins: Where each editable value comes from: ``default``,
+            ``system``, or ``user``. Keys are ``HIDDEN_APPS``,
+            ``USER_INVENTORY.exclude``, ``PREFERENCE``,
+            ``DEFAULT_PACKAGE_MANAGER``, ``VERSIONS.<app>``,
+            ``INVENTORY_SOURCES.<name>`` (the lowest place that declares the
+            source), and ``INVENTORY_SOURCES.<name>.<field>``.
+    """
+
+    settings: dict[str, object]
+    origins: dict[str, str]
+
+    def origin(self, key: str) -> str:
+        """Return the origin of ``key``; ``default`` when no place sets it."""
+        return self.origins.get(key, 'default')
+
+
 class _RecordingEditor:
     """Embedded editor for Confease that remembers whether the last edit was accepted.
 
@@ -1162,6 +1193,14 @@ class Config:
     SOURCES_KEY = 'INVENTORY_SOURCES'
     HIDDEN_KEY = 'HIDDEN_APPS'
     VERSIONS_KEY = 'VERSIONS'
+    USER_EXCLUDE_KEY = 'USER_INVENTORY.exclude'
+    PREFERENCE_KEY = 'PREFERENCE'
+    DEFAULT_MANAGER_KEY = 'DEFAULT_PACKAGE_MANAGER'
+    #: Settings the TUI edits; see :meth:`user_values` and :meth:`save_changes`.
+    EDITABLE_KEYS = (
+        SOURCES_KEY, HIDDEN_KEY, USER_EXCLUDE_KEY, VERSIONS_KEY, PREFERENCE_KEY, DEFAULT_MANAGER_KEY,
+    )
+    DELETE = _Delete()
     _user_file_stamp: tuple[int, int] | None = None
     SOURCE_FIELDS = ('name', 'path', 'include', 'exclude', 'enabled')
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
@@ -1232,9 +1271,9 @@ class Config:
         return conf.system_paths
 
     @classmethod
-    def _bind(cls) -> Confease:
-        """Create an unloaded Confease instance and refresh :attr:`FILE` from the environment."""
-        cls._conf = Confease.for_app(
+    def _new_conf(cls) -> Confease:
+        """Return a new, unloaded Confease instance over the system and user config files."""
+        return Confease.for_app(
             cls.APP_NAME,
             cls.FILE_NAME,
             items=cls.defaults(),
@@ -1242,6 +1281,11 @@ class Config:
             validator=cls._normalize,
             keyed_lists={cls.SOURCES_KEY: KeyedList('name', fixed=('path',))},
         )
+
+    @classmethod
+    def _bind(cls) -> Confease:
+        """Create an unloaded Confease instance and refresh :attr:`FILE` from the environment."""
+        cls._conf = cls._new_conf()
         cls.FILE = cls._conf.path
         return cls._conf
 
@@ -1910,6 +1954,160 @@ class Config:
             entry['enabled'] = False
         cls._save_user_sources(conf, user_entries)
         return source, 'disabled'
+
+    # Several settings at once (the TUI's Settings)
+
+    @classmethod
+    def user_values(cls) -> tuple[dict[str, object], set[str]]:
+        """Return what the user config file sets among :attr:`EDITABLE_KEYS`, and the sources lower places declare.
+
+        Values are copies. Keys the user file does not set are left out.
+        ``INVENTORY_SOURCES`` holds the user's own entries as dicts, in file
+        order, with only the fields the user file sets; ``VERSIONS`` holds the
+        user's pins only.
+
+        Returns:
+            ``(values, lower)``: the user's values by key, and the names of
+            the sources that the system config file or the built-in default
+            declare.
+        """
+        conf, _merged, user_entries, lower = cls._source_state()
+        missing = object()
+        values: dict[str, object] = {}
+        for key in cls.EDITABLE_KEYS:
+            value = conf.get_user(key, missing)
+            if value is missing:
+                continue
+            values[key] = copy.deepcopy(user_entries if key == cls.SOURCES_KEY else value)
+        return values, lower
+
+    @classmethod
+    def _apply_changes(cls, conf: Confease, changes: dict[str, object]) -> None:
+        """Apply ``changes`` to ``conf`` in memory: :attr:`DELETE` removes a key, other values replace it.
+
+        An empty ``INVENTORY_SOURCES`` list removes the user's entries, so the
+        sources of the other files stay in effect.
+
+        Raises:
+            ValueError: A key is not one of :attr:`EDITABLE_KEYS` or a
+                ``VERSIONS.<app>`` key, or an app name holds a dot.
+        """
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', ConfeaseWarning)
+            for key in cls.defaults():
+                conf.get(key)  # initialize the deferred load before changing anything
+        for key, value in changes.items():
+            pin = key.startswith(f"{cls.VERSIONS_KEY}.")
+            if key not in cls.EDITABLE_KEYS and not pin:
+                raise ValueError(f"[-] '{key}' cannot be changed here; edit it with 'aplet conf'")
+            if pin and '.' in key[len(cls.VERSIONS_KEY) + 1:]:
+                raise ValueError(f"[-] Cannot pin '{key[len(cls.VERSIONS_KEY) + 1:]}' here: app names with a dot need 'aplet conf'")
+            if value is cls.DELETE or (key == cls.SOURCES_KEY and not value):
+                conf.delete(key)
+            else:
+                conf.set(key, copy.deepcopy(value))
+
+    @classmethod
+    def _origins(cls, conf: Confease, settings: dict[str, object]) -> dict[str, str]:
+        """Return the origins of the editable values of ``conf`` (see :class:`ConfigPreview`)."""
+
+        def label(origin: str) -> str:
+            return cls.ORIGIN_LABELS.get(origin, str(origin).lower())
+
+        origins: dict[str, str] = {}
+        for name, fields in (conf.element_origins(cls.SOURCES_KEY) or {}).items():
+            for field_name, origin in fields.items():
+                key = f"{cls.SOURCES_KEY}.{name}" if field_name == 'name' else f"{cls.SOURCES_KEY}.{name}.{field_name}"
+                origins[key] = label(origin)
+        keys = [cls.HIDDEN_KEY, cls.USER_EXCLUDE_KEY, cls.PREFERENCE_KEY, cls.DEFAULT_MANAGER_KEY]
+        keys += [f"{cls.VERSIONS_KEY}.{app}" for app in settings.get(cls.VERSIONS_KEY) or {}]
+        for key in keys:
+            item = conf.get_item(key)
+            if item is not None:
+                origins[key] = label(item.origin)
+        return origins
+
+    @classmethod
+    def preview(cls, changes: dict[str, object] | None = None) -> ConfigPreview:
+        """Return the configuration that saving ``changes`` would produce, writing nothing.
+
+        The user config file is copied to a temporary directory, ``changes``
+        are saved to the copy as :meth:`save_changes` saves them to the file,
+        and the copy is read back over the system config files, so a removed
+        value shows the system or default value that applies again. Aplet's
+        rules (:meth:`_normalize`) are then run on the result. :attr:`data`,
+        the loaded configuration, and the real files are left alone.
+
+        Args:
+            changes: Changes as :meth:`save_changes` takes them.
+
+        Raises:
+            ConfigError: A config file cannot be read or parsed.
+            TypeError: A resulting setting has the wrong type.
+            ValueError: A resulting setting has a value Aplet cannot use; the
+                message is the one ``aplet conf`` shows.
+        """
+        import tempfile
+
+        def new(path: Path) -> Confease:
+            return Confease(
+                path, items=cls.defaults(), autoload=False,
+                keyed_lists={cls.SOURCES_KEY: KeyedList('name', fixed=('path',))},
+            )
+
+        system_files = cls.system_files()
+        with tempfile.TemporaryDirectory(prefix='aplet-preview-') as directory:
+            copy_path = Path(directory).joinpath(cls.FILE_NAME)
+            try:
+                if Path(cls.FILE).is_file():
+                    shutil.copyfile(cls.FILE, copy_path)
+                writer = new(copy_path)
+                cls._apply_changes(writer, changes or {})
+                writer.save()
+                conf = new(copy_path)
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', ConfeaseWarning)
+                    for path in reversed(system_files):  # the first file is the most important
+                        if not Path(path).is_file():
+                            continue
+                        try:
+                            conf.load_sources(None, path)
+                        except (OSError, ValueError, TypeError, yaml.YAMLError):
+                            continue  # loading reports unusable system files; they are skipped here too
+                    effective = {key: conf.get(key) for key in cls.defaults()}
+            except (OSError, yaml.YAMLError) as exc:
+                raise ConfigError(cls.FILE, exc) from exc
+            settings = cls._normalize(effective)
+            return ConfigPreview(settings, cls._origins(conf, settings))
+
+    @classmethod
+    def save_changes(cls, changes: dict[str, object]) -> None:
+        """Write several settings to the user config file at once, then reload :attr:`data`.
+
+        Each key is one of :attr:`EDITABLE_KEYS` or ``VERSIONS.<app>``; its
+        value replaces the user file's value, and :attr:`DELETE` removes it so
+        the system file or the built-in default applies again. For
+        ``INVENTORY_SOURCES`` the value is the user's own entries (see
+        :meth:`user_values`); entries of the system file and the built-in
+        default are never copied. The combined result is validated once and
+        written once; only the changed settings differ, every other setting,
+        comment, and blank line stays, and the file is created when missing.
+
+        Raises:
+            confease.ConfigRejected: The resulting configuration is invalid;
+                the file is unchanged.
+            ValueError: A key cannot be changed here; nothing is saved.
+        """
+        if not changes:
+            return
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        try:
+            cls._apply_changes(conf, changes)
+            conf.save()
+        except Exception:
+            cls._conf = None  # drop the rejected in-memory values
+            raise
+        cls.load()
 
 
 Config._bind()  # resolve Config.FILE at import; deferred loading keeps this free of I/O

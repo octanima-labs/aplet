@@ -21,7 +21,7 @@ apps:
 
 Aplet combines several inventories into one catalog. From lowest to highest priority:
 
-1. The registered sources, in the order of `INVENTORY_SOURCES` in the config file. By default this is only `builtin`, the inventory bundled with Aplet. See [](configuration.md).
+1. The registered sources, in the order of `INVENTORY_SOURCES` in the config file. By default this is only `builtin`, the inventory bundled with Aplet. See [](configuration.md). The TUI's [Settings](tui.md#settings) list the layers with their status, invalid entries, and filters.
 2. Your user inventory, `inventory.yml` next to the config file (`~/.config/aplet/inventory.yml` on Linux). It is always active and always wins.
 
 Every app from every layer is listed and installable by name. Dependencies can name apps from any layer.

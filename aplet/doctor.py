@@ -192,27 +192,42 @@ class Report:
         }
 
 
-def run(inventory_path: str | Path | None = None, *, strict: bool = False) -> Report:
+def run(
+    inventory_path: str | Path | None = None,
+    *,
+    strict: bool = False,
+    catalog: AppInventory | None = None,
+) -> Report:
     """Run every check and return the report; nothing is changed.
 
     The configuration is loaded here, so it must not be loaded before with
-    its warnings reported.
+    its warnings reported, unless ``catalog`` is given.
 
     Args:
         inventory_path: Check only this inventory file (``--inventory``):
             only the inventories group runs, and dependencies count as
             defined when the file or the configured catalog defines them.
         strict: Make warnings fail the run.
+        catalog: An already loaded catalog to check (the TUI's). The
+            configuration is then not loaded again: the checks use
+            :attr:`aplet.utils.Config.data` and its load warnings as they
+            are, so a front end that keeps them loaded sees the findings of
+            exactly what it shows.
     """
     ctx = DoctorContext()
-    ut.Config.load_warnings = []
-    try:
-        ut.Config.load()
-    except ut.ConfigError as exc:
-        ctx.config_error = exc
-        ut.Config.data.clear()  # the remaining checks use the built-in defaults
-    ctx.config_warnings = list(ut.Config.load_warnings)
-    if ctx.config_error is None:
+    if catalog is not None:
+        ctx.config_warnings = list(ut.Config.load_warnings)
+        ctx.obsolete_keys = ut.Config.obsolete_key_notes()
+        ctx.catalog = catalog
+    else:
+        ut.Config.load_warnings = []
+        try:
+            ut.Config.load()
+        except ut.ConfigError as exc:
+            ctx.config_error = exc
+            ut.Config.data.clear()  # the remaining checks use the built-in defaults
+        ctx.config_warnings = list(ut.Config.load_warnings)
+    if ctx.config_error is None and catalog is None:
         ctx.obsolete_keys = ut.Config.obsolete_key_notes()
         state = StateStore(quiet=True)
         # A read-only store: overrides seen for the first time are not recorded.

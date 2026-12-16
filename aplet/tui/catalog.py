@@ -114,6 +114,7 @@ class CatalogScreen(Screen):
         Binding('s', 'switch', 'Switch version'),
         Binding('h', 'hide', 'Hide/unhide'),
         Binding('p', 'app.problems', 'Loading problems'),
+        Binding('comma', 'app.settings', 'Settings'),
     ]
 
     def __init__(self):
@@ -138,6 +139,7 @@ class CatalogScreen(Screen):
                     yield Label('Catalog', id='nav-title')
                     yield Button(symbols['views'], id='views', classes='icon', tooltip='Tree/list view (v)')
                     yield Button('', id='problems', classes='icon badge', tooltip='Loading problems (p)')
+                    yield Button(symbols['settings'], id='settings', classes='icon', tooltip='Settings (,)')
                 with Horizontal(id='search-row'):
                     yield Input(placeholder=f"{symbols['search']} Search", id='search')
                     yield Button(symbols['filter'], id='filters', classes='icon', tooltip='Filters (f)')
@@ -351,6 +353,7 @@ class CatalogScreen(Screen):
             'views': self.action_toggle_view,
             'filters': self.action_filters,
             'problems': self.app.action_problems,
+            'settings': self.app.action_settings,
             'do-install': self.action_install,
             'do-uninstall': self.action_uninstall,
             'do-switch': self.action_switch,

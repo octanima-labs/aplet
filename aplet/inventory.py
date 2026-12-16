@@ -699,6 +699,8 @@ class InventoryLayer:
         unmatched: Filter patterns that match no entry of the loaded layer.
             Name patterns count every entry, invalid ones included; ``tag:``
             and ``category:`` patterns count valid entries only.
+        entries: Names of every app entry in the file, invalid ones
+            included, in file order.
     """
 
     name: str
@@ -711,6 +713,7 @@ class InventoryLayer:
     exclude: tuple[str, ...] = ()
     excluded: dict[str, 'App'] = field(default_factory=dict)
     unmatched: list[str] = field(default_factory=list)
+    entries: list[str] = field(default_factory=list)
     _compiled: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
@@ -921,6 +924,41 @@ class AppInventory:
             if layer.path.resolve() == resolved:
                 return layer
         return None
+
+    def preview_layer(
+        self,
+        name: str,
+        path: str | Path,
+        *,
+        include: tuple[str, ...] | None = None,
+        exclude: tuple[str, ...] = (),
+    ) -> tuple[InventoryLayer, list[LoadIssue]]:
+        """Load one inventory file as a detached layer, leaving the catalog unchanged.
+
+        Used to show a source before it is registered or enabled (the TUI's
+        Settings). Problems are returned instead of logged as warnings.
+
+        Args:
+            name: Layer name.
+            path: Inventory file; a missing file gives an empty layer with
+                the status ``missing``.
+            include: Patterns the layer is limited to, or ``None``.
+            exclude: Patterns the layer leaves out.
+
+        Returns:
+            The loaded layer and the problems found while loading it.
+        """
+        layer_path = ut.Files.expand_path(path)
+        layer = InventoryLayer(
+            name=name,
+            path=layer_path,
+            read_only=ut.Config.is_read_only_inventory(layer_path),
+            include=include,
+            exclude=tuple(exclude),
+        )
+        issues: list[LoadIssue] = []
+        self._load_layer(layer, strict=False, warn=issues.append)
+        return layer, issues
 
     @staticmethod
     def configured_layers() -> list[InventoryLayer]:
@@ -1224,6 +1262,7 @@ class AppInventory:
             ))
             return
         names = [str(app_name) for app_name in (apps_data or {})]
+        layer.entries = names
         display_path = ut.Config._display_path(layer.path)
         valid_apps: list[App] = []
         for app_name, app_data in (apps_data or {}).items():

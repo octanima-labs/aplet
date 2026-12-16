@@ -78,6 +78,8 @@ Nested settings use dotted keys. Each field of each inventory source has its own
 | `OUTPUT_LINES` | `10` | Output lines of the running app shown above the install [progress](cli.md#progress) line. |
 | `LOG_RETENTION_DAYS` | `30` | Days a [session log](cli.md#session-logs) is kept; older ones are deleted when a new install or uninstall starts. `null` keeps every log. |
 
+The TUI's [Settings](tui.md#settings) edit `INVENTORY_SOURCES`, `USER_INVENTORY`, `HIDDEN_APPS`, `VERSIONS`, `PREFERENCE`, and `DEFAULT_PACKAGE_MANAGER`, showing where each value comes from. Use `aplet conf` for the other settings.
+
 ## Version Pins
 
 `VERSIONS` pins apps to a version, so every machine that shares the config installs the same versions without typing them:
@@ -112,7 +114,7 @@ INVENTORY_SOURCES:
 - Without the key in any config file, only `builtin` is registered.
 - Each name is unique and uses lowercase letters, digits, `-`, or `_`. `user` is reserved for your user inventory, and the name `builtin` always goes with the path `builtin`.
 - When two sources define the same app, the later one wins. Your user inventory is always above every source.
-- Manage the list with `aplet inv source add|rm|list`, or edit entries with `aplet conf`.
+- Manage the list with `aplet inv source add|rm|list`, edit entries with `aplet conf`, or use [Settings in the TUI](tui.md#settings), which also previews the apps each filter pattern affects.
 
 Each entry accepts these fields:
 

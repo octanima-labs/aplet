@@ -51,6 +51,32 @@ AREAS = {
     'quit': 'General',
     'cancel_run': 'Runs',
     'close': 'Runs',
+    'settings': 'General',
+    'back': 'Settings',
+    'save': 'Settings',
+    'discard': 'Settings',
+    'add_source': 'Sources',
+    'move_up': 'Sources',
+    'move_down': 'Sources',
+    'toggle_source': 'Sources',
+    'unregister': 'Sources',
+    'edit_include': 'Patterns',
+    'edit_exclude': 'Patterns',
+    'reset_hidden': 'Patterns',
+    'pick_apps': 'Patterns',
+    'apply': 'Patterns',
+    'reset': 'Patterns',
+    'add_pin': 'Version pins',
+    'change_pin': 'Version pins',
+    'remove_pin': 'Version pins',
+    'preference_up': 'Preference',
+    'preference_down': 'Preference',
+    'reset_preference': 'Preference',
+    'reset_manager': 'Preference',
+    'rerun_doctor': 'Doctor',
+    'rerun_info': 'System info',
+    'info_versions': 'System info',
+    'refresh_logs': 'Session logs',
 }
 
 
@@ -253,6 +279,36 @@ class AppletApp(App):
     #run-title { width: 1fr; text-style: bold; }
     #run-output { height: 1fr; border: round $panel-lighten-2; }
     #run-summary { height: auto; max-height: 40%; padding: 0 1; }
+    #settings-nav { width: 24; border-right: solid $panel-lighten-2; }
+    #sections { height: 1fr; }
+    #settings-error { height: auto; padding: 0 1; }
+    #settings-actions { height: 3; align: center middle; }
+    #settings-actions Button { min-width: 10; margin: 0 1; }
+    #panes { width: 1fr; }
+    #panes > Vertical { padding: 0 1; }
+    .pane-title { width: 1fr; text-style: bold; }
+    #panes .bar Button { min-width: 5; width: auto; margin-left: 1; }
+    #panes .bar Label { width: auto; padding: 1 1 0 0; }
+    #panes .bar .pane-title { width: 1fr; }
+    #layers { height: auto; max-height: 10; }
+    #layer-details { height: 1fr; }
+    #pins { height: 1fr; }
+    #preference { height: 1fr; }
+    #default-manager { width: 40; }
+    .report-scroll { height: 1fr; }
+    .report-note { height: auto; }
+    #logs { height: auto; max-height: 8; }
+    #log-text { height: 1fr; }
+    #pin-versions { height: auto; max-height: 14; }
+    .hint { color: $text-muted; width: 1fr; height: auto; }
+    .pattern-columns { height: auto; max-height: 70vh; }
+    .pattern-input { width: 1fr; height: auto; }
+    .pattern-text { height: 12; }
+    .pattern-errors { height: auto; }
+    .pattern-preview { width: 1fr; height: 18; padding: 0 1; border-left: solid $panel-lighten-2; }
+    #hidden-editor-box { height: 1fr; }
+    #hidden-editor .pattern-columns { max-height: 100%; }
+    #picker-list { height: auto; max-height: 50vh; }
     """
     BINDINGS = [
         Binding('f1', 'cheatsheet', 'Shortcuts'),
@@ -391,18 +447,54 @@ class AppletApp(App):
             entries.append((AREAS[action], self.get_key_display(binding), binding.description))
         self.push_screen(CheatsheetScreen(entries))
 
+    def action_settings(self) -> None:
+        """Open Settings above the catalog."""
+        from .settings import SettingsScreen
+
+        if self.running or self.settings_screen() is not None:
+            return
+        self.push_screen(SettingsScreen())
+
     def action_problems(self) -> None:
         self.push_screen(ProblemsScreen(self.problems))
+
+    def settings_screen(self):
+        """Return the open Settings screen, or ``None``."""
+        from .settings import SettingsScreen
+
+        return next((screen for screen in self.screen_stack if isinstance(screen, SettingsScreen)), None)
+
+    def _unsaved_settings(self):
+        settings = self.settings_screen()
+        return settings if settings is not None and settings.draft.dirty else None
 
     async def action_quit(self) -> None:
         if self.running:
             self.notify('A run is in progress: wait for it to end, or cancel it first', severity='warning')
+            return
+        settings = self._unsaved_settings()
+        if settings is not None:
+            self._leave_settings_then(settings, lambda: self.exit(0))
             return
         self.exit(0)
 
     def action_refresh(self) -> None:
         if self.running:
             return
+        settings = self._unsaved_settings()
+        if settings is not None:
+            self._leave_settings_then(settings, self.refresh_all)
+            return
+        self.refresh_all()
+
+    @work(exclusive=True, group='settings-leave')
+    async def _leave_settings_then(self, settings, then) -> None:
+        """Ask what to do with the pending changes of ``settings``, then call ``then`` unless the user stays."""
+        if await settings.confirm_leave():
+            then()
+
+    def refresh_all(self) -> None:
+        """Load the configuration and the inventories again, and detect again, without asking anything."""
         self.workers.cancel_group(self, 'detect')
         self.reload()
 
@@ -428,6 +520,9 @@ class AppletApp(App):
         self.load_entries()
         self.catalog_changed()
         self.detect()
+        settings = self.settings_screen()
+        if settings is not None:
+            settings.inventory_reloaded()
 
     def refresh_hidden(self) -> None:
         """Match ``HIDDEN_APPS`` again after it changed, and redraw."""
@@ -450,5 +545,5 @@ class AppletApp(App):
         answer = await self.push_screen_wait(OverwriteScreen())
         if answer == 'overwrite':
             return True
-        self.action_refresh()
+        self.refresh_all()
         return False
