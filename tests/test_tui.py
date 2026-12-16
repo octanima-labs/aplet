@@ -1,0 +1,768 @@
+"""Tests for the TUI: the catalog model, symbols, version choices, the CLI entry, and the screens.
+
+Screens run headless through Textual's Pilot against the fake host of the
+manager-bootstrap tests: no package manager, installer, or sudo ever runs.
+"""
+
+import asyncio
+import importlib
+import sys
+
+import pytest
+import yaml
+
+from tests.test_manager_bootstrap import LINUX_INSTALLER, host, load_inventory  # noqa: F401  (fixture and helpers)
+
+
+SIZE = (140, 40)
+
+
+# Helpers
+
+
+def tui(name):
+    return importlib.import_module(f'aplet.tui.{name}')
+
+
+def view(modules, name, **fields):
+    listing = importlib.import_module('aplet.listing')
+    defaults = dict(name=name, installed=False, managed=False, method=None, detected=True)
+    defaults.update(fields)
+    return listing.AppView(**defaults)
+
+
+def entry(modules, name, **fields):
+    m = tui('model')
+    switchable = fields.pop('switchable', False)
+    return m.CatalogEntry(name, view(modules, name, **fields), switchable=switchable)
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+async def settle(pilot, app, seconds=5.0):
+    """Wait until background detection, previews, and runs are idle."""
+    for _ in range(int(seconds / 0.05)):
+        await pilot.pause(0.05)
+        busy = app.detecting or any(worker.is_running for worker in app.workers)
+        if not busy:
+            return
+    raise AssertionError('the TUI did not settle')
+
+
+def make_app(modules, api, **kwargs):
+    app_module = tui('app')
+    symbols = tui('symbols').Symbols(unicode=True)
+    return app_module.AppletApp(api, symbols=symbols, **kwargs)
+
+
+def catalog(app):
+    return app.screen if type(app.screen).__name__ == 'CatalogScreen' else next(
+        screen for screen in app.screen_stack if type(screen).__name__ == 'CatalogScreen'
+    )
+
+
+async def highlight(pilot, app, name):
+    screen = catalog(app)
+    screen.highlighted = name
+    screen.refresh_catalog()
+    await pilot.pause()
+
+
+@pytest.fixture(autouse=True)
+def keep_root_logging():
+    """Restore the root logger's handlers, which the CLI entry may replace."""
+    import logging
+
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    yield
+    for handler in root.handlers[:]:
+        if handler not in handlers:
+            root.removeHandler(handler)
+    for handler in handlers:
+        if handler not in root.handlers:
+            root.addHandler(handler)
+    root.setLevel(level)
+
+
+@pytest.fixture(autouse=True)
+def no_sudo(modules, monkeypatch):
+    monkeypatch.setattr(importlib.import_module('aplet.elevation'), 'applies', lambda: False)
+
+
+# Model
+
+
+class TestModel:
+    def test_fuzzy_search_matches_names_tags_and_categories(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([
+            entry(modules, 'lazygit', tags=('git',)),
+            entry(modules, 'firefox', tags=('browser',), category=('internet', 'browsers')),
+            entry(modules, 'tmux'),
+        ])
+
+        model.set_query('lzgt')
+        assert [found.name for found, _ in model.visible()] == ['lazygit']
+        model.set_query('browser')
+        assert [found.name for found, _ in model.visible()] == ['firefox']
+        model.set_query('')
+        assert [found.name for found, _ in model.visible()] == ['firefox', 'lazygit', 'tmux']
+
+    def test_name_ranks_above_description(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([
+            entry(modules, 'zed', description='An editor, not git'),
+            entry(modules, 'git'),
+        ])
+
+        model.set_query('git')
+
+        assert [found.name for found, _ in model.visible()][0] == 'git'
+
+    def test_filters_combine_within_and_across_kinds(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([
+            entry(modules, 'neovim', tags=('editor', 'cli'), installed=True),
+            entry(modules, 'pycharm', tags=('ide',)),
+            entry(modules, 'tmux', tags=('cli',), installed=True),
+        ])
+
+        model.set_filter('tag', {'editor', 'ide'})
+        assert [found.name for found, _ in model.visible()] == ['neovim', 'pycharm']
+        model.set_filter('tag', {'cli'})
+        model.set_filter('state', {m.INSTALLED})
+        assert [found.name for found, _ in model.visible()] == ['neovim', 'tmux']
+        model.set_filter('state', {m.NOT_INSTALLED})
+        assert model.visible() == []
+
+    def test_category_filter_matches_path_prefixes(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([entry(modules, 'neovim', category=('development', 'editors'))])
+
+        model.set_filter('category', {'development'})
+
+        assert [found.name for found, _ in model.visible()] == ['neovim']
+        assert 'development > editors' in model.facets()['category']
+
+    def test_hidden_apps_only_with_the_hidden_state(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([entry(modules, 'steam', hidden_by='tag:games'), entry(modules, 'tmux')])
+
+        assert [found.name for found, _ in model.visible()] == ['tmux']
+        model.set_filter('state', {m.HIDDEN})
+        assert [found.name for found, _ in model.visible()] == ['steam']
+
+    def test_detecting_entries_match_no_state(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([entry(modules, 'tmux', detected=False)])
+
+        assert len(model.visible()) == 1
+        model.set_filter('state', {m.INSTALLED, m.NOT_INSTALLED})
+        assert model.visible() == []
+
+    def test_actions_follow_the_state(self, modules):
+        m = tui('model')
+        listing = importlib.import_module('aplet.listing')
+
+        assert entry(modules, 'htop', method='pacman').actions() == (m.INSTALL,)
+        assert entry(modules, 'steam').actions() == ()
+        assert entry(modules, 'tmux', installed=True).actions() == (m.UNINSTALL,)
+        assert entry(modules, 'nodejs', installed=True, switchable=True).actions() == (m.SWITCH, m.UNINSTALL)
+        assert entry(modules, 'tmux', detected=False, method='pacman').actions() == ()
+        orphan = m.CatalogEntry('old', orphan=listing.OrphanView('old', method='apt'), orphan_uninstallable=True)
+        assert orphan.actions() == (m.UNINSTALL,) and orphan.state == m.ORPHANED
+
+    def test_selection_survives_searches_and_targets_it(self, modules):
+        m = tui('model')
+        model = m.CatalogModel()
+        model.set_entries([entry(modules, 'tmux'), entry(modules, 'lazygit')])
+
+        model.toggle('tmux')
+        model.set_query('git')
+        model.toggle('lazygit')
+
+        assert model.selected == {'tmux', 'lazygit'}
+        assert [target.name for target in model.targets('tmux')] == ['lazygit', 'tmux']
+        model.clear_selection()
+        assert [target.name for target in model.targets('tmux')] == ['tmux']
+
+
+class TestSymbols:
+    def test_ascii_fallback(self, modules):
+        symbols = tui('symbols')
+
+        assert not symbols.supports_unicode('ascii')
+        assert symbols.supports_unicode('UTF-8')
+        plain = symbols.Symbols(unicode=False)
+        assert all(ord(char) < 128 for name in symbols.ASCII for char in plain[name])
+        assert plain.icon('🔧') == ''
+
+    def test_icons_lose_the_variation_selector(self, modules):
+        assert tui('symbols').Symbols(unicode=True).icon('⚙️') == '⚙'
+
+
+class TestVersionChoices:
+    NODEJS = {'nodejs': {
+        'versions': ['20', '22'],
+        'default_version': '22',
+        'installers': {'linux': [{'cmd': ['nvm install {{app:version}}']}]},
+    }}
+
+    def record(self, modules, name, method, version=None, value=None):
+        modules.state.StateStore().record_install(
+            name, source='user', method=method, version=version, version_value=value,
+        )
+
+    def test_declared_versions_with_directions(self, modules, host):
+        api = load_inventory(modules, self.NODEJS)
+        self.record(modules, 'nodejs', 'linux', '20', '20')
+        api.reload()
+        choices = tui('version_choices').version_choices(api, api.get_app('nodejs'), pin='20')
+
+        by_name = {choice.name: choice for choice in choices}
+        assert by_name['22'].direction == 'upgrade'
+        assert by_name['20'].direction == 'equal' and by_name['20'].installed and by_name['20'].pinned
+        assert by_name['22'].default
+        assert tui('version_choices').can_switch(api, api.get_app('nodejs'))
+
+    def test_manager_without_versions_cannot_switch(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, {'tmux': {'managers': {'pacman': None}}})
+        self.record(modules, 'tmux', 'pacman')
+        api.reload()
+
+        assert not tui('version_choices').can_switch(api, api.get_app('tmux'))
+
+
+# CLI entry
+
+
+class TestEntry:
+    def test_without_a_terminal_the_usage_error_stays(self, modules, monkeypatch):
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: False, raising=False)
+
+        with pytest.raises(SystemExit) as exc:
+            modules.main.main([])
+
+        assert exc.value.code == 2
+
+    def test_terminal_opens_the_tui(self, modules, monkeypatch):
+        calls = []
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+        monkeypatch.setattr(sys.stdout, 'isatty', lambda: True, raising=False)
+        monkeypatch.setattr(importlib.import_module('aplet.tui'), 'run_tui', lambda inventory, **kw: calls.append(kw) or 0)
+
+        assert modules.main.main(['-v']) == 0
+        assert calls == [{'verbose': 1, 'quiet': False}]
+
+    def test_invalid_config_does_not_open_the_tui(self, modules, monkeypatch, capsys):
+        monkeypatch.setattr(sys.stdin, 'isatty', lambda: True, raising=False)
+        monkeypatch.setattr(sys.stdout, 'isatty', lambda: True, raising=False)
+        monkeypatch.setattr(importlib.import_module('aplet.tui'), 'run_tui', lambda *a, **k: pytest.fail('opened'))
+        modules.utils.Config.data.clear()
+        modules.utils.Config.FILE.parent.mkdir(parents=True, exist_ok=True)
+        modules.utils.Config.FILE.write_text('VERSIONS: [nodejs]\n')
+
+        assert modules.main.main([]) == 1
+        assert 'Invalid config file' in capsys.readouterr().out
+
+    def test_cli_import_does_not_import_textual(self, modules):
+        import subprocess
+
+        code = 'import sys, aplet.cli; print(any(m == "textual" or m.startswith("textual.") for m in sys.modules))'
+        out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, cwd=modules.repo_root)
+
+        assert out.stdout.strip() == 'False'
+
+
+# Screens
+
+
+APPS = {
+    'tmux': {'category': ['terminal'], 'tags': ['cli'], 'managers': {'pacman': None}},
+    'htop': {'category': ['system'], 'tags': ['cli'], 'managers': {'pacman': None}},
+    'pipx': {'dependencies': ['python'], 'installers': LINUX_INSTALLER},
+    'python': {'installers': LINUX_INSTALLER},
+    'httpie': {'description': 'HTTP client', 'managers': {'pipx': None}},
+}
+
+
+@pytest.fixture
+def api(modules, host):
+    host.tool('pacman')
+    host.installs_to('pipx', 'pipx', host.local_bin())
+    return load_inventory(modules, APPS)
+
+
+class TestShell:
+    def test_catalog_lists_every_app_with_its_state(self, modules, host, api):
+        modules.state.StateStore().record_install('tmux', source='user', method='pacman', package='tmux', manager={})
+        api.reload()
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                states = {name: found.state for name, found in app.model.entries.items()}
+                assert states['tmux'] == 'installed'
+                assert states['htop'] == 'not installed'
+                assert not catalog(app).query_one('#problems').display
+
+        run(scenario())
+
+    def test_small_terminal_asks_to_enlarge(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=(60, 15)) as pilot:
+                await pilot.pause()
+                assert type(app.screen).__name__ == 'TooSmallScreen'
+                await pilot.resize_terminal(*SIZE)
+                await pilot.pause()
+                assert type(app.screen).__name__ == 'CatalogScreen'
+
+        run(scenario())
+
+    def test_cheatsheet_lists_the_catalog_shortcuts(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await pilot.press('f1')
+                await pilot.pause()
+                assert type(app.screen).__name__ == 'CheatsheetScreen'
+                descriptions = {description for _, _, description in app.screen.entries}
+                assert {'Install', 'Uninstall', 'Switch version', 'Hide/unhide', 'Search', 'Filters', 'Refresh', 'Quit'} <= descriptions
+                await pilot.press('escape')
+                await pilot.pause()
+                assert type(app.screen).__name__ == 'CatalogScreen'
+
+        run(scenario())
+
+    def test_quit_is_refused_during_a_run(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                app.running = True
+                await pilot.press('q')
+                await pilot.pause()
+                assert app.is_running
+                app.running = False
+
+        run(scenario())
+
+    def test_loading_problems_badge(self, modules, host):
+        path = modules.inventory_path
+        path.write_text('### APLET INVENTORY ###\napps:\n  broken:\n    managers: pacman\n  tmux: {}\n')
+        api = modules.inventory.AppInventory().load(path, quiet=True)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                badge = catalog(app).query_one('#problems')
+                assert badge.display and '1' in str(badge.label)
+                await pilot.press('p')
+                await pilot.pause()
+                assert type(app.screen).__name__ == 'ProblemsScreen'
+                assert app.screen.findings[0].subject == 'broken'
+                assert app.screen.findings[0].locations
+
+        run(scenario())
+
+
+class TestCatalog:
+    def test_views_switch_and_keep_the_search(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await pilot.press('slash', *'htp', 'enter')
+                await pilot.pause()
+                screen = catalog(app)
+                tree = screen.query_one('CatalogTree')
+                assert screen.view_mode == 'tree'
+                await pilot.press('v')
+                await pilot.pause()
+                assert screen.view_mode == 'list'
+                names = [node.data[1] for node in tree.root.children]
+                assert names[0] in {'htop', 'httpie'}
+                assert screen.query_one('#search').value == 'htp'
+
+        run(scenario())
+
+    def test_tree_groups_by_category(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                tree = catalog(app).query_one('CatalogTree')
+                groups = [str(node.label) for node in tree.root.children]
+                assert any('terminal' in label for label in groups)
+                assert groups[-1] == 'Uncategorized'
+
+        run(scenario())
+
+    def test_details_show_the_app(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'httpie')
+                body = str(catalog(app).query_one('#detail-body').render())
+                assert 'HTTP client' in body
+
+        run(scenario())
+
+    def test_hide_and_unhide(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'htop')
+                await pilot.press('h')
+                await settle(pilot, app)
+                assert yaml.safe_load(modules.utils.Config.FILE.read_text())['HIDDEN_APPS'] == ['htop']
+                assert 'htop' not in [found.name for found, _ in app.model.visible()]
+                app.model.set_filter('state', {'hidden'})
+                await highlight(pilot, app, 'htop')
+                await pilot.press('h')
+                await settle(pilot, app)
+                assert yaml.safe_load(modules.utils.Config.FILE.read_text())['HIDDEN_APPS'] == []
+
+        run(scenario())
+
+    def test_config_changed_elsewhere_asks_before_writing(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                modules.utils.Config.FILE.parent.mkdir(parents=True, exist_ok=True)
+                modules.utils.Config.FILE.write_text('OUTPUT_LINES: 12\n')
+                await highlight(pilot, app, 'htop')
+                await pilot.press('h')
+                await pilot.pause(0.2)
+                assert type(app.screen).__name__ == 'OverwriteScreen'
+                await pilot.click('#overwrite')
+                await settle(pilot, app)
+                assert yaml.safe_load(modules.utils.Config.FILE.read_text())['HIDDEN_APPS'] == ['htop']
+
+        run(scenario())
+
+
+class TestRuns:
+    def test_plan_dialog_plans_again_when_an_option_changes(self, modules, host, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'pipx')
+                await pilot.press('i')
+                await settle(pilot, app)
+                screen = app.screen
+                assert type(screen).__name__ == 'PlanScreen'
+                assert [entry.app.name for entry in screen.plan.entries] == ['python', 'pipx']
+                screen.query_one('#needed').value = False
+                await settle(pilot, app)
+                assert screen.plan.entries == []
+                assert 'missing dependencies' in screen.plan.result('pipx').reason
+                assert screen.query_one('#confirm').disabled
+                await pilot.press('escape')
+                await pilot.pause()
+                assert host.installs == []
+                assert not list(importlib.import_module('aplet.session_log').sessions_dir().glob('*.log'))
+
+        run(scenario())
+
+    def test_confirmed_run_installs_and_logs(self, modules, host, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'pipx')
+                await pilot.press('i')
+                await settle(pilot, app)
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                screen = app.screen
+                assert type(screen).__name__ == 'RunScreen'
+                assert screen.finished and screen.result.status == 'completed'
+                assert host.installs == [('python', 'linux'), ('pipx', 'linux')]
+                summary = str(screen.query_one('#run-summary').render())
+                assert 'Install completed' in summary and 'Logs:' in summary
+                [log] = importlib.import_module('aplet.session_log').sessions_dir().glob('*_install.log')
+                assert 'tui, as install --needed pipx' in log.read_text()
+                await pilot.press('escape')
+                await settle(pilot, app)
+                assert type(app.screen).__name__ == 'CatalogScreen'
+                assert app.model.get('pipx').state == 'installed'
+
+        run(scenario())
+
+    def test_selection_reports_skipped_apps(self, modules, host, api):
+        modules.state.StateStore().record_install('tmux', source='user', method='pacman', package='tmux', manager={})
+        api.reload()
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                app.model.selected = {'tmux', 'htop'}
+                await pilot.press('i')
+                await settle(pilot, app)
+                screen = app.screen
+                assert screen.request.targets == ['htop']
+                assert screen.request.skipped == [('tmux', 'already installed')]
+
+        run(scenario())
+
+    def test_cancel_stops_the_rest_of_the_run(self, modules, host, api, monkeypatch):
+        original = host.install
+
+        async def scenario():
+            app = make_app(modules, api)
+
+            def install(target, method):
+                outcome = original(target, method)
+                if target.name == 'python':
+                    app.screen.run_session.cancel()
+                return outcome
+
+            monkeypatch.setattr(host, 'install', install)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'pipx')
+                await pilot.press('i')
+                await settle(pilot, app)
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                screen = app.screen
+                assert screen.result.status == 'cancelled'
+                assert str(screen.result.get('pipx').outcome) == 'not run'
+                assert 'Install cancelled' in str(screen.query_one('#run-summary').render())
+
+        run(scenario())
+
+    def test_uninstall_run(self, modules, host, api, monkeypatch):
+        removed = []
+        modules.state.StateStore().record_install('tmux', source='user', method='pacman', package='tmux', manager={})
+        api.reload()
+        monkeypatch.setattr(type(api), '_uninstall_app', lambda self, app, **kwargs: removed.append(app.name) or 0)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tmux')
+                await pilot.press('u')
+                await settle(pilot, app)
+                assert type(app.screen).__name__ == 'PlanScreen'
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                assert removed == ['tmux']
+                assert 'Uninstall completed' in str(app.screen.query_one('#run-summary').render())
+
+        run(scenario())
+
+
+class TestVersionSwitch:
+    NODEJS = {'nodejs': {
+        'versions': ['20', '22'],
+        'default_version': '20',
+        'installers': {'linux': [{'cmd': ['nvm install {{app:version}}']}]},
+    }}
+
+    def setup(self, modules, version, value):
+        api = load_inventory(modules, self.NODEJS)
+        modules.state.StateStore().record_install(
+            'nodejs', source='user', method='linux', version=version, version_value=value,
+        )
+        api.reload()
+        return api
+
+    async def open_picker(self, pilot, app):
+        await settle(pilot, app)
+        await highlight(pilot, app, 'nodejs')
+        await pilot.press('s')
+        await settle(pilot, app)
+        assert type(app.screen).__name__ == 'VersionPickerScreen'
+        return app.screen
+
+    def pick(self, screen, name):
+        option_list = screen.query_one('#versions')
+        option_list.highlighted = [choice.name for choice in screen.choices].index(name)
+
+    def test_upgrade_goes_to_the_plan(self, modules, host):
+        api = self.setup(modules, '20', '20')
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                picker = await self.open_picker(pilot, app)
+                self.pick(picker, '22')
+                await pilot.pause()
+                assert not picker.query_one('#continue').disabled
+                await pilot.click('#continue')
+                await settle(pilot, app)
+                plan = app.screen.plan
+                assert plan.entries[0].switch is not None
+                assert plan.entries[0].switch.direction == 'upgrade'
+
+        run(scenario())
+
+    def test_downgrade_needs_force(self, modules, host):
+        api = self.setup(modules, '22', '22')
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                picker = await self.open_picker(pilot, app)
+                self.pick(picker, '20')
+                await pilot.pause()
+                assert picker.query_one('#continue').disabled
+                assert 'Force' in str(picker.query_one('#picker-note').render())
+                picker.query_one('#force').value = True
+                await pilot.pause()
+                assert not picker.query_one('#continue').disabled
+
+        run(scenario())
+
+    def test_pin_is_updated_after_a_successful_switch(self, modules, host):
+        modules.utils.Config.FILE.parent.mkdir(parents=True, exist_ok=True)
+        modules.utils.Config.FILE.write_text("VERSIONS:\n  nodejs: '20'\n")
+        modules.utils.Config.load()
+        modules.utils.Config.data['INVENTORY_SOURCES'] = []
+        api = self.setup(modules, '20', '20')
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                picker = await self.open_picker(pilot, app)
+                self.pick(picker, '22')
+                await pilot.pause()
+                assert 'pinned' in str(picker.query_one('#picker-note').render())
+                picker.query_one('#pin').value = True
+                await pilot.click('#continue')
+                await settle(pilot, app)
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                assert app.screen.result.status == 'completed'
+                assert yaml.safe_load(modules.utils.Config.FILE.read_text())['VERSIONS'] == {'nodejs': '22'}
+
+        run(scenario())
+
+
+
+class TestMoreScenarios:
+    def test_refresh_keeps_search_filters_and_selection(self, modules, host, api, monkeypatch):
+        monkeypatch.setattr(modules.inventory.AppInventory, 'load', lambda self, *a, **k: api)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await pilot.press('slash', *'tmux', 'enter', 'v')
+                app.model.toggle('tmux')
+                app.model.set_filter('tag', {'cli'})
+                await pilot.press('f5')
+                await settle(pilot, app)
+                screen = catalog(app)
+                assert screen.view_mode == 'list'
+                assert app.model.query == 'tmux' and app.model.filters['tag'] == {'cli'}
+                assert app.model.selected == {'tmux'}
+                assert [found.name for found, _ in app.model.visible()] == ['tmux']
+
+        run(scenario())
+
+    def test_single_app_method_choice(self, modules, host):
+        host.tool('pacman')
+        host.tool('flatpak')
+        api = load_inventory(modules, {'firefox': {'managers': {'pacman': None, 'flatpak': None}}})
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'firefox')
+                await pilot.press('i')
+                await settle(pilot, app)
+                screen = app.screen
+                assert screen.plan.entries[0].method == 'pacman'
+                screen.query_one('#method').value = 'flatpak'
+                await settle(pilot, app)
+                assert screen.plan.entries[0].method == 'flatpak'
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                assert host.installs == [('firefox', 'flatpak')]
+
+        run(scenario())
+
+    def test_sudo_not_granted_installs_nothing(self, modules, host, api, monkeypatch):
+        from contextlib import contextmanager
+
+        elevation = importlib.import_module('aplet.elevation')
+        monkeypatch.setattr(elevation, 'applies', lambda: True)
+        monkeypatch.setattr(elevation, 'plan_needs_sudo', lambda plan, inventory: True)
+        monkeypatch.setattr(elevation.SudoSession, 'start', lambda self: False)
+        suspended = []
+
+        async def scenario():
+            app = make_app(modules, api)
+
+            @contextmanager
+            def suspend():
+                suspended.append(True)
+                yield
+
+            monkeypatch.setattr(app, 'suspend', suspend)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'htop')
+                await pilot.press('i')
+                await settle(pilot, app)
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                result = app.screen.result
+                assert suspended == [True]
+                assert result.status == 'failed'
+                assert result.failure == elevation.NOT_GRANTED
+                assert host.installs == []
+
+        run(scenario())
+
+    def test_tui_run_matches_the_cli(self, modules, host, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'pipx')
+                await pilot.press('i')
+                await settle(pilot, app)
+                await pilot.click('#confirm')
+                await settle(pilot, app)
+                return app.screen.result
+
+        tui_result = run(scenario())
+        tui_outcomes = [(found.name, str(found.outcome), found.method) for found in tui_result.apps]
+        tui_installs = list(host.installs)
+        tui_records = {name: record.method for name, record in api.state.records().items()}
+
+        modules.state_path.unlink()
+        host.installs.clear()
+        for path in host.local_bin().glob('pipx*'):
+            path.unlink()
+        api.reload()
+        cli_result = api.install('pipx', needed=True, yes=True)
+
+        assert [(found.name, str(found.outcome), found.method) for found in cli_result.apps] == tui_outcomes
+        assert host.installs == tui_installs
+        assert {name: record.method for name, record in api.state.records().items()} == tui_records

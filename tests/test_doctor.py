@@ -678,3 +678,32 @@ class TestRegistry:
     def test_unknown_group(self, doctor):
         with pytest.raises(ValueError):
             doctor.register('network')
+
+
+class TestLoadProblems:
+    def load(self, modules):
+        modules.utils.Config.load()
+        return modules.inventory.AppInventory().load(quiet=True)
+
+    def test_invalid_entry_and_clash_with_locations(self, doctor, modules, host):
+        base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})
+        alice = write_inventory(modules.home.joinpath('alice.yml'), {'docker': {}, 'broken': {'managers': 'pacman'}})
+        write_config(modules, sources_config(('base', base), ('alice', alice)))
+
+        problems = doctor.load_problems(self.load(modules))
+
+        assert [(finding.severity, finding.subject) for finding in problems] == [
+            ('error', 'broken'), ('warning', 'docker'),
+        ]
+        assert problems[0].locations and problems[0].locations[0].startswith('~')
+        assert problems[0].hint
+
+    def test_clean_setup_has_no_problems(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'mytool': {}})
+
+        assert doctor.load_problems(self.load(modules)) == []
+
+    def test_undefined_dependency_is_not_a_load_problem(self, doctor, modules, host):
+        write_inventory(modules.inventory_path, {'mytool': {'dependencies': ['ghost']}})
+
+        assert doctor.load_problems(self.load(modules)) == []

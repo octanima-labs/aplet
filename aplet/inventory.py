@@ -1070,6 +1070,10 @@ class AppInventory:
         self._hidden = hidden
         self._hidden_unmatched = list(dict.fromkeys(p.text for p in patterns if p.text not in matched))
 
+    def refresh_hidden(self) -> None:
+        """Match ``HIDDEN_APPS`` again, after the setting changed while the inventory stays loaded (the TUI)."""
+        self._compute_hidden()
+
     def hidden_by(self, name: str) -> str | None:
         """Return the first ``HIDDEN_APPS`` pattern that hides the catalog app ``name``, or ``None``.
 
@@ -2780,6 +2784,7 @@ class AppInventory:
         *,
         installer: str | None,
         force: bool,
+        method: str | None = None,
     ) -> tuple[str, SwitchPlan | None, str | None]:
         """Decide what installing ``request`` of ``app`` means, before anything is installed.
 
@@ -2798,6 +2803,9 @@ class AppInventory:
             if installer not in app.installers or self.method_version_skip_reason(app, installer, request.name):
                 return 'install', None, None
             method = installer
+        elif method is not None:
+            if self.method_version_skip_reason(app, method, request.name):
+                return 'install', None, None
         else:
             method, _ = self._select_install_plan(app, version_name=request.name)
             if method is None:
@@ -2872,14 +2880,28 @@ class AppInventory:
 
     # Planning
 
+    def reset_resolutions(self) -> None:
+        """Forget the version values resolved so far, so the next plan resolves them again.
+
+        :meth:`install` does it before planning; a front end that previews a
+        plan with :meth:`plan_install` calls it first.
+        """
+        self._resolutions = ResolutionCache()
+
     def plan_install(
         self,
         *targets: str | App | list[str | App],
         installer: str | None = None,
         force: bool = False,
         needed: bool = False,
+        method: str | None = None,
     ) -> 'InstallPlan':
         """Resolve ``targets`` into an ordered :class:`InstallPlan` without changing anything.
+
+        ``method`` installs the requested targets with that package manager
+        or custom installer instead of the one Aplet would choose; it must be
+        defined by the app and usable on this host (directly, or through a
+        manager Aplet can install first), otherwise the target fails.
 
         Each requested target that needs work becomes a plan entry. With
         ``needed``, each missing dependency and each provider of a missing
@@ -2917,6 +2939,7 @@ class AppInventory:
                 force=force,
                 needed=needed,
                 stack=(),
+                method=method,
             )
         return plan
 
@@ -2931,6 +2954,7 @@ class AppInventory:
         force: bool,
         needed: bool,
         stack: tuple[str, ...],
+        method: str | None = None,
     ) -> tuple[Outcome | None, str | None]:
         """Add ``app`` (after what it needs) to ``plan``.
 
@@ -2954,7 +2978,7 @@ class AppInventory:
 
         switch = None
         if role == REQUESTED:
-            kind, switch, reason = self._plan_target(app, request, installer=installer, force=force)
+            kind, switch, reason = self._plan_target(app, request, installer=installer, force=force, method=method)
             if kind in ('refused', 'error'):
                 return decide(Outcome.FAILED, reason)
             if kind == 'noop':
@@ -2973,6 +2997,16 @@ class AppInventory:
                     f"installer '{installer}' cannot install version '{request.name}': {reason}",
                 )
             method = installer
+        elif method is not None and role == REQUESTED:
+            if method not in app.installers and method not in app.managers:
+                return decide(Outcome.FAILED, f"'{method}' is not a method of '{name}'")
+            reason = self.method_version_skip_reason(app, method, request.name)
+            if reason is not None:
+                return decide(Outcome.FAILED, f"'{method}' cannot install version '{request.name}': {reason}")
+            if method not in self._available_method_names(app):
+                if method not in self._bootstrap_methods(app, version_name=request.name):
+                    return decide(Outcome.FAILED, f"'{method}' is not usable on this host")
+                bootstrap = self._bootstrap_plan(method)
         else:
             method, bootstrap = self._select_install_plan(app, version_name=request.name)
             if method is None and self._select_install_plan(app)[0] is not None:
@@ -3223,6 +3257,9 @@ class AppInventory:
         stop_reason: str | None = None
         for entry in plan.entries:
             name = entry.app.name
+            if stop_reason is None and session.cancelled():
+                result.cancelled = True
+                stop_reason = 'the run was cancelled'
             if stop_reason is not None:
                 app_result = entry.result(Outcome.NOT_RUN, stop_reason)
             else:
@@ -3265,6 +3302,8 @@ class AppInventory:
         confirm: 'Callable[[InstallPlan], bool] | None' = None,
         fail_fast: bool = False,
         prepare: 'Callable[[InstallPlan], None] | None' = None,
+        plan: 'InstallPlan | None' = None,
+        method: str | None = None,
     ) -> RunResult:
         """Plan the targets, get the plan approved, and install it.
 
@@ -3293,6 +3332,8 @@ class AppInventory:
                 :class:`App` objects, possibly nested in lists. Without a
                 version, each app installs its pinned or default version.
             installer: Custom installer to use for the requested targets.
+            method: Package manager or custom installer to use for the
+                requested targets (see :meth:`plan_install`).
             force: Reinstall apps that are already installed, and allow
                 downgrades and switches whose direction is unknown.
             venv: Virtual environment for pip-managed targets.
@@ -3303,17 +3344,24 @@ class AppInventory:
             confirm: Asks the user to approve the plan.
             fail_fast: Stop at the first failed app.
             prepare: Runs after approval, before the first app.
+            plan: A plan already made with :meth:`plan_install` (after
+                :meth:`reset_resolutions`) and shown to the user, for front
+                ends that preview plans before a run starts. ``targets``,
+                ``installer``, and ``needed`` are then ignored; ``force`` and
+                ``venv`` must match the ones used for the preview. The plan
+                is reported and approved as if it had just been made.
 
         Returns:
             The :class:`aplet.outcomes.RunResult` of the run.
         """
         result = RunResult('install')
-        flattened = self._flatten_targets(targets)
-        if len(flattened) == 0:
-            logger.warning("Specify a package to install")
-            return result
-        self._resolutions = ResolutionCache()
-        plan = self.plan_install(flattened, installer=installer, force=force, needed=needed)
+        if plan is None:
+            flattened = self._flatten_targets(targets)
+            if len(flattened) == 0:
+                logger.warning("Specify a package to install")
+                return result
+            self.reset_resolutions()
+            plan = self.plan_install(flattened, installer=installer, force=force, needed=needed, method=method)
         self._log_decisions(plan.results)
         result.apps.extend(plan.results)
         session.emit(plan.ready_event())
@@ -3378,6 +3426,7 @@ class AppInventory:
         confirm: 'Callable[[InstallPlan], bool] | None' = None,
         fail_fast: bool = False,
         prepare: 'Callable[[InstallPlan], None] | None' = None,
+        plan: 'InstallPlan | None' = None,
     ) -> RunResult:
         """Plan, approve, and uninstall each target, following the recorded install method when known.
 
@@ -3386,17 +3435,20 @@ class AppInventory:
         Targets that no layer defines are matched against :attr:`orphans`;
         orphans installed through a package manager are removed with the
         recorded package name and manager settings. Apps that are not
-        installed are skipped. Approval works as in :meth:`install`.
+        installed are skipped. Approval works as in :meth:`install`, and so
+        does ``plan``: a plan made with :meth:`plan_uninstall` and already
+        shown to the user runs instead of planning ``targets`` again.
 
         Returns:
             The :class:`aplet.outcomes.RunResult` of the run.
         """
         result = RunResult('uninstall')
-        flattened = self._flatten_targets(targets)
-        if len(flattened) == 0:
-            logger.warning("Specify a package to uninstall")
-            return result
-        plan = self.plan_uninstall(flattened)
+        if plan is None:
+            flattened = self._flatten_targets(targets)
+            if len(flattened) == 0:
+                logger.warning("Specify a package to uninstall")
+                return result
+            plan = self.plan_uninstall(flattened)
         self._log_decisions(plan.results)
         result.apps.extend(plan.results)
         session.emit(plan.ready_event(uninstall=True))

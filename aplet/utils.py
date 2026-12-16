@@ -39,7 +39,7 @@ def log_file() -> Path:
     return log_dir().joinpath(LOG_FILE_NAME)
 
 
-def configure_logging(level: str = 'INFO', stream=None) -> None:
+def configure_logging(level: str = 'INFO', stream=None, *, console: bool = True, force: bool = False) -> None:
     """Configure file and console logging.
 
     The diagnostic log goes to :func:`log_file`.
@@ -48,16 +48,22 @@ def configure_logging(level: str = 'INFO', stream=None) -> None:
         level: Root log level name.
         stream: Console stream; ``None`` keeps the default (stdout). Pass
             ``sys.stderr`` when stdout must carry only machine-readable output.
+        console: ``False`` installs no console handler, for full-screen front
+            ends (the TUI) that show messages themselves; the diagnostic log
+            is written as usual.
+        force: Replace the handlers a previous call installed.
     """
     path = log_file()
     path.parent.mkdir(parents=True, exist_ok=True)
+    options = {'force': True} if force else {}
     tuning.basicConfig(
         filename=str(path),
-        console=True,
+        console=console,
         level=level,
         max_bytes='10 MB',
         backup_count=3,
         stream=stream,
+        **options,
     )
 
 
@@ -499,6 +505,7 @@ class Shell:
         kwargs.setdefault('stdin', subprocess.PIPE if input is not None else subprocess.DEVNULL)
         kwargs['stdout'] = subprocess.PIPE
         kwargs['stderr'] = subprocess.PIPE
+        session.raise_if_cancelled()
         run = session.current()
         command_id = run.next_command_id() if run is not None else 0
         if run is not None:
@@ -517,10 +524,22 @@ class Shell:
         timeout = kwargs.pop('timeout', None)
         input_data = kwargs.pop('input', None)
         if not capture_output:
+            from . import session
+
             kwargs.setdefault('stdin', subprocess.DEVNULL)
             kwargs.pop('text', None)
+            session.raise_if_cancelled()
             process = subprocess.Popen(popen_args, text=True, **kwargs)
-            returncode = process.wait(timeout=timeout)
+            try:
+                returncode = _wait_cancellable(process, timeout, session.current())
+            except KeyboardInterrupt:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                raise
             if check and returncode != 0:
                 raise CommandError(returncode, process.args, display=display)
             return subprocess.CompletedProcess(process.args, returncode, None, None)
@@ -598,8 +617,13 @@ class _StartedCommand:
             pass
 
     def wait(self, timeout: float | None = None) -> int:
-        """Wait for the command to exit; see ``subprocess.Popen.wait``."""
-        return self.process.wait(timeout=timeout)
+        """Wait for the command to exit; see ``subprocess.Popen.wait``.
+
+        Raises ``KeyboardInterrupt`` as soon as the run the command belongs
+        to is cancelled (see :meth:`aplet.session.Run.cancel`), so the caller
+        stops the command as it does on Ctrl+C.
+        """
+        return _wait_cancellable(self.process, timeout, self._run)
 
     def finish(self) -> subprocess.CompletedProcess:
         """Collect the output once the process has exited, report the end, and return the result."""
@@ -620,6 +644,30 @@ class _StartedCommand:
             self.process.args, returncode, self._readers[0].text(), self._readers[1].text()
         )
         return self._finished
+
+
+#: Seconds between checks for a cancelled run while a command runs.
+CANCEL_POLL_SECONDS = 0.1
+
+
+def _wait_cancellable(process: subprocess.Popen, timeout: float | None, run) -> int:
+    """Wait for ``process`` like ``Popen.wait``, raising ``KeyboardInterrupt`` once ``run`` is cancelled."""
+    import time
+
+    if run is None:
+        return process.wait(timeout=timeout)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if run.cancelled:
+            raise KeyboardInterrupt()
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        step = CANCEL_POLL_SECONDS if remaining is None else min(CANCEL_POLL_SECONDS, remaining)
+        try:
+            return process.wait(timeout=step)
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _locale_encoding() -> str:
@@ -1113,6 +1161,8 @@ class Config:
     USER_LAYER = 'user'
     SOURCES_KEY = 'INVENTORY_SOURCES'
     HIDDEN_KEY = 'HIDDEN_APPS'
+    VERSIONS_KEY = 'VERSIONS'
+    _user_file_stamp: tuple[int, int] | None = None
     SOURCE_FIELDS = ('name', 'path', 'include', 'exclude', 'enabled')
     SOURCE_NAME_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
     OBSOLETE_INVENTORY_KEY = 'DEFAULT_INVENTORY_PATH'
@@ -1490,7 +1540,55 @@ class Config:
         cls.obsolete_repo_dir = effective.get(cls.OBSOLETE_REPO_DIR_KEY) is not None
         cls.data.clear()
         cls.data.update(normalized)
+        cls._user_file_stamp = cls._file_stamp()
         return cls.data
+
+    @classmethod
+    def _file_stamp(cls) -> tuple[int, int] | None:
+        """Return the user config file's modification time and size, or ``None`` when it does not exist."""
+        try:
+            stat = Path(cls.FILE).stat()
+        except (OSError, TypeError):
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    @classmethod
+    def user_file_changed(cls) -> bool:
+        """Return whether the user config file changed on disk since the last :meth:`load`.
+
+        Aplet's own saves reload the configuration, so only changes made
+        elsewhere (another program, another Aplet process) count. Long-lived
+        front ends such as the TUI check it before writing, so they never
+        overwrite such a change without asking.
+        """
+        return cls._file_stamp() != cls._user_file_stamp
+
+    @classmethod
+    def set_pin(cls, app_name: str, version: str) -> None:
+        """Pin ``app_name`` to ``version`` in the user config file's ``VERSIONS``.
+
+        Only that pin changes; other pins, settings, comments, and blank lines
+        stay, and the file is created when missing. The pin replaces a system
+        file's pin for the same app, as any user pin does.
+
+        Raises:
+            ValueError: ``version`` is not a valid version name, or the app
+                name contains a dot, which ``VERSIONS`` keys cannot hold
+                (edit the file with ``aplet conf`` instead); nothing is saved.
+            TypeError: ``version`` is not a string; nothing is saved.
+        """
+        cls._normalize_versions({app_name: version})
+        if '.' in app_name:
+            raise ValueError(f"[-] Cannot pin '{app_name}' here: app names with a dot need 'aplet conf'")
+        conf = cls._conf if cls._conf is not None else cls._bind()
+        conf.get(cls.VERSIONS_KEY)
+        try:
+            conf.set(f"{cls.VERSIONS_KEY}.{app_name}", version)
+            conf.save()
+        except Exception:
+            cls._conf = None  # drop the rejected in-memory value
+            raise
+        cls.load()
 
     @classmethod
     def obsolete_key_notes(cls) -> list[tuple[str, str, str]]:

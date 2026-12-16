@@ -652,3 +652,47 @@ def render_text(report: Report, console: Console | None = None) -> None:
     summary = summary_line(report)
     style = 'bold red' if report.errors else ('yellow' if report.warnings else 'green')
     console.print(styled(summary, style), soft_wrap=True)
+
+
+# Problems met while loading
+
+#: Checks that report what loading the configuration, the inventories, and the
+#: install state found, with their groups. They read only what is already
+#: loaded (and the inventory files), and query no package manager.
+LOAD_CHECKS: tuple[tuple[str, Check], ...] = (
+    ('config', check_system_config_files),
+    ('config', check_obsolete_keys),
+    ('inventories', check_inventory_files),
+    ('inventories', check_inventory_entries),
+    ('inventories', check_clashes),
+    ('state', check_state_file),
+)
+
+
+def load_problems(inventory: AppInventory | None) -> list[Finding]:
+    """Return the problems found while loading, as findings, for front ends that do not print warnings.
+
+    The TUI shows these instead of the warnings that commands print while
+    loading: skipped system config files, obsolete keys, missing or invalid
+    inventory files, invalid entries (with their ``file:line``), clashes
+    between sources, and an unreadable state file. Unlike :func:`run`, the
+    configuration and ``inventory`` must already be loaded; nothing is loaded
+    again and no package manager is queried.
+
+    Args:
+        inventory: The loaded catalog, or ``None`` when it could not be loaded.
+
+    Returns:
+        The findings, errors first.
+    """
+    ctx = DoctorContext(
+        config_warnings=list(ut.Config.load_warnings),
+        obsolete_keys=ut.Config.obsolete_key_notes(),
+        inventory=inventory,
+        catalog=inventory,
+    )
+    findings: list[Finding] = []
+    for group, check in LOAD_CHECKS:
+        findings.extend(_run_check(group, check, ctx))
+    findings.sort(key=lambda finding: finding.severity != ERROR)
+    return findings

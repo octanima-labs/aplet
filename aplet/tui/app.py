@@ -1,0 +1,454 @@
+"""The TUI application: screens, global shortcuts, background detection, and problem reporting.
+
+:class:`AppletApp` owns the loaded inventory and the :class:`~aplet.tui.model.CatalogModel`.
+One lock (:attr:`AppletApp.backend_lock`) serializes everything that queries
+package managers: installed-state detection, plan previews, and runs.
+"""
+
+from dataclasses import replace
+import logging
+import threading
+
+from rich.text import Text
+from textual import work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Label, Static
+
+from .. import doctor
+from .. import listing
+from .. import utils as ut
+from ..inventory import AppInventory
+from . import model as m
+from .symbols import Symbols
+from .version_choices import can_switch
+
+
+logger = ut.get_logger(__name__)
+
+MIN_WIDTH = 80
+MIN_HEIGHT = 24
+DETECTION_BATCH = 25
+
+#: Cheatsheet areas, by action name. Actions not listed go to "General".
+AREAS = {
+    'focus_search': 'Search and filters',
+    'filters': 'Search and filters',
+    'clear_filters': 'Search and filters',
+    'toggle_view': 'Views',
+    'toggle_group': 'Views',
+    'select': 'Selection',
+    'clear_selection': 'Selection',
+    'install': 'Apps',
+    'uninstall': 'Apps',
+    'switch': 'Apps',
+    'hide': 'Apps',
+    'problems': 'General',
+    'refresh': 'General',
+    'cheatsheet': 'General',
+    'quit': 'General',
+    'cancel_run': 'Runs',
+    'close': 'Runs',
+}
+
+
+def entry_for_app(inventory, app, *, icon_resolver=None, probe: bool) -> m.CatalogEntry:
+    """Return the catalog entry of ``app``: the static view, or the probed one with ``probe``."""
+    if not probe:
+        return m.CatalogEntry(app.name, listing.build_static_view(inventory, app, icon_resolver=icon_resolver))
+    try:
+        view = listing.build_view(inventory, app, icon_resolver=icon_resolver)
+    except Exception as exc:  # one broken app must not stop detection
+        logger.warning(f"Unable to detect whether '{app.name}' is installed: {ut.error_text(exc)}")
+        view = replace(listing.build_static_view(inventory, app, icon_resolver=icon_resolver), detected=True)
+        return m.CatalogEntry(app.name, view)
+    switchable = False
+    if view.installed:
+        try:
+            switchable = can_switch(inventory, app, pin=view.pinned_version)
+        except Exception:
+            logger.debug(f"Unable to list the versions of '{app.name}'", exc_info=True)
+    return m.CatalogEntry(app.name, view, switchable=switchable)
+
+
+def orphan_entries(inventory) -> list[m.CatalogEntry]:
+    """Return the catalog entries of the orphans, with whether Aplet can uninstall each."""
+    from ..managers import MANAGERS
+
+    entries = []
+    for orphan in listing.build_orphans(inventory.orphans, inventory.excluded_by):
+        uninstallable = orphan.method in MANAGERS or inventory.excluded_definition(orphan.name, orphan.source) is not None
+        entries.append(m.CatalogEntry(orphan.name, orphan=orphan, orphan_uninstallable=uninstallable))
+    return entries
+
+
+class TuiLogHandler(logging.Handler):
+    """Shows warnings and errors logged outside runs as TUI notifications.
+
+    During a run, the run's own log bridge reports them on the run screen,
+    so this handler stays quiet.
+    """
+
+    def __init__(self, app: 'AppletApp'):
+        super().__init__(level=logging.WARNING)
+        self._app = app
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from .. import session
+
+        if session.current() is not None or self._app.running:
+            return
+        try:
+            message = ut.error_text(Exception(record.getMessage()))
+        except Exception:
+            return
+        severity = 'error' if record.levelno >= logging.ERROR else 'warning'
+        try:
+            if threading.current_thread() is threading.main_thread():
+                self._app.notify(message, severity=severity)
+            else:
+                self._app.call_from_thread(self._app.notify, message, severity=severity)
+        except Exception:
+            pass
+
+
+class TooSmallScreen(Screen):
+    """Asks the user to enlarge the terminal."""
+
+    def compose(self) -> ComposeResult:
+        yield Static(
+            f"Enlarge the terminal to at least {MIN_WIDTH}×{MIN_HEIGHT} cells to use Aplet.",
+            id='too-small',
+        )
+
+
+class ProblemsScreen(ModalScreen):
+    """Lists the problems found while loading, with their locations and hints."""
+
+    BINDINGS = [Binding('escape', 'dismiss', 'Close')]
+
+    def __init__(self, findings: list[doctor.Finding]):
+        super().__init__()
+        self.findings = findings
+
+    def compose(self) -> ComposeResult:
+        text = Text()
+        for finding in self.findings:
+            style = 'bold red' if finding.severity == doctor.ERROR else 'bold yellow'
+            text.append(f"{finding.severity.upper()} ", style=style)
+            text.append(f"{finding.subject}: {finding.message}\n")
+            for location in finding.locations:
+                text.append(f"    at {location}\n", style='dim')
+            if finding.hint:
+                text.append(f"    {finding.hint}\n", style='cyan')
+        with Vertical(classes='dialog'):
+            yield Label(f"Problems found while loading ({len(self.findings)})", classes='dialog-title')
+            with VerticalScroll():
+                yield Static(text or 'No problems.', id='problems-list')
+            with Horizontal(classes='dialog-buttons'):
+                yield Button('Close', id='close', variant='primary')
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss()
+
+
+class CheatsheetScreen(ModalScreen):
+    """Lists the shortcuts of the screen below, grouped by area."""
+
+    BINDINGS = [Binding('escape', 'dismiss', 'Close'), Binding('f1', 'dismiss', 'Close', show=False)]
+
+    def __init__(self, bindings: list[tuple[str, str, str]]):
+        super().__init__()
+        self.entries = bindings
+
+    def compose(self) -> ComposeResult:
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for area, key, description in self.entries:
+            groups.setdefault(area, []).append((key, description))
+        text = Text()
+        for area in sorted(groups, key=lambda name: (name == 'General', name)):
+            text.append(f"{area}\n", style='bold')
+            for key, description in groups[area]:
+                text.append(f"  {key:<14}", style='cyan')
+                text.append(f"{description}\n")
+            text.append('\n')
+        with Vertical(classes='dialog'):
+            yield Label('Keyboard shortcuts', classes='dialog-title')
+            with VerticalScroll():
+                yield Static(text, id='cheatsheet')
+            with Horizontal(classes='dialog-buttons'):
+                yield Button('Close', id='close', variant='primary')
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss()
+
+
+class OverwriteScreen(ModalScreen[str]):
+    """Asks whether to reload a config file changed elsewhere or to overwrite it."""
+
+    BINDINGS = [Binding('escape', "dismiss('reload')", 'Reload')]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes='dialog'):
+            yield Label('The config file changed outside Aplet', classes='dialog-title')
+            yield Static(
+                f"'{ut.Config._display_path(ut.Config.FILE)}' changed since Aplet loaded it.\n"
+                'Reload it and discard this change, or overwrite it with this change?'
+            )
+            with Horizontal(classes='dialog-buttons'):
+                yield Button('Reload', id='reload', variant='primary')
+                yield Button('Overwrite', id='overwrite', variant='warning')
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id)
+
+
+class AppletApp(App):
+    """Aplet's terminal user interface.
+
+    Args:
+        inventory: The loaded catalog.
+        verbose: ``-v`` count; with it, run output also shows read-only checks.
+        quiet: ``-q``; runs show only progress and the summary.
+        symbols: Symbol set; chosen from the output encoding by default.
+    """
+
+    TITLE = 'Aplet'
+    CSS = """
+    Screen { layout: vertical; }
+    .bar { height: 3; align: left middle; padding: 0 1; }
+    .bar Label { padding: 1 1 0 0; }
+    #main { height: 1fr; }
+    #nav { width: 1fr; min-width: 36; max-width: 60; border-right: solid $panel-lighten-2; }
+    #detail { width: 3fr; }
+    #nav-title { width: 1fr; text-style: bold; }
+    #detail-title { width: 1fr; text-style: bold; }
+    Button.icon { min-width: 5; width: auto; }
+    Button.action { margin-left: 1; }
+    Button.badge { color: $warning; }
+    #search-row { height: 3; }
+    #search { width: 1fr; }
+    #status { height: 1; padding: 0 1; color: $text-muted; }
+    #catalog { height: 1fr; }
+    #detail-scroll { height: 1fr; padding: 0 2; }
+    #too-small { width: 100%; height: 100%; content-align: center middle; }
+    ModalScreen { align: center middle; }
+    .dialog { width: 80%; max-width: 110; height: auto; max-height: 90%; border: thick $primary; background: $surface; padding: 1 2; }
+    .dialog.wide { width: 95%; max-width: 160; }
+    .dialog-title { text-style: bold; padding-bottom: 1; }
+    .dialog-buttons { height: 3; align: right middle; margin-top: 1; }
+    .dialog-buttons Button { margin-left: 1; }
+    .dialog VerticalScroll { height: auto; max-height: 60vh; }
+    #filter-columns { height: auto; max-height: 60vh; }
+    .filter-column { width: 1fr; height: auto; }
+    .filter-column SelectionList { height: auto; max-height: 50vh; }
+    .filter-title { text-style: bold; }
+    #plan-options { height: auto; }
+    #plan-options Checkbox { margin-right: 2; }
+    #versions { height: auto; max-height: 14; }
+    #picker-note { color: $warning; padding-top: 1; }
+    #run { height: 1fr; }
+    #run-title { width: 1fr; text-style: bold; }
+    #run-output { height: 1fr; border: round $panel-lighten-2; }
+    #run-summary { height: auto; max-height: 40%; padding: 0 1; }
+    """
+    BINDINGS = [
+        Binding('f1', 'cheatsheet', 'Shortcuts'),
+        Binding('f5', 'refresh', 'Refresh'),
+        Binding('q', 'quit', 'Quit'),
+        Binding('ctrl+q', 'quit', 'Quit', show=False, priority=True),
+    ]
+
+    def __init__(self, inventory: AppInventory, *, verbose: int = 0, quiet: bool = False, symbols: Symbols | None = None):
+        super().__init__()
+        self.inventory = inventory
+        self.verbose = verbose
+        self.quiet = quiet
+        self.symbols = symbols or Symbols()
+        self.icons = ut.IconResolver()
+        self.model = m.CatalogModel()
+        self.problems: list[doctor.Finding] = []
+        self.running = False
+        self.backend_lock = threading.Lock()
+        self.detecting = False
+        self._log_handler: TuiLogHandler | None = None
+
+    # Lifecycle
+
+    def on_mount(self) -> None:
+        from .catalog import CatalogScreen
+
+        self._log_handler = TuiLogHandler(self)
+        logging.getLogger().addHandler(self._log_handler)
+        self.load_entries()
+        self.push_screen(CatalogScreen())
+        self.detect()
+        self._check_size(self.size.width, self.size.height)
+
+    def on_unmount(self) -> None:
+        if self._log_handler is not None:
+            logging.getLogger().removeHandler(self._log_handler)
+
+    def on_resize(self, event) -> None:
+        self._check_size(event.size.width, event.size.height)
+
+    def _check_size(self, width: int, height: int) -> None:
+        small = width < MIN_WIDTH or height < MIN_HEIGHT
+        showing = isinstance(self.screen, TooSmallScreen)
+        if small and not showing:
+            self.push_screen(TooSmallScreen())
+        elif not small and showing:
+            self.pop_screen()
+
+    # Catalog data
+
+    def load_entries(self) -> None:
+        """Fill the model with static entries and the orphans, and collect the loading problems."""
+        entries = [entry_for_app(self.inventory, app, icon_resolver=self.icons, probe=False) for app in self.inventory.apps]
+        entries.extend(orphan_entries(self.inventory))
+        self.model.set_entries(entries)
+        self.problems = doctor.load_problems(self.inventory)
+
+    @work(thread=True, exclusive=True, group='detect')
+    def detect(self) -> None:
+        """Detect which apps are installed, posting the rows in batches as they become known."""
+        from textual.worker import get_current_worker
+
+        worker = get_current_worker()
+        self.detecting = True
+        self.call_from_thread(self.catalog_changed)
+        try:
+            with self.backend_lock:
+                apps = list(self.inventory.apps)
+                try:
+                    self.inventory.prefetch_install_state(apps)
+                except Exception:
+                    logger.debug('Unable to prefetch the install state', exc_info=True)
+                batch: list[m.CatalogEntry] = []
+                for app in apps:
+                    if worker.is_cancelled:
+                        return
+                    batch.append(entry_for_app(self.inventory, app, icon_resolver=self.icons, probe=True))
+                    if len(batch) >= DETECTION_BATCH:
+                        self.call_from_thread(self.apply_entries, batch)
+                        batch = []
+                if batch:
+                    self.call_from_thread(self.apply_entries, batch)
+        finally:
+            self.detecting = False
+            if not worker.is_cancelled:
+                self.call_from_thread(self.catalog_changed)
+
+    @work(thread=True, group='redetect')
+    def redetect(self, names: list[str]) -> None:
+        """Detect the state of ``names`` again (after a run), and refresh the orphans."""
+        with self.backend_lock:
+            entries = [
+                entry_for_app(self.inventory, app, icon_resolver=self.icons, probe=True)
+                for app in (self.inventory.get_app(name) for name in names)
+                if app is not None
+            ]
+            orphans = orphan_entries(self.inventory)
+        self.call_from_thread(self._apply_redetected, entries, orphans)
+
+    def _apply_redetected(self, entries: list[m.CatalogEntry], orphans: list[m.CatalogEntry]) -> None:
+        for name in [name for name, entry in self.model.entries.items() if entry.is_orphan]:
+            del self.model.entries[name]
+            self.model.selected.discard(name)
+        self.apply_entries([*entries, *orphans])
+
+    def apply_entries(self, entries: list[m.CatalogEntry]) -> None:
+        for entry in entries:
+            self.model.update(entry)
+        self.catalog_changed()
+
+    def catalog_changed(self) -> None:
+        """Tell the catalog screen to redraw from the model."""
+        from .catalog import CatalogScreen
+
+        for screen in self.screen_stack:
+            if isinstance(screen, CatalogScreen):
+                screen.refresh_catalog()
+
+    # Actions
+
+    def action_cheatsheet(self) -> None:
+        if isinstance(self.screen, CheatsheetScreen):
+            self.pop_screen()
+            return
+        seen: set[str] = set()
+        entries: list[tuple[str, str, str]] = []
+        for key, active in self.screen.active_bindings.items():
+            binding = active.binding
+            if not binding.description or binding.action in seen and binding.key != key:
+                continue
+            action = binding.action.split('(')[0].rsplit('.', 1)[-1]
+            if action not in AREAS:
+                continue  # widget internals such as cursor movement
+            seen.add(binding.action)
+            entries.append((AREAS[action], self.get_key_display(binding), binding.description))
+        self.push_screen(CheatsheetScreen(entries))
+
+    def action_problems(self) -> None:
+        self.push_screen(ProblemsScreen(self.problems))
+
+    async def action_quit(self) -> None:
+        if self.running:
+            self.notify('A run is in progress: wait for it to end, or cancel it first', severity='warning')
+            return
+        self.exit(0)
+
+    def action_refresh(self) -> None:
+        if self.running:
+            return
+        self.workers.cancel_group(self, 'detect')
+        self.reload()
+
+    @work(thread=True, exclusive=True, group='reload')
+    def reload(self) -> None:
+        """Load the configuration and the inventories again, then detect again."""
+        with self.backend_lock:
+            try:
+                ut.Config.load()
+                inventory = AppInventory().load(quiet=True)
+            except ut.ConfigError as exc:
+                self.call_from_thread(
+                    self.notify, f"Invalid config file: {exc.reason}. Fix it with 'aplet conf'", severity='error',
+                )
+                return
+            except Exception as exc:
+                self.call_from_thread(self.notify, f"Unable to reload: {ut.error_text(exc)}", severity='error')
+                return
+        self.inventory = inventory
+        self.call_from_thread(self._after_reload)
+
+    def _after_reload(self) -> None:
+        self.load_entries()
+        self.catalog_changed()
+        self.detect()
+
+    def refresh_hidden(self) -> None:
+        """Match ``HIDDEN_APPS`` again after it changed, and redraw."""
+        self.inventory.refresh_hidden()
+        for entry in list(self.model.entries.values()):
+            if entry.view is not None:
+                hidden_by = self.inventory.hidden_by(entry.name)
+                if hidden_by != entry.view.hidden_by:
+                    self.model.update(replace(entry, view=replace(entry.view, hidden_by=hidden_by)))
+        self.catalog_changed()
+
+    async def config_writable(self) -> bool:
+        """Return whether the user config file may be written now, asking when it changed elsewhere.
+
+        Choosing reload loads the file again (and the catalog), and returns
+        ``False``: the pending change is discarded.
+        """
+        if not ut.Config.user_file_changed():
+            return True
+        answer = await self.push_screen_wait(OverwriteScreen())
+        if answer == 'overwrite':
+            return True
+        self.action_refresh()
+        return False

@@ -287,7 +287,7 @@ class TestCLI:
 
         modules.main.main(['install', 'demo'])
 
-        logs = list(modules.main.session_log.sessions_dir().glob('*_install.log'))
+        logs = list(modules.main.runs.session_log.sessions_dir().glob('*_install.log'))
         assert len(logs) == 1
         out = capsys.readouterr().out
         assert '[+] Install completed' in out

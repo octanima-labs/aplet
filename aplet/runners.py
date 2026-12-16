@@ -360,6 +360,7 @@ class Script:
         try:
             logger.info(f"Running {label} '{self.name}' for '{app_name}'")
             for index, action in enumerate(actions, 1):
+                session.raise_if_cancelled()
                 logger.debug(f"({index}/{total}) {action.type}")
                 action.execute(app_name=app_name, manager_map=manager_map, operation=operation)
             logger.success(f"{label.capitalize()} completed")

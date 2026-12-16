@@ -98,6 +98,15 @@ class TestContent:
         assert datetime.fromisoformat(stamp).utcoffset() is not None
         assert len(stamp.split('T')[1].split('.')[1]) >= 3
 
+    def test_tui_run_header(self, log, session, tmp_path):
+        sink = log.SessionLogSink.create('install', directory=tmp_path, now=START)
+
+        with session.Run('install', [sink]):
+            session.emit(session.RunStarted(command='install', argv=('install', '--force', 'nodejs@22'),
+                                            version='9.9.9', platform_tokens=('linux',), origin='tui'))
+
+        assert 'aplet 9.9.9 | tui, as install --force nodejs@22 | platform: linux | admin: no' in sink.path.read_text()
+
     def test_redrawn_lines_keep_their_final_state(self, modules, log, session, tmp_path):
         sink = log.SessionLogSink.create('install', directory=tmp_path, now=START)
 

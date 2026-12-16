@@ -23,6 +23,8 @@ After installation, the console script is also available as:
 aplet --help
 ```
 
+Run `aplet` alone in a terminal to browse the catalog and install apps from the [terminal UI](tui.md).
+
 ## Runtime Files
 
 Aplet creates user runtime files when needed:

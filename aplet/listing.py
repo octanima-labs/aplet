@@ -19,7 +19,7 @@ unavailable methods have their own column, custom installers are written
 ``x:NAME`` and managers Aplet installs first ``+NAME``.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from rich.style import Style
 from rich.table import Table
@@ -88,6 +88,10 @@ class AppView:
         source: Layer that defines the app.
         overrides: Lower-priority layers whose definition this one hides.
         record: Aplet's install record when it marks the app installed, else ``None``.
+        hidden_by: The ``HIDDEN_APPS`` pattern that hides the app, or ``None``.
+        detected: ``False`` for a view built without probing the host (see
+            :func:`build_static_view`): ``installed`` and the method fields
+            are then unknown and left empty.
     """
 
     name: str
@@ -121,6 +125,7 @@ class AppView:
     overrides: tuple[str, ...] = ()
     record: InstallRecord | None = None
     hidden_by: str | None = None
+    detected: bool = True
 
 
 @dataclass(frozen=True)
@@ -162,31 +167,27 @@ def _icon(resolver, app) -> str | None:
     return icon.replace(VARIATION_SELECTOR, '') or None if icon else None
 
 
-def build_view(inventory, app, *, icon_resolver=None) -> AppView:
-    """Return the :class:`AppView` of ``app``, probing whether it is installed."""
+def build_static_view(inventory, app, *, icon_resolver=None) -> AppView:
+    """Return the :class:`AppView` of ``app`` from its definition and the install state, without probing the host.
+
+    ``installed`` is ``False`` and the method fields are empty, with
+    ``detected`` set to ``False``; :func:`build_view` fills them in. Front ends
+    show this view while the probed one is being computed.
+    """
     from . import utils as ut
 
-    installed = inventory.is_app_installed(app)
     record = inventory.state.record(app.name)
-    choice, methods, unavailable, bootstrap = inventory.method_overview(app, installed)
-    custom = set(app.uninstallers if installed else app.installers)
     post_install = [
         *app.post_install,
         *(f'{manager}/{name}' for manager, scripts in app.manager_post_install.items() for name in scripts),
     ]
-    commands = app.effective_commands(choice.method)
     return AppView(
         name=app.name,
-        installed=installed,
+        installed=False,
         managed=record is not None and record.installed,
-        method=choice.method,
+        method=None,
         description=app.description,
         homepage=app.homepage,
-        method_recorded=choice.recorded and choice.method is not None,
-        methods=tuple(methods),
-        unavailable_methods=tuple(unavailable),
-        custom_methods=frozenset(name for name in (*methods, *unavailable) if name in custom),
-        bootstrap={name: provider for name, provider in bootstrap.items() if name in methods},
         icon=_icon(icon_resolver, app),
         versions=tuple(app.versions),
         default_version=app.default_version,
@@ -202,11 +203,31 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
         preference=tuple(app.preference),
         category=tuple(app.category),
         tags=tuple(app.tags),
-        commands=tuple(commands),
         source=app.source,
         overrides=tuple(app.hidden_sources),
         record=record if record is not None and record.installed else None,
         hidden_by=inventory.hidden_by(app.name) if hasattr(inventory, 'hidden_by') else None,
+        detected=False,
+    )
+
+
+def build_view(inventory, app, *, icon_resolver=None) -> AppView:
+    """Return the :class:`AppView` of ``app``, probing whether it is installed."""
+    static = build_static_view(inventory, app, icon_resolver=icon_resolver)
+    installed = inventory.is_app_installed(app)
+    choice, methods, unavailable, bootstrap = inventory.method_overview(app, installed)
+    custom = set(app.uninstallers if installed else app.installers)
+    return replace(
+        static,
+        installed=installed,
+        method=choice.method,
+        method_recorded=choice.recorded and choice.method is not None,
+        methods=tuple(methods),
+        unavailable_methods=tuple(unavailable),
+        custom_methods=frozenset(name for name in (*methods, *unavailable) if name in custom),
+        bootstrap={name: provider for name, provider in bootstrap.items() if name in methods},
+        commands=tuple(app.effective_commands(choice.method)),
+        detected=True,
     )
 
 

@@ -6,7 +6,10 @@ Run the CLI as `python3 -m aplet ...` from the repository root, or as `aplet ...
 
 ```bash
 aplet [-v|-vv|-q] <command> ...
+aplet [-v|-vv|-q]               # opens the TUI
 ```
+
+Without a command, in an interactive terminal, `aplet` opens the [terminal UI](tui.md). Without an interactive terminal (a pipe, CI), it prints the usage error and exits with status 2.
 
 Verbosity levels:
 
@@ -134,6 +137,8 @@ Commands that Aplet runs never read your keyboard: a command that asks a questio
 ### Session logs
 
 Every `aplet install` and `aplet uninstall` writes one log file, named after its start time and command, such as `~/.local/state/aplet/log/sessions/2026-12-09T10-22-31_install.log` on Linux (see [](configuration.md) for other platforms). The run's [summary](#summary) shows its path. The log holds the whole run, whatever the verbosity: the plan and the answer, every command with its full output, exit status and duration, read-only checks included, the parameters of each `patch_file`, Aplet's messages, and each app's outcome.
+
+Runs confirmed in the [TUI](tui.md) write a log too (a plan dialog closed without confirming writes none); their first line names the equivalent command, such as `tui, as install --needed httpie`, instead of `argv: ...`.
 
 ```text
 2026-12-09T10:22:31.104+01:00 RUN    aplet 0.2.0 | argv: install tmux | platform: arch linux | admin: no

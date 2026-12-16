@@ -19,6 +19,7 @@ custom-installers
 probes
 package-managers
 taxonomies
+tui
 cli
 json-output
 ```

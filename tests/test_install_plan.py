@@ -211,6 +211,36 @@ class TestExecutor:
         )
 
 
+    def test_previewed_plan_runs_as_shown(self, modules, host):
+        session = importlib.import_module('aplet.session')
+        api = pipx_chain(modules, host)
+        api.reset_resolutions()
+        preview = api.plan_install('httpie', needed=True)
+        events = []
+
+        class Recorder(session.Sink):
+            def handle(self, event):
+                events.append(event)
+
+        with session.Run('install', [Recorder()]):
+            result = api.install(plan=preview, confirm=lambda plan: plan is preview)
+
+        assert [app.name for app in result.apps if str(app.outcome) == 'success'] == ['python', 'pipx', 'httpie']
+        ready = next(event for event in events if isinstance(event, session.PlanReady))
+        assert ready.names == ('python', 'pipx', 'httpie')
+        answered = next(event for event in events if isinstance(event, session.PlanAnswered))
+        assert answered.approved
+
+    def test_previewed_plan_skips_planning(self, modules, host, monkeypatch):
+        api = pipx_chain(modules, host)
+        preview = api.plan_install('tmux')
+        monkeypatch.setattr(api, 'plan_install', lambda *a, **k: pytest.fail('planned again'))
+
+        result = api.install(plan=preview, yes=True)
+
+        assert str(result.get('tmux').outcome) == 'success'
+
+
 class TestUninstallPlan:
     def test_not_installed_is_skipped(self, modules, host):
         host.tool('pacman')
@@ -220,6 +250,20 @@ class TestUninstallPlan:
 
         assert str(result.get('htop').outcome) == 'skipped'
         assert result.get('htop').reason == 'not installed'
+        assert result.status == 'completed'
+
+    def test_previewed_uninstall_plan_runs_as_shown(self, modules, host, monkeypatch):
+        host.tool('pacman')
+        api = load_inventory(modules, {'tmux': {'managers': {'pacman': None}}})
+        api.get_app('tmux').installed = True
+        preview = api.plan_uninstall('tmux')
+        removed = []
+        monkeypatch.setattr(api, 'plan_uninstall', lambda *a, **k: pytest.fail('planned again'))
+        monkeypatch.setattr(api, '_uninstall_app', lambda app, **k: removed.append(app.name) or 0)
+
+        result = api.uninstall(plan=preview, yes=True)
+
+        assert removed == ['tmux']
         assert result.status == 'completed'
 
     def test_declined_removes_nothing(self, modules, host, monkeypatch):
@@ -232,3 +276,57 @@ class TestUninstallPlan:
 
         assert result.status == 'cancelled'
         assert str(result.get('tmux').outcome) == 'not run'
+
+
+class TestCancelledRun:
+    def test_apps_after_a_cancel_do_not_run(self, modules, host, monkeypatch):
+        session = importlib.import_module('aplet.session')
+        api = pipx_chain(modules, host)
+        run = session.Run('install')
+        original = host.install
+
+        def install(app, method):
+            outcome = original(app, method)
+            if app.name == 'python':
+                run.cancel()
+            return outcome
+
+        monkeypatch.setattr(host, 'install', install)
+
+        with run:
+            result = api.install('httpie', 'tmux', needed=True, yes=True)
+
+        outcomes = {app.name: str(app.outcome) for app in result.apps}
+        assert outcomes == {'python': 'success', 'pipx': 'not run', 'httpie': 'not run', 'tmux': 'not run'}
+        assert result.status == 'cancelled'
+
+
+class TestChosenMethod:
+    def test_chosen_manager_is_planned_and_used(self, modules, host):
+        host.tool('pacman')
+        host.tool('flatpak')
+        api = load_inventory(modules, {'firefox': {'managers': {'pacman': None, 'flatpak': None}}})
+
+        assert api.plan_install('firefox').entry('firefox').method == 'pacman'
+        plan = api.plan_install('firefox', method='flatpak')
+
+        assert plan.entry('firefox').method == 'flatpak'
+        result = api.install(plan=plan, yes=True)
+        assert result.get('firefox').method == 'flatpak'
+
+    def test_unusable_method_fails(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, {'firefox': {'managers': {'pacman': None, 'flatpak': None}}})
+
+        plan = api.plan_install('firefox', method='flatpak')
+
+        assert plan.entries == []
+        assert "'flatpak' is not usable on this host" in plan.result('firefox').reason
+
+    def test_undefined_method_fails(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, {'firefox': {'managers': {'pacman': None}}})
+
+        plan = api.plan_install('firefox', method='snap')
+
+        assert "'snap' is not a method of 'firefox'" in plan.result('firefox').reason

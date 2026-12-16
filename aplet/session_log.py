@@ -139,8 +139,9 @@ class SessionLogSink(session.Sink):
         """Write ``event`` as one or more tagged lines."""
         if isinstance(event, session.RunStarted):
             admin = 'yes' if event.admin else 'no'
+            started = 'tui, as' if event.origin == 'tui' else 'argv:'
             self._write(event, 'RUN', (
-                f"aplet {event.version} | argv: {' '.join(event.argv) or event.command} | "
+                f"aplet {event.version} | {started} {' '.join(event.argv) or event.command} | "
                 f"platform: {' '.join(event.platform_tokens) or 'unknown'} | admin: {admin}"
             ))
         elif isinstance(event, session.PlanReady):

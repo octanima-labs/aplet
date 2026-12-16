@@ -159,3 +159,62 @@ class TestDetailView:
         app = modules.inventory.AppInventory().parse_app_item('nodejs', {})
 
         assert app.versions_label() == 'latest (default, pinned)'
+
+
+class TestSetPin:
+    def write_user(self, modules, text):
+        path = modules.utils.Config.FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_sets_only_that_pin_and_keeps_comments(self, modules):
+        path = self.write_user(modules, "# mine\nOUTPUT_LINES: 5\nVERSIONS:\n  httpie: 3.2.4\n")
+        modules.utils.Config.load()
+
+        modules.utils.Config.set_pin('nodejs', '22')
+
+        text = path.read_text()
+        assert '# mine' in text
+        assert yaml.safe_load(text) == {'OUTPUT_LINES': 5, 'VERSIONS': {'httpie': '3.2.4', 'nodejs': '22'}}
+        assert modules.utils.Config.version_pin('nodejs') == '22'
+
+    def test_replaces_the_system_pin_without_copying_others(self, modules, tmp_path):
+        system = system_config_path(tmp_path)
+        system.parent.mkdir(parents=True, exist_ok=True)
+        system.write_text(yaml.safe_dump({'VERSIONS': {'nodejs': '20', 'httpie': '3.2.4'}}))
+        modules.utils.Config.load()
+
+        modules.utils.Config.set_pin('nodejs', '22')
+
+        assert yaml.safe_load(modules.utils.Config.FILE.read_text()) == {'VERSIONS': {'nodejs': '22'}}
+        assert modules.utils.Config.data['VERSIONS'] == {'nodejs': '22', 'httpie': '3.2.4'}
+
+    @pytest.mark.parametrize('name, version', [('nodejs', 'has space'), ('python3.13', '3.13')])
+    def test_invalid_pin_saves_nothing(self, modules, name, version):
+        modules.utils.Config.load()
+
+        with pytest.raises(ValueError):
+            modules.utils.Config.set_pin(name, version)
+
+        assert not modules.utils.Config.FILE.exists()
+
+
+class TestUserFileChanged:
+    def test_unchanged_after_load_and_own_saves(self, modules):
+        modules.utils.Config.load()
+        assert not modules.utils.Config.user_file_changed()
+
+        modules.utils.Config.set_pin('nodejs', '22')
+
+        assert not modules.utils.Config.user_file_changed()
+
+    def test_change_made_elsewhere_is_noticed(self, modules):
+        path = modules.utils.Config.FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('OUTPUT_LINES: 5\n')
+        modules.utils.Config.load()
+
+        path.write_text('OUTPUT_LINES: 12\n# edited elsewhere\n')
+
+        assert modules.utils.Config.user_file_changed()

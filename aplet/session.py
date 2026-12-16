@@ -41,14 +41,17 @@ class RunStarted(Event):
 
     Attributes:
         command: ``install`` or ``uninstall``.
-        argv: Command line as typed, without the program name.
+        argv: Command line as typed, without the program name; for a run
+            started from the TUI, the equivalent command line.
         version: Aplet version.
         platform_tokens: Install tokens this host matches.
         admin: Whether Aplet runs with administrator rights.
+        origin: ``cli``, or ``tui`` for a run started from the TUI.
     """
 
     command: str
     argv: tuple[str, ...] = ()
+    origin: str = 'cli'
     version: str = 'unknown'
     platform_tokens: tuple[str, ...] = ()
     admin: bool = False
@@ -194,6 +197,21 @@ class Run:
         self._token = None
         self._bridge: _LogBridge | None = None
         self._emitting = threading.local()
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask the run to stop, as Ctrl+C does; safe to call from any thread.
+
+        The command that is running stops, the current app ends as
+        interrupted, and the apps not started yet do not run. Commands about
+        to start do not start.
+        """
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether :meth:`cancel` was called."""
+        return self._cancel.is_set()
 
     def add_sink(self, sink: Sink) -> None:
         """Deliver the following events to ``sink`` too."""
@@ -243,6 +261,18 @@ class Run:
 def current() -> Run | None:
     """Return the active run, or ``None`` outside a run."""
     return _CURRENT.get()
+
+
+def cancelled() -> bool:
+    """Return whether the active run was cancelled; ``False`` outside a run."""
+    run = _CURRENT.get()
+    return run is not None and run.cancelled
+
+
+def raise_if_cancelled() -> None:
+    """Raise ``KeyboardInterrupt`` when the active run was cancelled, so the run stops as on Ctrl+C."""
+    if cancelled():
+        raise KeyboardInterrupt()
 
 
 def emit(event: Event) -> None:

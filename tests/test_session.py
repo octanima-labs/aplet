@@ -112,3 +112,65 @@ class TestCommandsWithoutInput:
     def test_a_command_waiting_for_an_answer_fails_at_once(self, modules):
         with pytest.raises(modules.utils.CommandError):
             modules.utils.Shell.run('read -r answer && test "$answer" = y', timeout=10)
+
+
+class TestCancel:
+    """A run cancelled from another thread stops like Ctrl+C."""
+
+    def test_cancel_stops_the_running_command(self, session, modules):
+        import sys
+        import time
+
+        run = session.Run('install')
+        outcome = {}
+
+        def work():
+            with run:
+                started = time.monotonic()
+                try:
+                    modules.utils.Shell.execute(
+                        [sys.executable, '-c', 'import time; time.sleep(30)'], display='sleep'
+                    )
+                except KeyboardInterrupt:
+                    outcome['interrupted'] = time.monotonic() - started
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        time.sleep(0.3)
+        run.cancel()
+        worker.join(timeout=10)
+
+        assert not worker.is_alive()
+        assert outcome['interrupted'] < 10
+        assert run.cancelled
+
+    def test_no_command_starts_after_cancel(self, session, modules, monkeypatch):
+        import subprocess
+
+        monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('command started'))
+        run = session.Run('install')
+        run.cancel()
+
+        with run, pytest.raises(KeyboardInterrupt):
+            modules.utils.Shell.execute(['true'], display='true')
+
+    def test_script_stops_between_actions(self, session, modules, monkeypatch):
+        ran = []
+        script = modules.runners.Script.from_data('linux', [{'cmd': ['first']}, {'cmd': ['second']}])
+        run = session.Run('install')
+
+        def execute(self, **kwargs):
+            ran.append(self.to_dict())
+            run.cancel()
+
+        monkeypatch.setattr(modules.runners.Action, 'execute', execute)
+
+        with run:
+            status = script.run(app_name='tool', manager_map={})
+
+        assert len(ran) == 1
+        assert 'interrupted' in status.reason
+
+    def test_cancel_outside_a_run_does_nothing(self, session):
+        assert not session.cancelled()
+        session.raise_if_cancelled()

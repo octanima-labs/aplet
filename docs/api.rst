@@ -69,3 +69,17 @@ Run Events
 
 .. automodule:: aplet.session
    :members: Run, Sink, current, emit, read_only
+
+Shared Runs
+-----------
+
+The CLI and the TUI run installs and uninstalls through the same pipeline.
+
+.. automodule:: aplet.runs
+   :members: execute
+
+Terminal UI
+-----------
+
+.. automodule:: aplet.tui
+   :members: run_tui

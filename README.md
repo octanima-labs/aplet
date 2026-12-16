@@ -22,6 +22,7 @@ hatch run docs:build
 
 Important local pages:
 
+- Terminal UI: `docs/tui.md`
 - Inventory format: `docs/inventory.md`
 - Configuration: `docs/configuration.md`
 - Custom installers: `docs/custom-installers.md`
@@ -72,6 +73,12 @@ HOME=$PWD python3 -m aplet info
 Avoid using `python3 -m aplet install ...` for routine smoke tests because install commands can invoke real package managers and write to system locations.
 
 ## Examples
+
+Open the terminal UI to browse, search, install, uninstall, and switch app versions:
+
+```bash
+aplet
+```
 
 List installed apps, or every app in the inventory:
 

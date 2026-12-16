@@ -11,12 +11,10 @@ from rich.logging import RichHandler
 from rich.text import Text
 
 from . import doctor
-from . import elevation
 from . import jsonout
 from . import listing
 from . import render
-from . import session
-from . import session_log
+from . import runs
 from . import sysinfo
 from . import utils as ut
 from .inventory import (
@@ -29,7 +27,7 @@ from .inventory import (
 )
 from .inventory_file import InventoryFile
 from .patterns import parse_patterns
-from .outcomes import EXIT_CODES, CANCELLED, RunResult
+from .outcomes import EXIT_CODES, CANCELLED
 
 
 logger = ut.get_logger(__name__)
@@ -45,6 +43,7 @@ def initialize_runtime(
     log_stream=None,
     strict_config: bool = True,
     load_config: bool = True,
+    console: bool = True,
 ) -> AppInventory | None:
     """Configure logging, load the config, and optionally load the inventory.
 
@@ -56,12 +55,17 @@ def initialize_runtime(
             tolerated and left unloaded instead of raising.
         load_config: When false, the config is not loaded at all, so a
             broken config file cannot stop the command (``aplet conf``).
+        console: When false, no console log handler is installed (the TUI
+            shows messages itself); the diagnostic log is still written.
 
     Raises:
         ConfigError: The config file is invalid and ``strict_config`` is true.
     """
     global INVENTORY
-    ut.configure_logging(level=log_level, stream=log_stream)
+    if console:
+        ut.configure_logging(level=log_level, stream=log_stream)
+    else:
+        ut.configure_logging(level=log_level, stream=log_stream, console=False)
     if not load_config:
         return INVENTORY
     if not ut.Config.data:
@@ -149,35 +153,12 @@ def _run_apps(args, command: str, runner) -> int:
     Returns:
         The command's exit status (0 completed, 1 failed, 130 cancelled).
     """
-    sinks: list[session.Sink] = []
-    try:
-        log_sink = session_log.SessionLogSink.create(
-            command, retention_days=ut.Config.data.get('LOG_RETENTION_DAYS', ut.Config.DEFAULT_LOG_RETENTION_DAYS)
-        )
-        sinks.append(log_sink)
-    except OSError as exc:
-        logger.warning(f"No session log for this run: {exc}")
-        log_sink = None
-    sinks.append(render.choose(command, json=getattr(args, 'json', False), options=_render_options(args)))
-    sudo = elevation.SudoSession()
-    try:
-        with session.Run(command, sinks):
-            session.emit(session.RunStarted(
-                command=command,
-                argv=session_log.argv(),
-                version=sysinfo._aplet_version() or 'unknown',
-                platform_tokens=session_log.platform_tokens(),
-                admin=session_log.is_admin(),
-            ))
-            try:
-                result = runner(elevation.prepare_hook(INVENTORY, sudo))
-            except KeyboardInterrupt:
-                logger.warning('Execution interrupted by user')
-                result = RunResult(command, cancelled=True)
-            result.log_path = log_sink.path if log_sink is not None else None
-            session.emit(session.RunFinished(result=result))
-    finally:
-        sudo.stop()
+    result = runs.execute(
+        command,
+        runner,
+        inventory=INVENTORY,
+        sinks=[render.choose(command, json=getattr(args, 'json', False), options=_render_options(args))],
+    )
     if getattr(args, 'json', False):
         jsonout.emit(jsonout.envelope(command, result.status, result.to_dict(), result.log_path))
     return result.exit_code
@@ -296,10 +277,12 @@ def cli_parser() -> ArgumentParser:
         prog='aplet',
         description=(
             'Manage apps from your inventory. List, search, install, uninstall, '
-            'or edit app definitions and config.'
+            'or edit app definitions and config. Without a command, in an '
+            'interactive terminal, open the terminal UI (TUI).'
         ),
         epilog=(
             'Examples:\n'
+            '  aplet                       # open the TUI\n'
             '  aplet inventory\n'
             '  aplet inventory search -n firefox neovim\n'
             '  aplet inventory show firefox\n'
@@ -325,7 +308,7 @@ def cli_parser() -> ArgumentParser:
         action='store_true',
         help='install and uninstall show only the progress and the summary',
     )
-    subparsers = parser.add_subparsers(dest='cmd', required=True, title='commands')
+    subparsers = parser.add_subparsers(dest='cmd', required=False, title='commands')
 
     install_parser = subparsers.add_parser(
         'install',
@@ -1460,8 +1443,32 @@ def _handle_doctor(args) -> int:
     return report.exit_code
 
 
+def _open_tui(parser: ArgumentParser, args) -> int:
+    """Open the TUI for ``aplet`` without a command, or report the usage error without a terminal.
+
+    The configuration and the inventory load before the TUI starts, without
+    console logging, so their warnings reach the TUI's problems list instead
+    of the screen. An invalid config file is reported on the terminal and
+    the TUI does not open.
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error('the following arguments are required: cmd')
+    level = _log_level_from_verbosity(args.verbose)
+    try:
+        initialize_runtime(log_level=level, console=False)
+    except ut.ConfigError:
+        ut.configure_logging(level=level, force=True)
+        raise
+    from .tui import run_tui
+
+    return run_tui(INVENTORY, verbose=args.verbose, quiet=args.quiet)
+
+
 def _main(argv: list[str] | None = None) -> int:
-    ARGS = cli_parser().parse_args(argv)
+    parser = cli_parser()
+    ARGS = parser.parse_args(argv)
+    if ARGS.cmd is None:
+        return _open_tui(parser, ARGS)
     is_info = ARGS.cmd == 'info'
     initialize_runtime(
         load_inventory=ARGS.cmd not in {'conf', 'info', 'doctor'},

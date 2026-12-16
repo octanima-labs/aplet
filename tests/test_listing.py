@@ -507,3 +507,27 @@ class TestIcons:
 
         starts = {cell_len(line[:line.index(name)]) for line, name in zip(lines, ('gitnest', 'plain', 'git'))}
         assert len(starts) == 1
+
+
+class TestStaticView:
+    def test_static_view_does_not_probe(self, modules, monkeypatch):
+        listing = __import__('aplet.listing', fromlist=['build_static_view'])
+
+        class Inventory:
+            state = type('State', (), {'record': staticmethod(lambda name: None)})()
+
+            def is_app_installed(self, app):
+                raise AssertionError('probed')
+
+            def hidden_by(self, name):
+                return None
+
+        app = modules.inventory.App('tmux', category=['system'], tags=['cli'])
+
+        view = listing.build_static_view(Inventory(), app)
+
+        assert view.detected is False
+        assert view.installed is False
+        assert view.method is None
+        assert view.category == ('system',)
+        assert view.tags == ('cli',)
