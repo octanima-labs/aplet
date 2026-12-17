@@ -9,10 +9,11 @@ from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, Label, Select, Static, TextArea
+from textual.widgets import Label, Static, TextArea
 
 from .. import utils as ut
 from .entry_draft import FieldError
+from .widgets import Button, Input, Select
 
 
 def yaml_language() -> str | None:

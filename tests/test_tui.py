@@ -210,6 +210,22 @@ class TestSymbols:
         assert tui('symbols').Symbols(unicode=True).icon('⚙️') == '⚙'
 
 
+class TestLinks:
+    def test_only_web_links_open_on_click(self, modules):
+        from rich.style import Style
+        from rich.text import Text
+
+        text = Text()
+        text.append('https://example.org', style=Style(link='https://example.org'))
+        text.append(' ')
+        text.append('file:///etc/passwd', style=Style(link='file:///etc/passwd'))
+
+        tui('catalog').clickable_links(text)
+
+        clicks = [span.style.meta.get('@click') for span in text.spans if isinstance(span.style, Style) and span.style.meta]
+        assert clicks == [('screen.open_url', ('https://example.org',))]
+
+
 class TestVersionChoices:
     NODEJS = {'nodejs': {
         'versions': ['20', '22'],
@@ -381,6 +397,32 @@ class TestShell:
 
 
 class TestCatalog:
+    def test_filter_dialog_fits_a_small_terminal(self, modules, api):
+        facets = {
+            'category': ['dev'] + [f'dev > sub{index:02}' for index in range(30)],
+            'tag': [f'tag{index:02}' for index in range(30)],
+            'inventory': ['builtin'], 'method': ['pacman', 'pipx'], 'state': ['installed', 'not installed'],
+        }
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await settle(pilot, app)
+                current = {kind: set() for kind in facets}
+                app.push_screen(tui('catalog').FilterScreen(facets, current))
+                await pilot.pause()
+                dialog = app.screen.query_one('#filters-dialog').region
+                apply = app.screen.query_one('#apply').region
+                assert apply.bottom <= dialog.bottom <= 24
+                assert dialog.bottom - apply.bottom <= 2  # border and padding, no empty rows
+                prompts = [str(option.prompt) for option in app.screen.query_one('#filter-category').options[:2]]
+                assert prompts == ['dev', '  sub00']
+                app.screen.query_one('#filter-tag').select('tag03')
+                await pilot.pause()
+                assert str(app.screen.query_one('#filter-title-tag').render()) == 'Tag · 1'
+
+        run(scenario())
+
     def test_views_switch_and_keep_the_search(self, modules, api):
         async def scenario():
             app = make_app(modules, api)

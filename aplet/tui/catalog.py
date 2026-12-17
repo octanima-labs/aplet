@@ -6,19 +6,22 @@ clickable action glyphs; the same actions have keyboard shortcuts and
 buttons in the detail panel.
 """
 
+from rich.cells import cell_len
 from rich.markup import escape
+from rich.style import Style
 from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Input, Label, SelectionList, Static, Tree
+from textual.widgets import Label, Static, Tree
 from textual.widgets.selection_list import Selection
 
 from .. import listing
 from .. import utils as ut
 from . import model as m
+from .widgets import LOGO, LOGO_ASCII, Button, Input, SelectionList
 
 
 TREE = 'tree'
@@ -31,6 +34,24 @@ ACTION_KEYS = {m.INSTALL: 'i', m.SWITCH: 's', m.UNINSTALL: 'u'}
 def _arg(value: str) -> str:
     """Quote ``value`` for an ``@click`` action argument."""
     return repr(str(value))
+
+
+def is_web_url(url: str) -> bool:
+    """Return whether ``url`` is an ``http(s)`` address, the only kind the TUI opens on a click."""
+    return url.lower().startswith(('http://', 'https://'))
+
+
+def clickable_links(text: Text) -> Text:
+    """Make the web links of ``text`` (Rich ``link`` styles) open in the browser on a click.
+
+    Textual ignores Rich links, so each ``http(s)`` link gets a ``screen.open_url``
+    click action; other schemes (``file:``, …) stay plain text.
+    """
+    for span in list(text.spans):
+        url = getattr(span.style, 'link', None)
+        if url and is_web_url(url):
+            text.stylize(Style(underline=True, meta={'@click': ('screen.open_url', (url,))}), span.start, span.end)
+    return text
 
 
 class CatalogTree(Tree):
@@ -72,21 +93,60 @@ class FilterScreen(ModalScreen[dict | None]):
         self.facets = facets
         self.current = current
 
+    #: Kinds with long value lists get a column each; the short ones share the last column.
+    WIDE_KINDS = ('category', 'tag')
+
     def compose(self) -> ComposeResult:
-        with Vertical(classes='dialog wide'):
+        with Vertical(classes='dialog wide', id='filters-dialog'):
             yield Label('Filters', classes='dialog-title')
             with Horizontal(id='filter-columns'):
-                for kind in m.FILTER_KINDS:
+                for kind in self.WIDE_KINDS:
                     with Vertical(classes='filter-column'):
-                        yield Label(kind.capitalize(), classes='filter-title')
-                        yield SelectionList(
-                            *(Selection(value, value, value in self.current[kind]) for value in self.facets[kind]),
-                            id=f'filter-{kind}',
-                        )
+                        yield from self._filter(kind)
+                with VerticalScroll(classes='filter-column', id='filter-short'):
+                    for kind in m.FILTER_KINDS:
+                        if kind not in self.WIDE_KINDS:
+                            yield from self._filter(kind)
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Apply', id='apply', variant='primary')
+                yield Button('Apply', id='apply')
                 yield Button('Clear', id='clear')
                 yield Button('Cancel', id='cancel')
+
+    def on_mount(self) -> None:
+        # Textual misjudges the auto height of these nested lists; size the
+        # dialog from its content instead (CSS caps it at 90% of the screen).
+        self.query_one('#filters-dialog').styles.height = self._content_height()
+
+    def _content_height(self) -> int:
+        """Return the rows the dialog needs to show every value without scrolling."""
+        wide = max(len(self.facets[kind]) for kind in self.WIDE_KINDS) + 3  # title and list border
+        short = sum(len(self.facets[kind]) + 4 for kind in m.FILTER_KINDS if kind not in self.WIDE_KINDS) - 1
+        return max(wide, short) + 8  # dialog border and padding, title, buttons
+
+    def _filter(self, kind: str) -> ComposeResult:
+        yield Label(self._title(kind, len(self.current[kind])), classes='filter-title', id=f'filter-title-{kind}')
+        yield SelectionList(
+            *(Selection(self._prompt(kind, value), value, value in self.current[kind]) for value in self.facets[kind]),
+            id=f'filter-{kind}',
+        )
+
+    @staticmethod
+    def _title(kind: str, chosen: int) -> str:
+        return f"{kind.capitalize()} · {chosen}" if chosen else kind.capitalize()
+
+    @staticmethod
+    def _prompt(kind: str, value: str) -> str:
+        """Show a category as the last part of its path, indented by its depth (the list is in path order)."""
+        if kind != 'category':
+            return value
+        parts = value.split(m.CATEGORY_SEPARATOR)
+        return '  ' * (len(parts) - 1) + parts[-1]
+
+    @on(SelectionList.SelectedChanged)
+    def _chosen(self, event: SelectionList.SelectedChanged) -> None:
+        kind = (event.selection_list.id or '').removeprefix('filter-')
+        if kind in m.FILTER_KINDS:
+            self.query_one(f'#filter-title-{kind}', Label).update(self._title(kind, len(event.selection_list.selected)))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'cancel':
@@ -142,11 +202,11 @@ class CatalogScreen(Screen):
         with Horizontal(id='main'):
             with Vertical(id='nav'):
                 with Horizontal(id='nav-bar', classes='bar'):
-                    yield Label('Catalog', id='nav-title')
-                    yield Button(symbols['views'], id='views', classes='icon', tooltip='Tree/list view (v)')
-                    yield Button('', id='problems', classes='icon badge', tooltip='Loading problems (p)')
-                    yield Button(symbols['new'], id='new-app', classes='icon', tooltip='New app (n)')
-                    yield Button(symbols['settings'], id='settings', classes='icon', tooltip='Settings (,)')
+                    yield Static(LOGO if symbols.unicode else LOGO_ASCII, id='logo')
+                    yield Button(symbols['views'], id='views', classes='icon', tooltip='Tree/list view (v)', compact=False)
+                    yield Button('', id='problems', classes='icon badge', tooltip='Loading problems (p)', compact=False)
+                    yield Button(symbols['new'], id='new-app', classes='icon', tooltip='New app (n)', compact=False)
+                    yield Button(symbols['settings'], id='settings', classes='icon', tooltip='Settings (,)', compact=False)
                 with Horizontal(id='search-row'):
                     yield Input(placeholder=f"{symbols['search']} Search", id='search')
                     yield Button(symbols['filter'], id='filters', classes='icon', tooltip='Filters (f)')
@@ -155,7 +215,7 @@ class CatalogScreen(Screen):
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')
-                    yield Button('Switch version', id='do-switch', classes='action')
+                    yield Button('Switch version', id='do-switch', classes='action', variant='primary')
                     yield Button('Install', id='do-install', classes='action', variant='success')
                     yield Button('Uninstall', id='do-uninstall', classes='action', variant='error')
                     yield Button('Hide', id='do-hide', classes='action')
@@ -185,6 +245,7 @@ class CatalogScreen(Screen):
                 tree.root.add_leaf(self._row(entry, depth=0), data=('app', entry.name))
         else:
             self._build_groups(tree, [entry for entry, _ in visible])
+        tree.set_class(self.view_mode == TREE, '-tree')
         tree.root.expand()
         self._restore_cursor(tree)
         self._update_status(len(visible))
@@ -232,16 +293,21 @@ class CatalogScreen(Screen):
         state = m.HIDDEN if entry.hidden_by else entry.state
         icon = symbols.icon(entry.icon)
         row_actions = [*entry.actions(), *((m.EDIT,) if not entry.is_orphan else ())]
+        glyphs = ' '.join(symbols[action] for action in row_actions)
         actions = ' '.join(
             f"[@click=screen.act({_arg(action)},{_arg(entry.name)})]{escape(symbols[action])}[/]"
             for action in row_actions
         )
-        width = max(8, self._name_width(depth))
+        # Right-align the action glyphs in a slot as wide as the widest set, so the
+        # edit glyph ends every row in the same column.
+        slot = cell_len(' '.join(symbols[action] for action in (m.SWITCH, m.UNINSTALL, m.EDIT)))
+        prefix = f"{selected}{symbols[state]} {icon + ' ' if icon else ''}"
+        width = max(8, self._row_width(depth) - cell_len(prefix) - 2 - slot)  # marker and space before the slot
         name = entry.name if len(entry.name) <= width else entry.name[: width - 1] + '…'
         marker = symbols['upstream'] if entry.upstream_changed else ' '
         label = (
-            f"{selected}{escape(symbols[state])} {escape(icon + ' ' if icon else '')}{escape(name.ljust(width))}"
-            f"{escape(marker)}{actions}"
+            f"{escape(prefix)}{escape(name.ljust(width))}"
+            f"{escape(marker)} {' ' * (slot - cell_len(glyphs))}{actions}"
         )
         text = Text.from_markup(label)
         if entry.hidden_by:
@@ -249,10 +315,13 @@ class CatalogScreen(Screen):
             text.append(f" by {entry.hidden_by}", style='dim yellow')
         return text
 
-    def _name_width(self, depth: int) -> int:
+    def _row_width(self, depth: int) -> int:
+        """Return the cells a row label at ``depth`` can take: the tree's width
+        minus the guides (two cells per level), the vertical scrollbar, and a
+        one-cell right margin."""
         tree = self.query_one(CatalogTree)
-        width = tree.size.width or 30
-        return width - 2 * (depth + 1) - 15
+        width = tree.content_region.width or 30
+        return width - tree.styles.scrollbar_size_vertical - 1 - tree.guide_depth * (depth + 1)
 
     def _restore_cursor(self, tree: CatalogTree) -> None:
         target = self.highlighted
@@ -320,7 +389,7 @@ class CatalogScreen(Screen):
             body.update(listing.orphan_block(entry.orphan))
             return
         text = listing.detail_block(entry.view, record=True) if entry.detected else self._static_details(entry)
-        text = text.copy()
+        text = clickable_links(text.copy())
         text.append_text(self._editing_details(entry))
         body.update(text)
 
@@ -503,6 +572,11 @@ class CatalogScreen(Screen):
             from .dialogs import start_remove
 
             start_remove(self.app, name, revert=True)
+
+    def action_open_url(self, url: str) -> None:
+        """Open a web link of the details in the browser."""
+        if is_web_url(url):
+            self.app.open_url(url)
 
     def action_focus_search(self) -> None:
         self.query_one('#search', Input).focus()

@@ -16,11 +16,12 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Label, Select, Static
+from textual.widgets import Label, Static
 
 from .. import utils as ut
 from ..inventory_file import InventoryFile, entry_text
 from .editor import highlight_after_reload, layer_named, user_exclude_pattern
+from .widgets import Button, Select
 
 
 def definition_text(path, name: str) -> str:
@@ -75,7 +76,7 @@ class OverrideCompareScreen(ModalScreen[str | None]):
                     yield Static('', id='compare-upstream')
             with Horizontal(classes='dialog-buttons'):
                 if review.changed:
-                    yield Button('Mark reviewed', id='reviewed', variant='primary')
+                    yield Button('Mark reviewed', id='reviewed')
                 yield Button('Try upstream', id='try')
                 yield Button('Revert to upstream', id='revert', variant='error')
                 yield Button('Close', id='close')

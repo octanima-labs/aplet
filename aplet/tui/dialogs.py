@@ -12,12 +12,13 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, Static
+from textual.widgets import Label, Static
 
 from .. import renaming
 from .. import utils as ut
 from ..inventory_file import InventoryFile, remove_entry
 from .editor import highlight_after_reload, layer_label, layer_named
+from .widgets import Button, Input
 
 
 class RemoveAppScreen(ModalScreen[bool]):
@@ -45,7 +46,7 @@ class RemoveAppScreen(ModalScreen[bool]):
             yield Label(title, classes='dialog-title')
             yield Static(message, id='remove-message')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Cancel', id='no', variant='primary' if self.guard else 'default')
+                yield Button('Cancel', id='no')
                 yield Button('Remove anyway' if self.guard else ('Revert' if self.revert else 'Remove'), id='yes', variant='error')
 
     def on_mount(self) -> None:
@@ -113,7 +114,7 @@ class RenameScreen(ModalScreen[renaming.RenamePlan | None]):
             with VerticalScroll(id='rename-preview'):
                 yield Static('Type the new name to see what changes.', id='rename-body')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Rename', id='yes', variant='warning', disabled=True)
+                yield Button('Rename', id='yes', disabled=True)
                 yield Button('Cancel', id='no')
 
     @on(Input.Changed, '#new-name')

@@ -19,7 +19,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Checkbox, Input, Label, OptionList, RichLog, Select, Static
+from textual.widgets import Label, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
 from .. import elevation
@@ -32,6 +32,7 @@ from ..inventory import RunAborted
 from ..outcomes import Outcome
 from . import model as m
 from .version_choices import accepts_any_version, install_methods, version_choices
+from .widgets import Button, Checkbox, Input, Select
 
 
 logger = ut.get_logger(__name__)
@@ -163,7 +164,7 @@ class VersionPickerScreen(ModalScreen[RunRequest | None]):
                 yield Checkbox(f"Also pin the chosen version (now pinned to '{self.pin}')", id='pin')
             yield Static('', id='picker-note')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Continue', id='continue', variant='primary', disabled=True)
+                yield Button('Continue', id='continue', disabled=True)
                 yield Button('Cancel', id='cancel')
 
     def _label(self, choice) -> Text:
@@ -302,7 +303,7 @@ class PlanScreen(ModalScreen):
             with VerticalScroll(id='plan-scroll'):
                 yield Static('Planning…', id='plan-body')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Confirm', id='confirm', variant='primary', disabled=True)
+                yield Button('Confirm', id='confirm', variant='success' if request.command == m.INSTALL else 'error', disabled=True)
                 yield Button('Cancel', id='cancel')
 
     def on_mount(self) -> None:
@@ -443,7 +444,7 @@ class RunScreen(Screen):
             yield Static('', id='run-summary')
             with Horizontal(classes='dialog-buttons'):
                 yield Button('Cancel', id='cancel-run', variant='error')
-                yield Button('Close', id='close-run', variant='primary', disabled=True)
+                yield Button('Close', id='close-run', disabled=True)
 
     def on_mount(self) -> None:
         self.app.running = True

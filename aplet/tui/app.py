@@ -15,7 +15,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Label, Static
+from textual.widgets import Label, Static
 
 from .. import doctor
 from .. import listing
@@ -24,6 +24,7 @@ from ..inventory import AppInventory
 from . import model as m
 from .symbols import Symbols
 from .version_choices import can_switch
+from .widgets import Button
 
 
 logger = ut.get_logger(__name__)
@@ -192,7 +193,7 @@ class ProblemsScreen(ModalScreen):
             with VerticalScroll():
                 yield Static(text or 'No problems.', id='problems-list')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Close', id='close', variant='primary')
+                yield Button('Close', id='close')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss()
@@ -223,7 +224,7 @@ class CheatsheetScreen(ModalScreen):
             with VerticalScroll():
                 yield Static(text, id='cheatsheet')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Close', id='close', variant='primary')
+                yield Button('Close', id='close')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss()
@@ -242,8 +243,8 @@ class OverwriteScreen(ModalScreen[str]):
                 'Reload it and discard this change, or overwrite it with this change?'
             )
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Reload', id='reload', variant='primary')
-                yield Button('Overwrite', id='overwrite', variant='warning')
+                yield Button('Reload', id='reload')
+                yield Button('Overwrite', id='overwrite')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id)
@@ -262,37 +263,69 @@ class AppletApp(App):
     TITLE = 'Aplet'
     CSS = """
     Screen { layout: vertical; }
-    .bar { height: 3; align: left middle; padding: 0 1; }
-    .bar Label { padding: 1 1 0 0; }
+    * { scrollbar-size-vertical: 1; }
+    Button.-textual-compact { height: 1; min-width: 8; padding: 0 1; }
+    Button.-textual-compact.-style-default { background: $panel; }
+    Button.-textual-compact.-style-default:hover { background: $panel-lighten-1; }
+    Button.-textual-compact.-style-default.-primary { background: $primary-darken-1; }
+    Button.-textual-compact.-style-default.-primary:hover { background: $primary; }
+    Button.-textual-compact.-style-default.-success { background: $success-darken-1; }
+    Button.-textual-compact.-style-default.-success:hover { background: $success; }
+    Button.-textual-compact.-style-default.-error { background: $error-darken-1; }
+    Button.-textual-compact.-style-default.-error:hover { background: $error; }
+    Button.-textual-compact:focus { text-style: bold reverse; }
+    Input.-textual-compact { background: $panel; padding: 0 1; }
+    Input.-textual-compact:focus { background: $panel-lighten-1; }
+    Select.-textual-compact > SelectCurrent { background: $panel; padding: 0 1; }
+    Select.-textual-compact:focus > SelectCurrent { background: $panel-lighten-1; }
+    Checkbox.-textual-compact { background: transparent; }
+    Checkbox.-textual-compact:focus { border: none; }
+    .bar { height: 1; align: left middle; padding: 0 1; margin-bottom: 1; }
+    .bar Label { padding: 0 1 0 0; }
+    #nav-bar, #detail-bar { height: 3; margin-bottom: 0; }
+    #logo { width: 1fr; height: 3; color: $accent; text-style: bold; }
+    #nav-bar Button, Button#back { min-width: 4; border: none; background: transparent; }
+    #nav-bar Button { height: 3; }
+    #nav-bar Button:hover, Button#back:hover { background: $panel; }
+    #nav-bar Button:focus, Button#back:focus { background: $panel; text-style: bold; }
+    SettingsScreen #main, AppEditorScreen #main { padding-top: 1; }
     #main { height: 1fr; }
     #nav { width: 1fr; min-width: 36; max-width: 60; border-right: solid $panel-lighten-2; }
     #detail { width: 3fr; }
     #nav-title { width: 1fr; text-style: bold; }
     #detail-title { width: 1fr; text-style: bold; }
     Button.icon { min-width: 5; width: auto; }
+    Button.icon.-textual-compact { min-width: 3; }
     Button.action { margin-left: 1; }
     Button.badge { color: $warning; }
-    #search-row { height: 3; }
+    #search-row { height: 2; padding: 0 1 1 1; }
+    #search-row Button { margin-left: 1; }
     #search { width: 1fr; }
     #status { height: 1; padding: 0 1; color: $text-muted; }
-    #catalog { height: 1fr; }
+    #catalog { width: 1fr; height: 1fr; }
+    #catalog.-tree { padding-left: 1; }
     #detail-scroll { height: 1fr; padding: 0 2; }
     #too-small { width: 100%; height: 100%; content-align: center middle; }
     ModalScreen { align: center middle; }
-    .dialog { width: 80%; max-width: 110; height: auto; max-height: 90%; border: thick $primary; background: $surface; padding: 1 2; }
+    .dialog { width: 80%; max-width: 110; height: auto; max-height: 90%; border: round $primary; background: $surface; padding: 1 2; }
     .dialog.wide { width: 95%; max-width: 160; }
     .dialog-title { text-style: bold; padding-bottom: 1; }
-    .dialog-buttons { height: 3; align: right middle; margin-top: 1; }
+    .dialog-buttons { height: 1; align: right middle; margin-top: 1; }
     .dialog-buttons Button { margin-left: 1; }
     .dialog VerticalScroll { height: auto; max-height: 60vh; }
-    #filter-columns { height: auto; max-height: 60vh; }
-    .filter-column { width: 1fr; height: auto; }
-    .filter-column SelectionList { height: auto; max-height: 50vh; }
-    .filter-title { text-style: bold; }
+    #filter-columns { height: 1fr; }
+    .filter-column { width: 1fr; height: 1fr; margin-right: 1; }
+    #filter-short { margin-right: 0; }
+    .filter-column SelectionList { height: 1fr; border: round $panel-lighten-2; padding: 0; }
+    .filter-column SelectionList:focus { border: round $primary; }
+    #filter-short SelectionList { height: auto; margin-bottom: 1; }
+    .filter-title { text-style: bold; padding-left: 1; }
+    .dialog > Input, .dialog > Select, .dialog > OptionList, .dialog > SelectionList, .dialog > Checkbox,
+    #plan-options { margin-bottom: 1; }
     #plan-options { height: auto; }
     #plan-options Checkbox { margin-right: 2; }
     #versions { height: auto; max-height: 14; }
-    #picker-note { color: $warning; padding-top: 1; }
+    #picker-note { color: $warning; }
     #run { height: 1fr; }
     #run-title { width: 1fr; text-style: bold; }
     #run-output { height: 1fr; border: round $panel-lighten-2; }
@@ -300,11 +333,12 @@ class AppletApp(App):
     #settings-nav { width: 24; border-right: solid $panel-lighten-2; }
     #sections { height: 1fr; }
     #settings-error { height: auto; padding: 0 1; }
-    #settings-actions { height: 3; align: center middle; }
+    #settings-actions { height: 1; align: center middle; margin: 1 0; }
     #settings-actions Button { min-width: 10; margin: 0 1; }
     #panes { width: 1fr; }
     #panes > Vertical { padding: 0 1; }
-    #edit-bar { height: 3; align: left middle; padding: 0 1; }
+    #panes OptionList { margin-bottom: 1; }
+    #edit-bar { height: 1; align: left middle; padding: 0 1; margin-bottom: 1; }
     #edit-bar Button { min-width: 8; width: auto; margin-right: 1; }
     #editor-nav { width: 24; border-right: solid $panel-lighten-2; }
     #editor-sections { height: 1fr; }
@@ -317,7 +351,7 @@ class AppletApp(App):
     .field-error { color: $error; height: auto; }
     .field-error.empty { display: none; }
     .yaml-text { height: 1fr; min-height: 8; }
-    .version-row { height: 3; }
+    .version-row { height: 1; margin-bottom: 1; }
     .version-row Input { width: 1fr; }
     .version-row Button { min-width: 5; width: auto; }
     #rename-preview { height: auto; max-height: 50vh; }
@@ -326,7 +360,7 @@ class AppletApp(App):
     .dialog.full { width: 98%; max-width: 200; height: 90%; }
     .pane-title { width: 1fr; text-style: bold; }
     #panes .bar Button { min-width: 5; width: auto; margin-left: 1; }
-    #panes .bar Label { width: auto; padding: 1 1 0 0; }
+    #panes .bar Label { width: auto; padding: 0 1 0 0; }
     #panes .bar .pane-title { width: 1fr; }
     #layers { height: auto; max-height: 10; }
     #layer-details { height: 1fr; }

@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.binding import Binding
-from textual.widgets import Button, Input, Label, OptionList, Select, Static, TextArea
+from textual.widgets import Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from .. import utils as ut
@@ -27,6 +27,7 @@ from .pattern_editor import (
     EXCLUDE, HIDDEN, INCLUDE, RESET, ConfirmScreen, PatternEditor, PatternEditorScreen, Subject, AppPickerScreen,
     filter_split,
 )
+from .widgets import Button, Input, Select
 
 
 LOADED = 'loaded'
@@ -453,7 +454,7 @@ class RegisterSourceScreen(ModalScreen[str | None]):
             yield Input(placeholder='Path of the inventory file; a new file is created when missing', id='source-path')
             yield Static('', id='source-error')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Add', id='add', variant='primary')
+                yield Button('Add', id='add')
                 yield Button('Cancel', id='cancel')
 
     def on_mount(self) -> None:
@@ -672,7 +673,7 @@ class PinVersionScreen(ModalScreen[str | None]):
             yield Input(placeholder='Or type a version', id='pin-typed')
             yield Static('', id='pin-help')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Pin', id='pin', variant='primary')
+                yield Button('Pin', id='pin')
                 yield Button('Cancel', id='cancel')
 
     def on_mount(self) -> None:

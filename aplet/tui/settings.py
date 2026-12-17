@@ -13,13 +13,14 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, ContentSwitcher, Label, OptionList, Static
+from textual.widgets import ContentSwitcher, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .. import utils as ut
 from ..inventory_file import InventoryFile
 from . import draft as d
 from .settings_panes import DoctorPane, HiddenPane, InfoPane, InventoriesPane, LogsPane, PinsPane, PreferencePane
+from .widgets import Button
 
 
 #: Sections in navigation order: ``(id, title, pane class)``.
@@ -80,8 +81,8 @@ class UnsavedChangesScreen(ModalScreen[str]):
             yield Label('Unsaved changes', classes='dialog-title')
             yield Static(self.message)
             with Horizontal(classes='dialog-buttons'):
-                yield Button(self.save_label, id='save', variant='primary')
-                yield Button(self.discard_label, id='discard', variant='warning')
+                yield Button(self.save_label, id='save', variant='success')
+                yield Button(self.discard_label, id='discard')
                 yield Button('Stay', id='stay')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -142,7 +143,7 @@ class SettingsScreen(Screen):
                 yield OptionList(*(Option(title, id=section) for section, title, _ in SECTIONS), id='sections')
                 yield Static('', id='settings-error')
                 with Horizontal(id='settings-actions'):
-                    yield Button('Save', id='save', variant='primary', tooltip='Save all changes (ctrl+s)')
+                    yield Button('Save', id='save', variant='success', tooltip='Save all changes (ctrl+s)')
                     yield Button('Discard', id='discard', tooltip='Discard all changes (ctrl+r)')
             with ContentSwitcher(id='panes', initial=f'pane-{self.section}'):
                 for section, _title, pane in SECTIONS:

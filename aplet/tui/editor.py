@@ -19,7 +19,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, ContentSwitcher, Label, OptionList, Select, Static
+from textual.widgets import ContentSwitcher, Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 from .. import utils as ut
@@ -28,6 +28,7 @@ from ..inventory_file import InventoryFile, entry_names, entry_text, put_entry
 from ..patterns import parse_patterns
 from . import entry_draft as ed
 from .editor_fields import FormField, VersionsTable, YamlSection
+from .widgets import Button, Select
 
 
 LABELS = {
@@ -97,8 +98,8 @@ class EntryChangedScreen(ModalScreen[str]):
             yield Static(message)
             with Horizontal(classes='dialog-buttons'):
                 if not self.missing:
-                    yield Button('Reload', id='reload', variant='primary')
-                yield Button('Overwrite', id='overwrite', variant='warning')
+                    yield Button('Reload', id='reload')
+                yield Button('Overwrite', id='overwrite')
                 yield Button('Cancel', id='cancel')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -143,7 +144,7 @@ class AppEditorScreen(Screen):
                 yield OptionList(*(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections')
                 yield Static('', id='editor-error')
                 with Horizontal(id='settings-actions'):
-                    yield Button('Save', id='save', variant='primary', tooltip='Save the app (ctrl+s)')
+                    yield Button('Save', id='save', variant='success', tooltip='Save the app (ctrl+s)')
                     yield Button('Discard', id='discard', tooltip='Discard the changes (ctrl+r)')
             with Vertical(id='editor-panes'):
                 with Horizontal(id='editor-notice'):

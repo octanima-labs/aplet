@@ -17,13 +17,14 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, OptionList, SelectionList, Static, TextArea
+from textual.widgets import Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
 from .. import utils as ut
 from ..inventory import InventoryLayer
 from ..patterns import parse_pattern
+from .widgets import Button, Input, SelectionList
 
 
 #: Kinds of pattern lists: a source's ``include`` or ``exclude`` (and
@@ -270,7 +271,7 @@ class PatternEditorScreen(ModalScreen):
             yield Label(f"{self.title_text}  (from {self.origin})", classes='dialog-title')
             yield PatternEditor(self.kind, self.patterns, self.subjects, other=self.other, id='pattern-editor')
             with Horizontal(classes='dialog-buttons'):
-                yield Button('Apply', id='apply', variant='primary')
+                yield Button('Apply', id='apply')
                 if self.can_reset:
                     yield Button('Reset', id='reset', tooltip='Remove your value; the system or default value applies')
                 yield Button('Cancel', id='cancel')
@@ -327,7 +328,7 @@ class AppPickerScreen(ModalScreen):
                 yield OptionList(*(Option(name, id=name) for name in self.names), id='picker-list')
             with Horizontal(classes='dialog-buttons'):
                 if self.multiple:
-                    yield Button('Add', id='add', variant='primary')
+                    yield Button('Add', id='add')
                 yield Button('Cancel', id='cancel')
 
     def on_mount(self) -> None:
@@ -384,7 +385,7 @@ class ConfirmScreen(ModalScreen[bool]):
             yield Label(self.title_text, classes='dialog-title')
             yield Static(self.message)
             with Horizontal(classes='dialog-buttons'):
-                yield Button(self.confirm, id='yes', variant='warning')
+                yield Button(self.confirm, id='yes', variant='error')
                 yield Button('Cancel', id='no')
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

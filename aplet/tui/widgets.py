@@ -1,0 +1,121 @@
+"""Compact form widgets and the logo of the TUI.
+
+The TUI draws buttons, checkboxes, inputs, and selects one row high (Textual's
+compact style). Screens import :class:`Button`, :class:`Checkbox`,
+:class:`Input`, :class:`Select`, and :class:`SelectionList` from here instead
+of :mod:`textual.widgets`; pass ``compact=False`` for the standard three-row
+look. Their messages (``Button.Pressed``, ``Input.Changed``…) are Textual's, so
+handlers and queries by the Textual classes still match.
+
+Checkboxes and selection lists draw an outlined box, ``[✔]`` or ``[ ]``, with
+no background, instead of Textual's filled block with an ``X``.
+"""
+
+from rich.segment import Segment
+from rich.style import Style
+from textual import widgets
+from textual.content import Content
+from textual.strip import Strip
+from textual.widgets.option_list import OptionDoesNotExist
+
+LOGO = '\n'.join((
+    '┏┓┏┓┓ ┏┓┏┳┓',
+    '┣┫┣┛┃ ┣  ┃ ',
+    '┛┗┛ ┗┛┗┛ ┻ ',
+))
+"""The three-row "APLET" logo; :data:`LOGO_ASCII` replaces it without Unicode."""
+
+LOGO_ASCII = 'Aplet'
+
+CHECK = '✔'
+"""The glyph inside a checked box; ``CHECK_ASCII`` without Unicode."""
+
+CHECK_ASCII = 'x'
+
+BOX = ('[', ']')
+"""The sides of a checkbox."""
+
+
+def check_glyph(widget) -> str:
+    """Return the check of ``widget``'s app: ``✔``, or ``x`` when it draws plain text."""
+    symbols = getattr(widget.app, 'symbols', None)
+    return CHECK if symbols is None or symbols.unicode else CHECK_ASCII
+
+
+class Button(widgets.Button):
+    """A Textual button, compact by default."""
+
+    def __init__(self, *args, compact: bool = True, **kwargs):
+        super().__init__(*args, compact=compact, **kwargs)
+
+
+class Checkbox(widgets.Checkbox):
+    """A Textual checkbox, compact by default, drawn as an outlined box."""
+
+    COMPONENT_CLASSES = widgets.Checkbox.COMPONENT_CLASSES | {'checkbox--box', 'checkbox--check'}
+    DEFAULT_CSS = """
+    Checkbox {
+        & > .checkbox--box { color: $foreground-muted; }
+        & > .checkbox--check { color: $text-success; text-style: bold; }
+    }
+    """
+
+    def __init__(self, *args, compact: bool = True, **kwargs):
+        super().__init__(*args, compact=compact, **kwargs)
+
+    @property
+    def _button(self) -> Content:
+        box = self.get_visual_style('checkbox--box', partial=True)
+        check = self.get_visual_style('checkbox--check', partial=True)
+        return Content.assemble(
+            (BOX[0], box), (check_glyph(self) if self.value else ' ', check), (BOX[1], box), ' ',
+        )
+
+
+class Input(widgets.Input):
+    """A Textual input, compact by default."""
+
+    def __init__(self, *args, compact: bool = True, **kwargs):
+        super().__init__(*args, compact=compact, **kwargs)
+
+
+class Select(widgets.Select):
+    """A Textual select, compact by default."""
+
+    def __init__(self, *args, compact: bool = True, **kwargs):
+        super().__init__(*args, compact=compact, **kwargs)
+
+
+
+class SelectionList(widgets.SelectionList):
+    """A Textual selection list whose options start with an outlined box."""
+
+    COMPONENT_CLASSES = widgets.SelectionList.COMPONENT_CLASSES | {'selection-list--box', 'selection-list--check'}
+    DEFAULT_CSS = """
+    SelectionList {
+        & > .selection-list--box { color: $foreground-muted; }
+        & > .selection-list--check { color: $text-success; text-style: bold; }
+    }
+    """
+
+    def render_line(self, y: int) -> Strip:
+        # Textual starts each option with three button segments, then a space
+        # in the option's own style; redraw the button over that style.
+        strip = super().render_line(y)
+        _, scroll_y = self.scroll_offset
+        try:
+            selection = self.get_option_at_index(scroll_y + y)
+        except OptionDoesNotExist:
+            return strip
+        segments = list(strip)
+        if len(segments) < 4:
+            return strip
+        under = segments[3].style or Style()
+        meta = Style(meta=segments[1].style.meta) if segments[1].style else Style()
+        box = under + self.get_component_rich_style('selection-list--box', partial=True) + meta
+        check = under + self.get_component_rich_style('selection-list--check', partial=True) + meta
+        selected = selection.value in self._selected
+        return Strip([
+            Segment(BOX[0], box), Segment(check_glyph(self) if selected else ' ', check), Segment(BOX[1], box),
+            *segments[3:],
+        ])
