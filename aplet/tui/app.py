@@ -340,17 +340,48 @@ class AppletApp(App):
     #panes OptionList { margin-bottom: 1; }
     #edit-bar { height: 1; align: left middle; padding: 0 1; margin-bottom: 1; }
     #edit-bar Button { min-width: 8; width: auto; margin-right: 1; }
-    #editor-nav { width: 24; border-right: solid $panel-lighten-2; }
+    #editor-nav { width: 26; border-right: solid $panel-lighten-2; }
+    #editor-bar { margin-bottom: 0; }
+    #editor-bar #nav-title { width: auto; }
+    #editor-modified { width: auto; color: $warning; padding: 0 0 0 1; }
+    #editor-target { height: 1; padding: 0 1 0 6; margin-bottom: 1; color: $text-muted; text-overflow: ellipsis; }
     #editor-sections { height: 1fr; }
     #editor-error { height: auto; max-height: 6; padding: 0 1; }
     #editor-panes { width: 1fr; }
-    #editor-panes > VerticalScroll, #editor-panes > Vertical { padding: 0 1; }
-    #editor-notice { height: auto; padding: 0 1; }
+    #editor-switcher { height: 1fr; }
+    #editor-switcher > VerticalScroll, #editor-switcher > Vertical { padding: 0 1; }
+    #editor-notice { height: auto; margin: 1 1; padding: 0 1; border-left: thick $warning; background: $warning 10%; }
+    #editor-notice-text { width: 1fr; height: auto; }
     #editor-notice Button { margin-left: 1; min-width: 8; width: auto; }
+    SectionHeader { height: auto; padding: 0 1; border-bottom: solid $panel-lighten-2; }
+    SectionHeader .section-bar { height: 1; margin-bottom: 1; }
+    SectionHeader .section-title { width: auto; text-style: bold; color: $accent; }
+    SectionHeader Button.section-info.-textual-compact { min-width: 3; margin-left: 1; background: transparent; color: $text-muted; }
+    SectionHeader Button.section-info.-textual-compact:hover { background: $panel; color: $text; }
+    SectionHeader.-open Button.section-info.-textual-compact { color: $accent; }
+    SectionHeader .section-help { display: none; height: auto; max-height: 45vh; margin-bottom: 1; }
+    SectionHeader.-open .section-help { display: block; }
+    SectionHeader .section-help-text { height: auto; color: $text-muted; }
+    .form-row { height: auto; }
+    .form-row > .form-field { width: 1fr; }
+    .form-row > .form-field:first-child { margin-right: 3; }
+    .general-form.-narrow .form-row { layout: vertical; }
+    .general-form.-narrow .form-row > .form-field:first-child { margin-right: 0; }
+    .form-field { height: auto; padding-bottom: 1; }
+    .form-field.-focused .field-label { color: $accent; }
     .field-label { padding-top: 1; text-style: bold; }
+    .form-field .field-label { padding-top: 0; }
+    .field-help { display: none; height: auto; color: $text-muted; }
+    .form-field.-focused .field-help { display: block; }
+    .field-text { height: 3; background: $panel; }
+    .field-text:focus { background: $panel-lighten-1; }
     .field-error { color: $error; height: auto; }
     .field-error.empty { display: none; }
     .yaml-text { height: 1fr; min-height: 8; }
+    #version-rows { height: auto; }
+    .version-columns { height: 1; color: $text-muted; text-style: bold; }
+    .version-columns Label { width: 1fr; padding: 0 1; }
+    .version-columns .version-spacer { width: 5; padding: 0; }
     .version-row { height: 1; margin-bottom: 1; }
     .version-row Input { width: 1fr; }
     .version-row Button { min-width: 5; width: auto; }
@@ -402,6 +433,7 @@ class AppletApp(App):
         self.backend_lock = threading.Lock()
         self.detecting = False
         self.editable: dict[str, str | None] = {}
+        self.editor_help_open = True  # the app editor's section help, kept for the session
         self._log_handler: TuiLogHandler | None = None
 
     # Lifecycle

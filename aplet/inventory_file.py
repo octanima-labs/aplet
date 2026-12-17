@@ -66,16 +66,22 @@ def _represent_list(dumper, value):
     return dumper.represent_sequence('tag:yaml.org,2002:seq', value, flow_style=flow)
 
 
+def _represent_str(dumper, value):
+    style = '|' if '\n' in value else None
+    return dumper.represent_scalar('tag:yaml.org,2002:str', value, style=style)
+
+
 _FieldDumper.add_representer(type(None), _represent_none)
 _FieldDumper.add_representer(list, _represent_list)
+_FieldDumper.add_representer(str, _represent_str)
 
 
 def dump_field(key: str, value) -> str:
     """Return ``key: value`` as YAML text in the bundled inventory style.
 
     Lists of scalars are written in flow style (``tags: [cli, essential]``),
-    mappings in block style, and null mapping values as nothing
-    (``'20':``). The text ends with a newline.
+    mappings in block style, multi-line text as a ``|`` block, and null
+    mapping values as nothing (``'20':``). The text ends with a newline.
     """
     return yaml.dump(
         {key: value}, Dumper=_FieldDumper, sort_keys=False, default_flow_style=False,

@@ -13,8 +13,12 @@ user inventory as an override, or a new app.
 from pathlib import Path
 
 import yaml
-from rich.text import Text
-from textual import on, work
+from rich.console import Group, RenderableType
+from rich.padding import Padding
+from rich.style import Style
+from rich.syntax import Syntax
+from rich.text import Span, Text
+from textual import events, on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -27,30 +31,47 @@ from ..inventory import repeated_keys_problem
 from ..inventory_file import InventoryFile, entry_names, entry_text, put_entry
 from ..patterns import parse_patterns
 from . import entry_draft as ed
-from .editor_fields import FormField, VersionsTable, YamlSection
-from .widgets import Button, Select
+from .catalog import clickable_links, is_web_url
+from .editor_fields import FieldBox, FormField, VersionsTable, YamlSection
+from .editor_help import FIELDS, SECTION_HELP, SectionHelp
+from .widgets import Button, SectionHeader, Select
+
+NARROW_FORM = 90
+"""Below this width (cells) of the panes, the General form uses one column instead of two."""
+
+# Pairs of the General form, side by side when the panes are wide enough.
+GENERAL_ROWS = (('homepage', 'candidate'), ('category', 'tags'), ('dependencies', 'provides'), ('commands', 'preference'))
 
 
-LABELS = {
-    'name': 'Name',
-    'description': 'Description',
-    'homepage': 'Homepage',
-    'candidate': 'Candidate (package name used by every manager)',
-    'category': 'Category path (broad to specific)',
-    'tags': 'Tags',
-    'dependencies': 'Dependencies (apps installed first)',
-    'provides': 'Provides (package managers this app installs)',
-    'commands': 'Commands it puts on the PATH',
-    'preference': 'Method preference',
-}
-HINTS = {
-    'Managers': 'Package managers that install the app, with their settings (see the package manager docs).',
-    'Installers': 'Custom installers: one list of actions per installer name.',
-    'Uninstallers': 'Custom uninstallers: one list of actions per installer name.',
-    'Post-install': 'Scripts run after any successful install.',
-    'Probes': 'How Aplet detects whether the app is installed.',
-    ed.OTHER: 'Keys the editor has no field for. They are kept as written.',
-}
+def highlight_yaml(code: str) -> Text:
+    """Return ``code`` highlighted as YAML in the terminal's palette, with no background."""
+    text = Syntax(code.rstrip('\n'), 'yaml', theme='ansi_dark').highlight(code.rstrip('\n'))
+    text.rstrip()
+    text.style = ''
+    text.spans = [Span(span.start, span.end, _foreground(span.style)) for span in text.spans]
+    return text
+
+
+def _foreground(style: Style | str) -> Style:
+    style = Style.parse(style) if isinstance(style, str) else style
+    return Style(color=style.color, bold=style.bold, italic=style.italic)
+
+
+def target_label(layer: str) -> str:
+    """Return the short name of the inventory a save writes to, for the navigation column."""
+    return 'user inventory' if layer == ut.Config.USER_LAYER else f"inventory '{layer}'"
+
+
+def help_renderable(help: SectionHelp) -> RenderableType:
+    """Return the header body of a section: its summary, its example, and its documentation link."""
+    parts: list[RenderableType] = [Text(help.summary)]
+    if help.example:
+        parts.append(Text('\nExample', style='bold dim'))
+        parts.append(Padding(highlight_yaml(help.example), (0, 0, 0, 2)))
+    link = Text('\nDocs: ', style='dim')
+    link.append(help.url, style=Style(link=help.url))
+    parts.append(clickable_links(link))
+    return Group(*parts)
 
 
 def section_id(section: str) -> str:
@@ -120,6 +141,7 @@ class AppEditorScreen(Screen):
         Binding('ctrl+r', 'discard_app', 'Discard the changes'),
         Binding('ctrl+down', 'next_section', 'Next section'),
         Binding('ctrl+up', 'previous_section', 'Previous section'),
+        Binding('f2', 'toggle_help', 'Show or hide the help'),
     ]
 
     def __init__(self, draft: ed.EntryDraft, *, notices: list[str] | tuple[str, ...] = ()):
@@ -138,38 +160,60 @@ class AppEditorScreen(Screen):
         symbols = self.app.symbols
         with Horizontal(id='main'):
             with Vertical(id='editor-nav'):
-                with Horizontal(classes='bar'):
+                with Horizontal(classes='bar', id='editor-bar'):
                     yield Button(symbols['back'], id='back', classes='icon', tooltip='Back (escape)')
                     yield Label(self._title(), id='nav-title')
+                    yield Label(symbols['modified'], id='editor-modified')
+                yield Static('', id='editor-target')
                 yield OptionList(*(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections')
                 yield Static('', id='editor-error')
                 with Horizontal(id='settings-actions'):
-                    yield Button('Save', id='save', variant='success', tooltip='Save the app (ctrl+s)')
+                    yield Button('Save', id='save', variant='success')
                     yield Button('Discard', id='discard', tooltip='Discard the changes (ctrl+r)')
             with Vertical(id='editor-panes'):
+                yield SectionHeader(
+                    ed.GENERAL, help_renderable(SECTION_HELP[ed.GENERAL]), open=self.app.editor_help_open,
+                    toggle_tooltip='Show or hide the help (f2)', id='section-header',
+                )
                 with Horizontal(id='editor-notice'):
-                    yield Static('', id='editor-notice-text', classes='hint')
+                    yield Static('', id='editor-notice-text')
                     yield Button('Edit a copy instead', id='copy-instead')
                 with ContentSwitcher(id='editor-switcher', initial=section_id(ed.GENERAL)):
-                    with VerticalScroll(id=section_id(ed.GENERAL)):
-                        if draft.new:
-                            yield Label('Inventory', classes='field-label')
-                            yield Select(
-                                [(name, name) for name in self._editable_names()], value=draft.layer,
-                                allow_blank=False, id='inventory-choice',
-                            )
-                            yield FormField('name', LABELS['name'], draft.name, hint='mytool')
-                        for key in ed.TEXT_FIELDS:
-                            yield FormField(key, LABELS[key], data.get(key))
-                        for key in ed.TOKEN_FIELDS:
-                            value = data.get(key)
-                            if isinstance(value, str):
-                                value = [value]
-                            yield FormField(key, LABELS[key], value, hint='comma-separated', token_list=True)
+                    with VerticalScroll(id=section_id(ed.GENERAL), classes='general-form'):
+                        yield from self._general_fields(data)
                     with VerticalScroll(id=section_id(ed.VERSIONS)):
                         yield VersionsTable(data.get('versions'), data.get('default_version'))
                     for section in (*ed.YAML_SECTIONS, ed.OTHER):
-                        yield YamlSection(section, draft.section_text(section), HINTS[section], id=section_id(section))
+                        yield YamlSection(section, draft.section_text(section), id=section_id(section))
+
+    def _general_fields(self, data: dict) -> ComposeResult:
+        """Yield the General form in reading order: two fields per row when the panes are wide."""
+        if self.draft.new:
+            with Horizontal(classes='form-row'):
+                yield self._field('name', self.draft.name)
+                with FieldBox(id='field-inventory', classes='form-field') as inventory:
+                    inventory.tooltip = FIELDS['inventory'].help
+                    yield Label(FIELDS['inventory'].label, classes='field-label')
+                    yield Select(
+                        [(name, name) for name in self._editable_names()], value=self.draft.layer,
+                        allow_blank=False, id='inventory-choice',
+                    )
+                    yield Static(FIELDS['inventory'].help, classes='field-help')
+        yield self._field('description', data.get('description'), multiline=True)
+        for row in GENERAL_ROWS:
+            with Horizontal(classes='form-row'):
+                for key in row:
+                    yield self._field(key, data.get(key))
+
+    @staticmethod
+    def _field(key: str, value, *, multiline: bool = False) -> FormField:
+        spec = FIELDS[key]
+        token_list = key in ed.TOKEN_FIELDS
+        if token_list and isinstance(value, str):
+            value = [value]
+        return FormField(
+            key, spec.label, value, hint=spec.example, help=spec.help, token_list=token_list, multiline=multiline,
+        )
 
     def _title(self) -> str:
         if self.draft.new:
@@ -180,9 +224,17 @@ class AppEditorScreen(Screen):
         return [name for name, reason in self.app.editable.items() if reason is None] or [ut.Config.USER_LAYER]
 
     def on_mount(self) -> None:
+        self.query_one('#editor-modified', Label).tooltip = 'Unsaved changes'
         self.refresh_errors()
         self.query_one('#editor-sections', OptionList).highlighted = 0
         self.call_after_refresh(self._ready)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.call_after_refresh(self._fit_form)
+
+    def _fit_form(self) -> None:
+        width = self.query_one('#editor-panes').size.width
+        self.query_one('.general-form').set_class(0 < width < NARROW_FORM, '-narrow')
 
     def _ready(self) -> None:
         self.ready = True
@@ -266,8 +318,12 @@ class AppEditorScreen(Screen):
         if draft.errors and not banner:
             banner = [f"Fix the errors in: {', '.join(section for section in ed.SECTIONS if section in with_errors)}"]
         self.query_one('#editor-error', Static).update(Text('\n'.join(banner), style='red') if banner else '')
-        self.query_one('#save', Button).disabled = not draft.dirty or not draft.valid
+        save = self.query_one('#save', Button)
+        save.disabled = not draft.dirty or not draft.valid
+        save.tooltip = f"Save to {layer_label(draft.layer)} (ctrl+s)"
         self.query_one('#discard', Button).disabled = not draft.edited
+        self.query_one('#editor-modified', Label).display = draft.edited
+        self.query_one('#editor-target', Static).update(f"{self.app.symbols['target']} {target_label(draft.layer)}")
         self._refresh_notice()
 
     def _refresh_notice(self) -> None:
@@ -275,8 +331,8 @@ class AppEditorScreen(Screen):
         self.copy_offer = None
         if self.draft.new and self.draft.name:
             lines.extend(self._override_warnings())
-        lines.append(f"Saving writes to {layer_label(self.draft.layer)}.")
         self.query_one('#editor-notice-text', Static).update('\n'.join(lines))
+        self.query_one('#editor-notice').display = bool(lines)
         self.query_one('#copy-instead', Button).display = self.copy_offer is not None
 
     def _override_warnings(self) -> list[str]:
@@ -306,12 +362,27 @@ class AppEditorScreen(Screen):
         self.show_section(section)
 
     def show_section(self, section: str) -> None:
+        changed = section != self.section
         self.section = section
         self.query_one('#editor-switcher', ContentSwitcher).current = section_id(section)
+        if changed:
+            self.query_one(SectionHeader).show(section, help_renderable(SECTION_HELP[section]))
         options = self.query_one('#editor-sections', OptionList)
         index = ed.SECTIONS.index(section)
         if options.highlighted != index:
             options.highlighted = index
+
+    def action_toggle_help(self) -> None:
+        self.query_one(SectionHeader).toggle()
+
+    @on(SectionHeader.Toggled)
+    def _help_toggled(self, event: SectionHeader.Toggled) -> None:
+        self.app.editor_help_open = event.open
+
+    def action_open_url(self, url: str) -> None:
+        """Open the documentation link of the help in the browser."""
+        if is_web_url(url):
+            self.app.open_url(url)
 
     def action_next_section(self) -> None:
         self.show_section(ed.SECTIONS[(ed.SECTIONS.index(self.section) + 1) % len(ed.SECTIONS)])

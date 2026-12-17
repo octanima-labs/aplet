@@ -37,6 +37,9 @@ UNICODE = {
     'edit': '✎',
     'new': '+',
     'upstream': 'Δ',
+    'info': 'ⓘ',
+    'modified': '●',
+    'target': '→',
 }
 
 ASCII = {
@@ -65,6 +68,9 @@ ASCII = {
     'edit': 'e',
     'new': '+',
     'upstream': '~',
+    'info': 'i',
+    'modified': '*',
+    'target': '->',
 }
 
 

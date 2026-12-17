@@ -43,49 +43,88 @@ class FieldErrorLabel(Static):
         self.set_class(error is None, 'empty')
 
 
-class FormField(Vertical):
-    """A labelled text input for one entry key.
+class FieldBox(Vertical):
+    """A form field: label, input, help, and error; ``-focused`` while one of them has the focus.
+
+    Textual does not restyle descendants on ``:focus-within``, so the class
+    shows the help line and colors the label instead.
+    """
+
+    DEFAULT_CSS = 'FieldBox { height: auto; }'
+
+    def on_descendant_focus(self) -> None:
+        self.add_class('-focused')
+
+    def on_descendant_blur(self) -> None:
+        self.remove_class('-focused')
+
+
+class FormField(FieldBox):
+    """A labelled text input for one entry key, with its help and its error.
+
+    The help line shows while the field has the focus, and on hover as a tooltip.
 
     Args:
         key: Entry key (``description``…), or ``name``.
         label: Label shown above the input.
         value: Initial value; lists are shown comma-separated.
-        hint: Placeholder text.
+        hint: Placeholder text: an example value.
+        help: What the field holds, in one line.
         token_list: The value is a list of tokens.
+        multiline: Edit the value in a three-line text area (line breaks kept).
     """
 
-    DEFAULT_CSS = 'FormField { height: auto; }'
-
-    def __init__(self, key: str, label: str, value, *, hint: str = '', token_list: bool = False):
-        super().__init__(id=f'field-{key}')
+    def __init__(
+        self, key: str, label: str, value, *, hint: str = '', help: str = '', token_list: bool = False,
+        multiline: bool = False,
+    ):
+        super().__init__(id=f'field-{key}', classes='form-field')
         self.key = key
         self.label = label
         self.token_list = token_list
+        self.multiline = multiline
         if token_list:
             self.initial = ', '.join(str(item) for item in (value or []))
         else:
             self.initial = '' if value is None else str(value)
         self.hint = hint
+        self.help = help
+        if help:
+            self.tooltip = help
 
     def compose(self) -> ComposeResult:
         yield Label(self.label, classes='field-label')
-        yield Input(self.initial, placeholder=self.hint, id=f'input-{self.key}')
+        if self.multiline:
+            yield TextArea(
+                self.initial, soft_wrap=True, compact=True, placeholder=self.hint, id=f'input-{self.key}',
+                classes='field-text',
+            )
+        else:
+            yield Input(self.initial, placeholder=self.hint, id=f'input-{self.key}')
+        if self.help:
+            yield Static(self.help, classes='field-help')
         yield FieldErrorLabel('', classes='field-error empty')
 
+    @property
+    def editor(self) -> Input | TextArea:
+        return self.query_one(f'#input-{self.key}')
+
     def value(self):
-        text = self.query_one(Input).value
+        editor = self.editor
+        text = editor.text if isinstance(editor, TextArea) else editor.value
         if self.token_list:
             return tokens(text)
         return text.strip()
 
     @on(Input.Changed)
-    def _changed(self, event: Input.Changed) -> None:
+    @on(TextArea.Changed)
+    def _changed(self, event) -> None:
         event.stop()
         self.screen.field_changed(self.key, self.value())
 
     def show_error(self, error: FieldError | None) -> None:
         self.query_one(FieldErrorLabel).show(error)
-        self.query_one(Input).set_class(error is not None, '-invalid')
+        self.editor.set_class(error is not None, '-invalid')
 
 
 def _flow(value) -> str:
@@ -143,12 +182,10 @@ class VersionsTable(Vertical):
         self.default_version = default_version or 'latest'
 
     def compose(self) -> ComposeResult:
-        yield Static(
-            'Each version maps a name to the value the methods receive; leave the value empty to use the name. '
-            'A mapping such as {resolve: {github: OWNER/REPO}} resolves the value.',
-            classes='hint',
-        )
-        yield Label('Versions', classes='field-label')
+        with Horizontal(classes='version-columns'):
+            yield Label('Name', classes='version-name')
+            yield Label('Value (optional)', classes='version-value')
+            yield Label('', classes='version-spacer')
         with Vertical(id='version-rows'):
             for index, (name, value) in enumerate(self.versions.items()):
                 yield VersionRow(str(name), value, index)
@@ -195,10 +232,19 @@ class VersionsTable(Vertical):
             rows = self.query_one('#version-rows', Vertical)
             rows.mount(VersionRow('', None, len(self.rows())))
             self.call_after_refresh(lambda: self.query(VersionRow).last().query_one(Input).focus())
+            self.call_after_refresh(self._show_columns)
         elif event.button.has_class('version-remove'):
             row = next(ancestor for ancestor in event.button.ancestors if isinstance(ancestor, VersionRow))
             row.remove()
             self.call_after_refresh(self._changed)
+            self.call_after_refresh(self._show_columns)
+
+    def on_mount(self) -> None:
+        self._show_columns()
+
+    def _show_columns(self) -> None:
+        """Show the column titles only above rows."""
+        self.query_one('.version-columns').display = bool(self.query(VersionRow))
 
     def show_errors(self, versions: FieldError | None, default: FieldError | None) -> None:
         self.query_one('#versions-error', FieldErrorLabel).show(versions)
@@ -211,17 +257,14 @@ class YamlSection(Vertical):
     Args:
         section: Editor section (``Managers``…).
         text: Initial text, key line and comments included.
-        hint: Help shown above the text.
     """
 
-    def __init__(self, section: str, text: str, hint: str, **kwargs):
+    def __init__(self, section: str, text: str, **kwargs):
         super().__init__(**kwargs)
         self.section = section
         self.initial = text
-        self.hint = hint
 
     def compose(self) -> ComposeResult:
-        yield Static(self.hint, classes='hint')
         yield TextArea(
             self.initial, language=yaml_language(), show_line_numbers=True, tab_behavior='indent',
             soft_wrap=False, classes='yaml-text',

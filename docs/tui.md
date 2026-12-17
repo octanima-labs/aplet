@@ -115,27 +115,31 @@ You can edit your user inventory, even before its file exists, and the sources t
 - For an app of a read-only inventory, the editor works on a copy of the whole definition, comments included. Saving adds the copy to your user inventory, where it [overrides](inventory.md#inventory-layers) the original, and the original file is unchanged. When `USER_INVENTORY.exclude` leaves the app out of your user inventory, the editor says so: the copy is used only after you remove that pattern. If your user inventory already defines the app but excludes it (while you [try upstream](#reviewing-overrides)), the editor opens your entry instead.
 
 ```text
-| ＜ Edit tmux      | Saving writes to your user inventory.            |
+| ＜ Edit tmux ●    | General ⓘ                                        |
+|   → user inventory| What the app is and how Aplet finds it...        |
+|                   | Example                                          |
+|                   |   description: Microsoft's extensible code editor|
+|                   | Docs: https://octanima-labs.github.io/aplet/...  |
 +-------------------+--------------------------------------------------+
 | General           | Description                                      |
 | Versions          | [Terminal multiplexer                          ] |
-| Managers          | Homepage                                         |
-| Installers        | [example.com                                   ] |
-| Uninstallers      | must be an absolute http:// or https:// URL      |
-| Post-install      | Tags                                             |
-| Probes            | [cli, terminal                                 ] |
+| Managers          | Homepage                 Candidate               |
+| Installers        | [example.com           ] [                     ] |
+| Uninstallers      | must be an absolute ...                          |
+| Post-install      | Category                 Tags                    |
+| Probes            | [                      ] [cli, terminal        ] |
 | Other             | ...                                              |
 | [Save] [Discard]  |                                                  |
 ```
 
-The navigation column lists the sections, and `ctrl+up` and `ctrl+down` move between them:
+The navigation column shows the inventory that saving writes to (also in the tooltip of `Save`), `●` while there are unsaved changes, and the sections; `ctrl+up` and `ctrl+down` move between them. Above each section, a header explains it with a real example and a link to its documentation; `ⓘ` or `f2` hides or shows it, and the choice holds for the session:
 
-- **General**: the description, homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated.
+- **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
 - **Versions**: one row per version name with its optional value, and the default version. A value such as `{resolve: {github: OWNER/REPO}}` uses a [resolver](custom-installers.md#version-resolvers).
 - **Managers**, **Installers**, **Uninstallers**, **Post-install**, and **Probes**: the field as YAML, with syntax highlighting, starting with its key (`managers:`). Comments are kept as you write them.
 - **Other**: keys the editor has no field for. They are kept.
 
-An invalid field shows its error below it, a YAML section shows the error with its line, and `⚠` marks each section that holds an error. `Save` (`ctrl+s`) is available when there are changes and nothing is invalid; it also refuses a dependency that no inventory defines. `Discard` (`ctrl+r`) drops the changes.
+Warnings about the entry, such as editing a copy or overriding another inventory's app, appear above the section. An invalid field shows its error below it, a YAML section shows the error with its line, and `⚠` marks each section that holds an error. `Save` (`ctrl+s`) is available when there are changes and nothing is invalid; it also refuses a dependency that no inventory defines. `Discard` (`ctrl+r`) drops the changes.
 
 Saving writes only that entry. Every other line of the file stays as it was, and the fields you did not change keep their text and comments. When the entry changed in the file since the editor opened it, the TUI asks whether to reload it, which drops your changes, or to overwrite it; changes to other entries are kept either way. After saving, the catalog loads the inventories again and highlights the app. Leaving the editor (`escape`), quitting, or refreshing with unsaved changes asks whether to save, discard, or stay.
 
@@ -250,7 +254,7 @@ Before the TUI writes your config file (hiding an app, pinning a version), it ch
 
 ## Shortcuts
 
-`F1` shows the shortcuts of the current screen. In the app editor: `ctrl+s` saves, `ctrl+r` discards, `ctrl+up` and `ctrl+down` move between sections, and `escape` goes back.
+`F1` shows the shortcuts of the current screen. In the app editor: `ctrl+s` saves, `ctrl+r` discards, `ctrl+up` and `ctrl+down` move between sections, `f2` hides or shows the section help, and `escape` goes back.
 
 | Key | Action |
 |---|---|

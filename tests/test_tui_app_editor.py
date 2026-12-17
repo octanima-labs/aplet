@@ -5,6 +5,7 @@ Screens run headless; no package manager, installer, or sudo ever runs.
 
 import asyncio
 import importlib
+import io
 
 import pytest
 import yaml
@@ -77,7 +78,11 @@ async def type_into(pilot, screen, selector, text, *, clear=True):
 
 
 async def set_input(pilot, screen, selector, value):
-    screen.query_one(selector).value = value
+    widget = screen.query_one(selector)
+    if hasattr(widget, 'load_text'):  # the description's text area
+        widget.load_text(value)
+    else:
+        widget.value = value
     await pilot.pause(0.1)
 
 
@@ -369,7 +374,7 @@ class TestNewApp:
                 await pilot.pause(0.3)
                 editor = app.screen
                 assert editor.draft.copied_from == 'alice'
-                assert editor.query_one('#input-description').value == 'Alice vim'
+                assert editor.query_one('#input-description').text == 'Alice vim'
 
                 await pilot.press('escape')
                 await settle(pilot, app)
@@ -680,5 +685,91 @@ class TestShortcuts:
                 assert editor.query_one('#save').region.width > 0
                 assert editor.query_one('#discard').region.right <= screen_width
                 assert editor.query_one('#input-description').region.width >= 20
+                # Narrow panes stack the General form in one column.
+                assert editor.query_one('.general-form').has_class('-narrow')
+                homepage, candidate = editor.query_one('#field-homepage').region, editor.query_one('#field-candidate').region
+                assert candidate.y > homepage.y and candidate.x == homepage.x
+
+        run(scenario())
+
+
+def plain(renderable):
+    from rich.console import Console
+
+    console = Console(width=200, record=True, file=io.StringIO())
+    console.print(renderable)
+    return console.export_text()
+
+
+class TestLayout:
+    def test_examples_of_the_help_are_valid(self, modules, quiet_host):
+        api = setup(modules)
+        help = importlib.import_module('aplet.tui.editor_help')
+        entry = {}
+        for section in help.SECTION_HELP.values():
+            if section.example:
+                entry.update(yaml.safe_load(section.example))
+            assert section.url.startswith(help.DOCS_URL)
+        assert set(entry) >= {'description', 'versions', 'managers', 'installers', 'uninstallers', 'post_install', 'probes'}
+        api.parse_app_item('vscode', entry)
+
+    def test_header_help_toggles_and_is_remembered(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'tmux')
+                header = editor.query_one('#section-header')
+                assert header.open and 'Lists are comma-separated' in plain(header.help)
+                assert editor.query_one('#input-homepage').placeholder == 'https://code.visualstudio.com'
+                await pilot.press('ctrl+down')
+                await pilot.pause()
+                assert header.title == 'Versions' and 'APP@VERSION' in plain(header.help)
+                await pilot.press('f2')
+                await pilot.pause()
+                assert not header.open and not header.query_one('.section-help').display
+                await pilot.click('.section-info')
+                await pilot.pause()
+                assert header.open
+                await pilot.press('f2', 'escape')
+                await settle(pilot, app)
+                editor = await open_editor(pilot, app, 'tmux')
+                assert not editor.query_one('#section-header').open
+
+        run(scenario())
+
+    def test_destination_is_in_the_save_tooltip_not_a_notice(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'tmux')
+                assert 'your user inventory' in str(editor.query_one('#save').tooltip)
+                assert 'user inventory' in str(editor.query_one('#editor-target').render())
+                assert not editor.query_one('#editor-notice').display
+                assert not editor.query_one('#editor-modified').display
+                await set_input(pilot, editor, '#input-tags', 'cli, terminal')
+                assert editor.query_one('#editor-modified').display
+                assert not editor.query_one('.general-form').has_class('-narrow')
+                homepage, candidate = editor.query_one('#field-homepage').region, editor.query_one('#field-candidate').region
+                assert candidate.y == homepage.y and candidate.x > homepage.x
+
+        run(scenario())
+
+    def test_multiline_description_is_saved_as_a_block(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'mytool')
+                await set_input(pilot, editor, '#input-description', 'My tool.\nIt does things.\n')
+                await pilot.press('ctrl+s')
+                await settle(pilot, app)
+                text = user_inventory(modules).read_text()
+                assert '    description: |-\n      My tool.\n      It does things.\n' in text
+                assert app.inventory.get_app('mytool').description == 'My tool.\nIt does things.'
 
         run(scenario())
