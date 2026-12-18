@@ -290,7 +290,7 @@ class AppletApp(App):
     #nav-bar Button:focus, Button#back:focus { background: $panel; text-style: bold; }
     SettingsScreen #main, AppEditorScreen #main { padding-top: 1; }
     #main { height: 1fr; }
-    #nav { width: 1fr; min-width: 36; max-width: 60; border-right: solid $panel-lighten-2; }
+    #nav { width: 1fr; min-width: 36; max-width: 60; }
     #detail { width: 3fr; }
     #nav-title { width: 1fr; text-style: bold; }
     #detail-title { width: 1fr; min-width: 6; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
@@ -303,9 +303,22 @@ class AppletApp(App):
     #search-row { height: 2; padding: 0 1 1 1; }
     #search-row Button { margin-left: 1; }
     #search { width: 1fr; }
-    #status { height: 1; padding: 0 1; color: $text-muted; }
     #catalog { width: 1fr; height: 1fr; }
     #catalog.-tree { padding-left: 1; }
+    .nav-panel {
+        height: 1fr; margin: 0 1 1 1; padding: 0; background: transparent;
+        border: round $panel-lighten-2; border-title-color: $text-muted; border-title-style: bold;
+        border-subtitle-color: $text-muted; border-subtitle-align: right;
+    }
+    OptionList.nav-panel { padding: 0 1; }
+    .nav-panel:focus { border: round $accent; border-title-color: $accent; background-tint: $foreground 0%; }
+    .nav-panel > .tree--cursor, .nav-panel > .option-list--option-highlighted { color: $foreground; background: $primary 15%; text-style: none; }
+    .nav-panel:focus > .tree--cursor, .nav-panel:focus > .option-list--option-highlighted { color: $foreground; background: $primary 30%; text-style: bold; }
+    .nav-panel > .tree--highlight-line, .nav-panel > .option-list--option-hover { background: $panel 60%; }
+    .nav-panel > .tree--guides, .nav-panel > .tree--guides-hover { color: $panel-lighten-2; }
+    .nav-panel > .tree--guides-selected { color: $primary 60%; }
+    .nav-panel:focus > .tree--guides, .nav-panel:focus > .tree--guides-hover { color: $panel-lighten-2; }
+    .nav-panel:focus > .tree--guides-selected { color: $primary; }
     #detail-body { height: 1fr; }
     #detail-empty { height: 1fr; content-align: center middle; color: $text-muted; }
     #detail-scroll { height: 1fr; padding: 0 2; }
@@ -344,20 +357,18 @@ class AppletApp(App):
     #run-title { width: 1fr; text-style: bold; }
     #run-output { height: 1fr; border: round $panel-lighten-2; }
     #run-summary { height: auto; max-height: 40%; padding: 0 1; }
-    #settings-nav { width: 24; border-right: solid $panel-lighten-2; }
-    #sections { height: 1fr; }
+    #settings-nav { width: 24; }
     #settings-error { height: auto; padding: 0 1; }
     #settings-actions { height: 1; align: center middle; margin: 1 0; }
     #settings-actions Button { min-width: 10; margin: 0 1; }
     #panes { width: 1fr; }
     #panes > Vertical { padding: 0 1; }
     #panes OptionList { margin-bottom: 1; }
-    #editor-nav { width: 26; border-right: solid $panel-lighten-2; }
+    #editor-nav { width: 26; }
     #editor-bar { margin-bottom: 0; }
     #editor-bar #nav-title { width: auto; }
     #editor-modified { width: auto; color: $warning; padding: 0 0 0 1; }
     #editor-target { height: 1; padding: 0 1 0 6; margin-bottom: 1; color: $text-muted; text-overflow: ellipsis; }
-    #editor-sections { height: 1fr; }
     #editor-error { height: auto; max-height: 6; padding: 0 1; }
     #editor-panes { width: 1fr; }
     #editor-switcher { height: 1fr; }

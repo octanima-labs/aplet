@@ -31,6 +31,12 @@ LIST = 'list'
 UNCATEGORIZED = 'Uncategorized'
 ORPHANED_GROUP = 'Orphaned'
 ACTION_KEYS = {m.INSTALL: 'i', m.SWITCH: 's', m.UNINSTALL: 'u'}
+STATE_COLORS = {
+    m.INSTALLED: ('success', 'green'),
+    m.HIDDEN: ('warning', 'yellow'),
+    m.ORPHANED: ('error', 'red'),
+}
+"""Theme variable (and fallback color) of each state marker; the other states are dimmed."""
 NARROW_BAR = 72
 """Width, in cells, under which the detail bar shortens its buttons: ``✎`` and ``Switch``."""
 
@@ -214,8 +220,7 @@ class CatalogScreen(Screen):
                 with Horizontal(id='search-row'):
                     yield Input(placeholder=f"{symbols['search']} Search", id='search')
                     yield Button(symbols['filter'], id='filters', classes='icon', tooltip='Filters (f)')
-                yield Label('', id='status')
-                yield CatalogTree(id='catalog')
+                yield CatalogTree(id='catalog', classes='nav-panel')
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')
@@ -286,15 +291,29 @@ class CatalogScreen(Screen):
         icon = self.symbols.icon(self.app.icons.category_icon(name))
         return Text(f"{icon} {name}" if icon else name, style='bold')
 
+    def _palette(self) -> dict[str, str]:
+        """Return the theme colors of the row markers, by state (see :data:`STATE_COLORS`) and ``selected``."""
+        theme = self.app.theme
+        if getattr(self, '_palette_theme', None) != theme:
+            variables = self.app.get_css_variables()
+            self._palette_cache = {
+                key: variables.get(name, fallback)
+                for key, (name, fallback) in {**STATE_COLORS, 'selected': ('accent', 'magenta')}.items()
+            }
+            self._palette_theme = theme
+        return self._palette_cache
+
     def _row(self, entry: m.CatalogEntry, *, depth: int) -> Text:
         symbols = self.symbols
+        palette = self._palette()
         selected = symbols['selected'] if entry.name in self.model.selected else symbols['unselected']
         state = m.HIDDEN if entry.hidden_by else entry.state
         icon = symbols.icon(entry.icon)
         row_actions = [*entry.actions(), *((m.EDIT,) if not entry.is_orphan else ())]
         glyphs = ' '.join(symbols[action] for action in row_actions)
+        # Dim the action glyphs so the names stand out; they stay clickable.
         actions = ' '.join(
-            f"[@click=screen.act({_arg(action)},{_arg(entry.name)})]{escape(symbols[action])}[/]"
+            f"[dim][@click=screen.act({_arg(action)},{_arg(entry.name)})]{escape(symbols[action])}[/][/]"
             for action in row_actions
         )
         # Right-align the action glyphs in a slot as wide as the widest set, so the
@@ -304,8 +323,10 @@ class CatalogScreen(Screen):
         width = max(8, self._row_width(depth) - cell_len(prefix) - 2 - slot)  # marker and space before the slot
         name = entry.name if len(entry.name) <= width else entry.name[: width - 1] + '…'
         marker = symbols['upstream'] if entry.upstream_changed else ' '
+        state_style = palette.get(state, 'dim')
         label = (
-            f"{escape(prefix)}{escape(name.ljust(width))}"
+            f"[{palette['selected']}]{escape(selected)}[/][{state_style}]{escape(symbols[state])}[/]"
+            f" {escape(icon + ' ' if icon else '')}{escape(name.ljust(width))}"
             f"{escape(marker)} {' ' * (slot - cell_len(glyphs))}{actions}"
         )
         text = Text.from_markup(label)
@@ -346,15 +367,24 @@ class CatalogScreen(Screen):
             yield from self._walk(child)
 
     def _update_status(self, shown: int) -> None:
-        parts = [f"{shown} apps"]
-        if self.model.selected:
-            parts.append(f"{len(self.model.selected)} selected")
-        if self.model.filtering:
-            parts.append('filtered')
+        """Show the app count in the catalog panel's title, the selection and detection under it, and the active filters on ``≡``."""
+        model = self.model
+        tree = self.query_one(CatalogTree)
+        if model.query or model.filtering:
+            total = sum(1 for entry in model.entries.values() if entry.hidden_by is None)
+            tree.border_title = f"Apps · {shown}/{total}"
+        else:
+            tree.border_title = f"Apps · {shown}"
+        parts = []
+        if model.selected:
+            parts.append(f"{len(model.selected)} selected")
         if self.app.detecting:
             parts.append(f"{self.symbols['detecting']} detecting")
-        self.query_one('#status', Label).update(' · '.join(parts))
-        self.query_one('#filters', Button).variant = 'primary' if self.model.filtering else 'default'
+        tree.border_subtitle = ' · '.join(parts)
+        active = sum(len(values) for values in model.filters.values())
+        filters = self.query_one('#filters', Button)
+        filters.label = f"{self.symbols['filter']} {active}" if active else self.symbols['filter']
+        filters.variant = 'primary' if active else 'default'
 
     def _update_badge(self) -> None:
         badge = self.query_one('#problems', Button)

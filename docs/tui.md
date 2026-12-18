@@ -15,29 +15,28 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ## Layout
 
 ```text
-| Catalog        ⇄  ⚠ 2 | 🔧 neovim [✎ Edit] [Switch version] [Uninstall] [Hide] |
-+-----------------------+------------------------------------------------------+
-| [⌕ Search        ] [≡] | Hyperextensible Vim-based text editor.               |
-| 36 apps · 1 selected  |                                                      |
-| ▼ development         | development › editors                                |
-|   ▼ editors           | ↗ https://neovim.io                                  |
-|     ● neovim     ↺ ✕  |  cli   tui   editor                                  |
-|     ○ helix      ↓    |                                                      |
-|                       | Status                    Definition                 |
-|                       | ───────────────────────   ────────────────────────── |
-|                       | installed  yes            managers  apt, pacman      |
-|                       | versions   latest         commands  nvim             |
-|                       | ...                       ...                        |
+ APLET       ⇄  ⚠ 2  +  ⚙   🔧 neovim [✎ Edit] [Switch version] [Uninstall] [Hide]
+ [⌕ Search          ] [≡ 1]  Hyperextensible Vim-based text editor.
+╭─ Apps · 12/36 ───────────╮
+│ ▼ development            │  development › editors
+│   ▼ editors              │  ↗ https://neovim.io
+│     ● neovim    ↺ ✕ ✎    │  cli   tui   editor
+│    ✔○ helix       ↓ ✎    │
+│ ▶ internet               │  Status                    Definition
+│                          │  ───────────────────────   ──────────────────────────
+│                          │  installed  yes            managers  apt, pacman
+│                          │  versions   latest         commands  nvim
+╰───────────── 1 selected ─╯  ...                       ...
 ```
 
-- The navigation column, on the left, lists the catalog with the search box, the filter button `≡`, the view switch `⇄`, and a badge with the problems found while loading.
+- The navigation column, on the left, shows the logo, the view switch `⇄`, a badge with the problems found while loading, the search box, and the filter button `≡` with the number of active filter values. Below them, the catalog panel counts the apps in its title (`12/36` while a search or filters leave out some) and shows the selection, and `… detecting` while detection runs, in its bottom border. Its border lights up while it has the focus.
 - The main panel, on the right, shows the highlighted app under a bar with its name, `✎ Edit`, and the buttons of its actions; see [App details](#app-details).
 - The terminal must be at least 80 columns by 24 rows; in a smaller one, the TUI asks you to enlarge it.
 - When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `i` for install and `x` for uninstall).
 
 ## Catalog
 
-Each row shows whether the app is selected, its state, its icon, its name, and the actions that apply to it. Click an action symbol, use the detail panel's buttons, or use the shortcuts.
+Each row shows whether the app is selected (`✔`), its state, its icon, its name, and the actions that apply to it. Installed apps have a green marker, hidden apps a yellow one, and orphans a red one, in the colors of the theme. Click an action symbol, use the detail panel's buttons, or use the shortcuts.
 
 | Marker | State |
 |---|---|
@@ -152,7 +151,7 @@ You can edit your user inventory, even before its file exists, and the sources t
 | [Save] [Discard]  |                                                  |
 ```
 
-The navigation column shows the inventory that saving writes to (also in the tooltip of `Save`), `●` while there are unsaved changes, and the sections; `ctrl+up` and `ctrl+down` move between them. Above each section, a header explains it with a real example and a link to its documentation; `ⓘ` or `f2` hides or shows it, and the choice holds for the session:
+The navigation column shows the inventory that saving writes to (also in the tooltip of `Save`), `●` while there are unsaved changes, and the sections in a panel like the catalog's; `ctrl+up` and `ctrl+down` move between them. Above each section, a header explains it with a real example and a link to its documentation; `ⓘ` or `f2` hides or shows it, and the choice holds for the session:
 
 - **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
 - **Versions**: one row per version name with its optional value, and the default version. A value such as `{resolve: {github: OWNER/REPO}}` uses a [resolver](custom-installers.md#version-resolvers).

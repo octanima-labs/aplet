@@ -165,7 +165,11 @@ class AppEditorScreen(Screen):
                     yield Label(self._title(), id='nav-title')
                     yield Label(symbols['modified'], id='editor-modified')
                 yield Static('', id='editor-target')
-                yield OptionList(*(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections')
+                sections = OptionList(
+                    *(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections', classes='nav-panel',
+                )
+                sections.border_title = 'Sections'
+                yield sections
                 yield Static('', id='editor-error')
                 with Horizontal(id='settings-actions'):
                     yield Button('Save', id='save', variant='success')

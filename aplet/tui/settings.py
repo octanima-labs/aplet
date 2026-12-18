@@ -140,7 +140,9 @@ class SettingsScreen(Screen):
                 with Horizontal(classes='bar'):
                     yield Button(symbols['back'], id='back', classes='icon', tooltip='Back to the catalog (escape)')
                     yield Label('Settings', id='nav-title')
-                yield OptionList(*(Option(title, id=section) for section, title, _ in SECTIONS), id='sections')
+                sections = OptionList(*(Option(title, id=section) for section, title, _ in SECTIONS), id='sections', classes='nav-panel')
+                sections.border_title = 'Sections'
+                yield sections
                 yield Static('', id='settings-error')
                 with Horizontal(id='settings-actions'):
                     yield Button('Save', id='save', variant='success', tooltip='Save all changes (ctrl+s)')

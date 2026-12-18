@@ -518,6 +518,42 @@ class TestCatalog:
 
         run(scenario())
 
+    def test_panel_title_counts_apps_and_subtitle_the_selection(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                screen = catalog(app)
+                tree = screen.query_one('CatalogTree')
+                total = len(app.model.visible())
+                assert (tree.border_title, tree.border_subtitle) == (f'Apps · {total}', '')
+                assert str(screen.query_one('#filters').label) == '≡'
+
+                app.model.toggle('httpie')
+                app.model.set_filter('tag', {app.model.facets()['tag'][0]})
+                screen.refresh_catalog()
+                await pilot.pause()
+                shown = len(app.model.visible())
+                assert shown < total
+                assert (tree.border_title, tree.border_subtitle) == (f'Apps · {shown}/{total}', '1 selected')
+                assert str(screen.query_one('#filters').label) == '≡ 1'
+
+        run(scenario())
+
+    def test_state_markers_take_theme_colors(self, modules, api):
+        async def scenario():
+            m = tui('model')
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                screen = catalog(app)
+                palette = screen._palette()
+                for name, color in (('installed', palette[m.INSTALLED]), ('absent', 'dim')):
+                    row = screen._row(entry(modules, name, installed=name == 'installed'), depth=0)
+                    assert any(span.start == 1 and str(span.style).lower() == color.lower() for span in row.spans), (name, row.spans)
+
+        run(scenario())
+
     def test_hide_and_unhide(self, modules, api):
         async def scenario():
             app = make_app(modules, api)
