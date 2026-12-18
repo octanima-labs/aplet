@@ -239,9 +239,10 @@ class TestEditInPlace:
             async with app.run_test(size=SIZE) as pilot:
                 await settle(pilot, app)
                 catalog = await highlight(pilot, app, 'mytool')
-                assert 'user (editable)' in str(catalog.query_one('#detail-body').render())
+                body = catalog.query_one('#detail-body').plain
+                assert 'user (editable)  Rename  Remove' in body
                 catalog = await highlight(pilot, app, 'pyenv')
-                assert 'builtin (read-only' in str(catalog.query_one('#detail-body').render())
+                assert 'builtin (read-only' in catalog.query_one('#detail-body').plain
 
         run(scenario())
 
@@ -471,7 +472,8 @@ class TestRemove:
             async with app.run_test(size=SIZE) as pilot:
                 catalog = await highlight(pilot, app, 'pyenv')
                 await settle(pilot, app)
-                assert not catalog.query_one('#do-remove').display
+                body = catalog.query_one('#detail-body').plain
+                assert 'Remove' not in body and 'Rename' not in body
                 assert catalog.query_one('#do-edit').display
                 await pilot.press('delete')
                 await pilot.pause(0.2)
@@ -571,8 +573,9 @@ class TestOverrideReview:
                 entry = app.model.get('tmux')
                 assert entry.upstream_changed and not app.model.get('mytool').upstream_changed
                 assert 'Δ' in str(catalog._row(entry, depth=0))
-                body = str(catalog.query_one('#detail-body').render())
+                body = catalog.query_one('#detail-body').plain
                 assert 'base changed' in body and 'Mark reviewed' in body
+                assert 'overrides' not in body  # the upstream row names the hidden layers
                 app.model.set_filter('state', {'upstream changed'})
                 assert [found.name for found, _ in app.model.visible()] == ['tmux']
 
@@ -615,7 +618,7 @@ class TestOverrideReview:
                 assert app.inventory.get_app('tmux').source == 'base'
                 assert 'tmux' in yaml.safe_load(user_inventory(modules).read_text())['apps']
                 catalog = await highlight(pilot, app, 'tmux')
-                assert 'Use mine again' in str(catalog.query_one('#detail-body').render())
+                assert 'Use mine again' in catalog.query_one('#detail-body').plain
                 editor = await open_editor(pilot, app, 'tmux')
                 assert editor.draft.layer == 'user' and editor.draft.copied_from is None
                 assert "excludes it by 'tmux'" in str(editor.query_one('#editor-notice-text').render())
@@ -678,9 +681,11 @@ class TestShortcuts:
                 await settle(pilot, app)
                 catalog = await highlight(pilot, app, 'tmux')
                 screen_width = app.size.width
-                for button in ('#do-edit', '#do-rename', '#do-remove'):
-                    region = catalog.query_one(button).region
-                    assert region.width > 0 and region.right <= screen_width, button
+                shown = [widget for widget in catalog.query('#detail-bar > *') if widget.display]
+                assert {'detail-title', 'do-edit', 'do-hide'} <= {widget.id for widget in shown}
+                for widget in shown:
+                    assert widget.region.width > 0 and widget.region.right <= screen_width, widget.id
+                assert str(catalog.query_one('#do-edit').label) == '✎'
                 editor = await open_editor(pilot, app, 'tmux')
                 assert editor.query_one('#save').region.width > 0
                 assert editor.query_one('#discard').region.right <= screen_width

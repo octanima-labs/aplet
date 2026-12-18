@@ -13,6 +13,7 @@ from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.content import Content
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Label, Static, Tree
@@ -21,6 +22,7 @@ from textual.widgets.selection_list import Selection
 from .. import listing
 from .. import utils as ut
 from . import model as m
+from .details import STATUS, AppDetails, Section, empty_state, group_fields
 from .widgets import LOGO, LOGO_ASCII, Button, Input, SelectionList
 
 
@@ -29,6 +31,8 @@ LIST = 'list'
 UNCATEGORIZED = 'Uncategorized'
 ORPHANED_GROUP = 'Orphaned'
 ACTION_KEYS = {m.INSTALL: 'i', m.SWITCH: 's', m.UNINSTALL: 'u'}
+NARROW_BAR = 72
+"""Width, in cells, under which the detail bar shortens its buttons: ``✎`` and ``Switch``."""
 
 
 def _arg(value: str) -> str:
@@ -215,17 +219,12 @@ class CatalogScreen(Screen):
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')
+                    yield Button(f"{symbols['edit']} Edit", id='do-edit', classes='action', tooltip='Edit the app (e)')
                     yield Button('Switch version', id='do-switch', classes='action', variant='primary')
                     yield Button('Install', id='do-install', classes='action', variant='success')
                     yield Button('Uninstall', id='do-uninstall', classes='action', variant='error')
                     yield Button('Hide', id='do-hide', classes='action')
-                with Horizontal(id='edit-bar'):
-                    yield Button(f"{symbols['edit']} Edit", id='do-edit', tooltip='Edit the app (e)')
-                    yield Button('Rename', id='do-rename', tooltip='Rename the app (r)')
-                    yield Button('Remove', id='do-remove', variant='error', tooltip='Remove the app from its inventory (delete)')
-                    yield Button(f"{symbols['upstream']} Compare", id='do-compare', tooltip='Compare with upstream (o)')
-                with VerticalScroll(id='detail-scroll'):
-                    yield Static('', id='detail-body')
+                yield AppDetails(id='detail-body')
 
     def on_mount(self) -> None:
         self.refresh_catalog()
@@ -367,91 +366,111 @@ class CatalogScreen(Screen):
         """Show the highlighted entry in the detail panel, with its actions."""
         entry = self.model.get(self.highlighted) if self.highlighted else None
         title = self.query_one('#detail-title', Label)
-        body = self.query_one('#detail-body', Static)
         actions = entry.actions() if entry is not None else ()
         for action in (m.INSTALL, m.SWITCH, m.UNINSTALL):
             self.query_one(f'#do-{action}', Button).display = action in actions
         hide = self.query_one('#do-hide', Button)
         hide.display = entry is not None and not entry.is_orphan
         hide.label = 'Unhide' if entry is not None and entry.hidden_by else 'Hide'
-        editable = entry is not None and not entry.is_orphan and self.app.editable.get(entry.layer, '') is None
         self.query_one('#do-edit', Button).display = entry is not None and not entry.is_orphan
-        self.query_one('#do-rename', Button).display = editable
-        self.query_one('#do-remove', Button).display = editable
-        self.query_one('#do-compare', Button).display = entry is not None and entry.override is not None
+        self._fit_bar()
+        details = self.query_one(AppDetails)
         if entry is None:
             title.update('')
-            body.update('Highlight an app to see its details.')
+            no_matches = not self.query_one(CatalogTree).root.children
+            details.show_empty(empty_state(no_matches=no_matches, unicode=self.symbols.unicode))
             return
         icon = self.symbols.icon(entry.icon)
         title.update(f"{icon} {entry.name}" if icon else entry.name)
         if entry.is_orphan:
-            body.update(listing.orphan_block(entry.orphan))
+            reason = entry.orphan.excluded_text() or 'no inventory defines it'
+            details.show(Text(), None, [Section(STATUS, [
+                ('installed', Text(f'yes (orphaned: {reason})', style='yellow')),
+                ('record', Text(listing.record_label(entry.orphan))),
+            ])])
             return
-        text = listing.detail_block(entry.view, record=True) if entry.detected else self._static_details(entry)
-        text = clickable_links(text.copy())
-        text.append_text(self._editing_details(entry))
-        body.update(text)
+        # The inventory row names the source, and the upstream row the overridden layers with their status.
+        dropped = {'source', 'overrides'} if entry.override is not None else {'source'}
+        fields = [
+            (key, value) for key, value in listing.detail_fields(entry.view, record=True, empty=False)
+            if key not in dropped
+        ]
+        if not entry.detected:
+            detecting = Text(f"{self.symbols['detecting']} detecting", style='dim')
+            fields = [(key, detecting if key == 'installed' else value) for key, value in fields]
+        details.show(self._about(entry.view), self._tags(entry.view), group_fields([*fields, *self._inventory_rows(entry)]))
 
-    def _editing_details(self, entry: m.CatalogEntry) -> Text:
+    def _fit_bar(self) -> None:
+        """Shorten the detail bar's buttons when the panel is narrow, so the title keeps some room."""
+        narrow = 0 < self.query_one('#detail').size.width < NARROW_BAR
+        self.query_one('#detail-bar').set_class(narrow, '-narrow')
+        edit = self.symbols['edit']
+        self.query_one('#do-edit', Button).label = edit if narrow else f'{edit} Edit'
+        self.query_one('#do-switch', Button).label = 'Switch' if narrow else 'Switch version'
+
+    def _about(self, view) -> Text:
+        """Return the description, then the category path and the homepage link, one per line."""
+        text = Text()
+        if view.description:
+            text.append(view.description)
+        meta = []
+        if view.category:
+            meta.append(Text(f" {self.symbols['path']} ".join(view.category), style='bold'))
+        if view.homepage:
+            link = self.symbols['link']
+            meta.append(clickable_links(Text(f'{link} ' if link else '', style='dim').append(
+                view.homepage, style=Style(link=view.homepage, dim=True),
+            )))
+        if meta:
+            if text:
+                text.append('\n\n')
+            text.append_text(Text('\n').join(meta))
+        return text
+
+    @staticmethod
+    def _tags(view) -> Content | None:
+        """Return the tags as chips, or ``None`` without tags."""
+        if not view.tags:
+            return None
+        return Content(' ').join(Content.styled(f' {tag} ', '$text-primary on $primary-muted') for tag in view.tags)
+
+    def _inventory_rows(self, entry: m.CatalogEntry) -> list[tuple[str, Text]]:
         """Return where the app is edited, its override review, and a user entry it hides by exclusion."""
         from .overrides import excluded_user_entry
 
-        text = Text('\n')
+        def links(*items: tuple[str, str]) -> Text:
+            return Text.from_markup('  '.join(f'[@click={action}][u]{label}[/u][/]' for action, label in items))
+
+        rows = []
         reason = self.app.editable.get(entry.layer, 'it is not loaded')
-        text.append(f"{'inventory':<{listing.KEY_WIDTH}}  ", style='bold')
         if reason is None:
-            text.append(f"{entry.layer} (editable)\n")
+            row = Text(f"{entry.layer} (editable)  ")
+            row.append_text(links(('screen.rename()', 'Rename'), ('screen.remove()', 'Remove')))
         else:
-            text.append(f"{entry.layer} (read-only: {reason}; Edit saves a copy to your user inventory)\n", style='dim')
+            row = Text(f"{entry.layer} (read-only: {reason}; Edit saves a copy to your user inventory)", style='dim')
+        rows.append(('inventory', row))
         review = entry.override
         if review is not None:
-            text.append(f"{'upstream':<{listing.KEY_WIDTH}}  ", style='bold')
-            text.append(', '.join(f"{item.layer} {item.status}" for item in review.hidden), style='yellow' if review.changed else '')
-            text.append('\n')
+            row = Text(', '.join(f"{item.layer} {item.status}" for item in review.hidden), style='yellow' if review.changed else '')
             installer = self.app.inventory.user_only_installer(review)
             if installer is not None:
-                text.append(
-                    f"{'':<{listing.KEY_WIDTH}}  installed with '{installer}', which only your definition provides\n",
-                    style='yellow',
-                )
-            links = [('compare', 'Compare'), ('try', 'Try upstream'), ('revert', 'Revert to upstream')]
+                row.append(f"\ninstalled with '{installer}', which only your definition provides", style='yellow')
+            actions = [('compare', 'Compare'), ('try', 'Try upstream'), ('revert', 'Revert to upstream')]
             if review.changed:
-                links.insert(1, ('reviewed', 'Mark reviewed'))
-            text.append(f"{'':<{listing.KEY_WIDTH}}  ")
-            text.append_text(Text.from_markup('  '.join(
-                f"[@click=screen.override({_arg(action)},{_arg(entry.name)})][u]{label}[/u][/]" for action, label in links
+                actions.insert(1, ('reviewed', 'Mark reviewed'))
+            row.append('\n')
+            row.append_text(links(*(
+                (f'screen.override({_arg(action)},{_arg(entry.name)})', label) for action, label in actions
             )))
-            text.append('\n')
+            rows.append(('upstream', row))
         pattern = excluded_user_entry(self.app, entry.name)
         if pattern is not None:
-            text.append(f"{'yours':<{listing.KEY_WIDTH}}  ", style='bold')
-            text.append(f"your user inventory defines '{entry.name}' but excludes it by '{pattern}'  ")
+            row = Text(f"your user inventory defines '{entry.name}' but excludes it by '{pattern}'")
             if pattern == entry.name:
-                text.append_text(Text.from_markup(
-                    f"[@click=screen.override('mine',{_arg(entry.name)})][u]Use mine again[/u][/]"
-                ))
-            text.append('\n')
-        return text
-
-    def _static_details(self, entry: m.CatalogEntry) -> Text:
-        view = entry.view
-        text = Text()
-        if view.description:
-            text.append(f"{view.description}\n\n")
-        for key, value in (
-            ('installed', f"{self.symbols['detecting']} detecting"),
-            ('category', m.CATEGORY_SEPARATOR.join(view.category) or 'none'),
-            ('tags', ', '.join(view.tags) or 'none'),
-            ('versions', view.versions_label or 'latest'),
-            ('source', view.source or 'none'),
-        ):
-            text.append(f"{key:<{listing.KEY_WIDTH}}  ", style='bold')
-            text.append(f"{value}\n")
-        if view.hidden_by:
-            text.append(f"{'hidden':<{listing.KEY_WIDTH}}  ", style='bold')
-            text.append(f"by '{view.hidden_by}'\n", style='yellow')
-        return text
+                row.append('  ')
+                row.append_text(links((f"screen.override('mine',{_arg(entry.name)})", 'Use mine again')))
+            rows.append(('yours', row))
+        return rows
 
     # Events
 
@@ -489,9 +508,6 @@ class CatalogScreen(Screen):
             'settings': self.app.action_settings,
             'new-app': self.action_new_app,
             'do-edit': self.action_edit,
-            'do-rename': self.action_rename,
-            'do-remove': self.action_remove,
-            'do-compare': self.action_compare,
             'do-install': self.action_install,
             'do-uninstall': self.action_uninstall,
             'do-switch': self.action_switch,

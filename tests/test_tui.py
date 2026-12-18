@@ -226,6 +226,53 @@ class TestLinks:
         assert clicks == [('screen.open_url', ('https://example.org',))]
 
 
+class TestDetailSections:
+    def test_fields_go_to_their_section_and_unknown_keys_to_other(self, modules):
+        from rich.text import Text
+
+        details = tui('details')
+        fields = [(key, Text(key)) for key in ('description', 'installed', 'managers', 'method', 'tags', 'source', 'new_key')]
+
+        sections = details.group_fields(fields)
+
+        assert [(section.title, [key for key, _ in section.rows]) for section in sections] == [
+            ('Status', ['installed']),
+            ('Methods', ['method']),
+            ('Definition', ['managers']),
+            ('Inventory', ['source']),
+            ('Other', ['new_key']),
+        ]
+
+    def test_every_detail_key_has_a_place(self, modules):
+        details = tui('details')
+        listing = importlib.import_module('aplet.listing')
+        placed = details.SUMMARY_KEYS.union(*details.SECTIONS.values())
+
+        assert set(listing.DETAIL_KEYS) | {'hidden'} <= placed
+        assert [title for column in details.COLUMNS for title in column] == list(details.SECTIONS)
+
+    def test_fields_without_a_value_can_be_left_out(self, modules):
+        listing = importlib.import_module('aplet.listing')
+        app = view(modules, 'demo', managers=('apt',))
+
+        everything = dict(listing.detail_fields(app))
+        valued = dict(listing.detail_fields(app, empty=False))
+
+        assert everything['installers'].plain == 'none'
+        assert 'installers' not in valued and 'method' not in valued
+        assert valued['managers'].plain == 'apt' and valued['installed'].plain == 'no'
+
+    def test_empty_state_keeps_the_cat_whole(self, modules):
+        details = tui('details')
+
+        lines = details.empty_state().plain.split('\n')
+        offset = lines[1].index('ZZZzz')
+        assert lines[0][offset:].startswith('      |\\')
+        assert 'Highlight an app' in details.empty_state().plain
+        assert 'No apps match' in details.empty_state(no_matches=True).plain
+        assert all(ord(char) < 128 for char in details.empty_state(unicode=False).plain)
+
+
 class TestVersionChoices:
     NODEJS = {'nodejs': {
         'versions': ['20', '22'],
@@ -459,9 +506,15 @@ class TestCatalog:
             app = make_app(modules, api)
             async with app.run_test(size=SIZE) as pilot:
                 await settle(pilot, app)
+                screen = catalog(app)
+                assert 'Nothing to see here' in screen.query_one('#detail-body').plain
                 await highlight(pilot, app, 'httpie')
-                body = str(catalog(app).query_one('#detail-body').render())
+                body = screen.query_one('#detail-body').plain
                 assert 'HTTP client' in body
+                assert 'Status' in body and 'Inventory' in body
+                # The name is the bar's title only, and empty fields are left out.
+                assert 'httpie' in str(screen.query_one('#detail-title').render())
+                assert not body.startswith('httpie') and 'none' not in body.split()
 
         run(scenario())
 

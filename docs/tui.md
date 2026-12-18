@@ -15,18 +15,23 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ## Layout
 
 ```text
-| Catalog        ⇄  ⚠ 2 | 🔧 neovim      [Switch version] [Uninstall] [Hide] |
-+-----------------------+---------------------------------------------------+
-| [⌕ Search        ] [≡] | description  Vim-based text editor.               |
-| 36 apps · 1 selected  | installed    yes                                  |
-| ▼ development         | method       pacman                               |
-|   ▼ editors           | versions     latest (default)                     |
-|     ● neovim     ↺ ✕  | ...                                               |
-|     ○ helix      ↓    |                                                   |
+| Catalog        ⇄  ⚠ 2 | 🔧 neovim [✎ Edit] [Switch version] [Uninstall] [Hide] |
++-----------------------+------------------------------------------------------+
+| [⌕ Search        ] [≡] | Hyperextensible Vim-based text editor.               |
+| 36 apps · 1 selected  |                                                      |
+| ▼ development         | development › editors                                |
+|   ▼ editors           | ↗ https://neovim.io                                  |
+|     ● neovim     ↺ ✕  |  cli   tui   editor                                  |
+|     ○ helix      ↓    |                                                      |
+|                       | Status                    Definition                 |
+|                       | ───────────────────────   ────────────────────────── |
+|                       | installed  yes            managers  apt, pacman      |
+|                       | versions   latest         commands  nvim             |
+|                       | ...                       ...                        |
 ```
 
 - The navigation column, on the left, lists the catalog with the search box, the filter button `≡`, the view switch `⇄`, and a badge with the problems found while loading.
-- The main panel, on the right, shows the highlighted app as `aplet inv show` does, with buttons for its actions.
+- The main panel, on the right, shows the highlighted app under a bar with its name, `✎ Edit`, and the buttons of its actions; see [App details](#app-details).
 - The terminal must be at least 80 columns by 24 rows; in a smaller one, the TUI asks you to enlarge it.
 - When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `i` for install and `x` for uninstall).
 
@@ -52,6 +57,21 @@ Each row shows whether the app is selected, its state, its icon, its name, and t
 A `Δ` after the name marks an [override whose upstream definition changed](#reviewing-overrides).
 
 The TUI opens as soon as the inventories are loaded and detects which apps are installed in the background; rows show `…` until their state is known, and their actions appear then.
+
+### App details
+
+The main panel shows the same fields as `aplet inv show`, arranged for reading:
+
+- First the description, the category path, the homepage (click it to open it in the browser), and the tags.
+- Then one section per kind of field:
+  - **Status**: `installed`, `record`, `versions`, and `hidden`.
+  - **Methods**: `method`, `methods`, `unavailable`, and `preference`.
+  - **Definition**: `managers`, `installers`, `uninstallers`, `post_install`, `probes`, and `commands`.
+  - **Relations**: `dependencies` and `provides`.
+  - **Inventory**: the inventory that defines the app and whether you can edit it, with **Rename** and **Remove** links when you can, and the [override review](#reviewing-overrides).
+  - **Other**: any field no other section shows.
+
+Fields without a value and sections without fields are left out. On a wide panel the sections take two columns. On a narrow one they stack, and the bar shortens its buttons to `✎` and `Switch`. Until an app is highlighted, the panel shows a sleeping cat and the keys to get started.
 
 ### Views
 
@@ -151,9 +171,9 @@ When another inventory defines the same name, the editor warns before you save: 
 
 ### Removing and renaming
 
-`delete` (`Remove`) removes the highlighted app from its editable inventory after a confirmation; the rest of the file is unchanged. When your entry was hiding a definition from another inventory, the TUI tells you that definition is now active. When the app is installed with a custom installer that only that entry provides, the confirmation explains that Aplet could no longer uninstall it and suggests uninstalling it first; the default answer is Cancel.
+`delete` (the **Remove** link of the app's details) removes the highlighted app from its editable inventory after a confirmation; the rest of the file is unchanged. When your entry was hiding a definition from another inventory, the TUI tells you that definition is now active. When the app is installed with a custom installer that only that entry provides, the confirmation explains that Aplet could no longer uninstall it and suggests uninstalling it first; the default answer is Cancel.
 
-`r` (`Rename`) asks for the new name and previews every place that names the app, marking each as updated or not:
+`r` (the **Rename** link) asks for the new name and previews every place that names the app, marking each as updated or not:
 
 - Updated: the entry, keeping its position and comments; the install record; your config file's `VERSIONS`, `ICON_OVERRIDES.apps`, `HIDDEN_APPS`, `USER_INVENTORY.exclude`, and the include and exclude patterns of the sources, when they name the app exactly; and the dependencies on the app in every inventory you can edit.
 - Not updated, with the reason: values of the system config file, dependencies in read-only inventories, and `tag:`, `category:`, or glob patterns whose match changes with the new name.

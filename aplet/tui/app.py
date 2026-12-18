@@ -293,7 +293,9 @@ class AppletApp(App):
     #nav { width: 1fr; min-width: 36; max-width: 60; border-right: solid $panel-lighten-2; }
     #detail { width: 3fr; }
     #nav-title { width: 1fr; text-style: bold; }
-    #detail-title { width: 1fr; text-style: bold; }
+    #detail-title { width: 1fr; min-width: 6; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-bar Button.action { min-width: 3; width: auto; }
+    #detail-bar.-narrow Button.action { padding: 0; }
     Button.icon { min-width: 5; width: auto; }
     Button.icon.-textual-compact { min-width: 3; }
     Button.action { margin-left: 1; }
@@ -304,7 +306,19 @@ class AppletApp(App):
     #status { height: 1; padding: 0 1; color: $text-muted; }
     #catalog { width: 1fr; height: 1fr; }
     #catalog.-tree { padding-left: 1; }
+    #detail-body { height: 1fr; }
+    #detail-empty { height: 1fr; content-align: center middle; color: $text-muted; }
     #detail-scroll { height: 1fr; padding: 0 2; }
+    #detail-about { height: auto; margin-bottom: 1; }
+    #detail-tags { height: auto; margin-bottom: 1; }
+    #detail-columns { height: auto; }
+    .detail-column { width: 1fr; height: auto; }
+    .detail-column:first-child { margin-right: 3; }
+    AppDetails.-narrow #detail-columns { layout: vertical; }
+    AppDetails.-narrow .detail-column:first-child { margin-right: 0; }
+    .detail-section { height: auto; margin-bottom: 1; }
+    .detail-section-title { width: 1fr; text-style: bold; color: $accent; border-bottom: solid $panel-lighten-2; }
+    .detail-section-body { height: auto; }
     #too-small { width: 100%; height: 100%; content-align: center middle; }
     ModalScreen { align: center middle; }
     .dialog { width: 80%; max-width: 110; height: auto; max-height: 90%; border: round $primary; background: $surface; padding: 1 2; }
@@ -338,8 +352,6 @@ class AppletApp(App):
     #panes { width: 1fr; }
     #panes > Vertical { padding: 0 1; }
     #panes OptionList { margin-bottom: 1; }
-    #edit-bar { height: 1; align: left middle; padding: 0 1; margin-bottom: 1; }
-    #edit-bar Button { min-width: 8; width: auto; margin-right: 1; }
     #editor-nav { width: 26; border-right: solid $panel-lighten-2; }
     #editor-bar { margin-bottom: 0; }
     #editor-bar #nav-title { width: auto; }

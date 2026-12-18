@@ -351,10 +351,6 @@ def plain_rows(views: list[AppView], column_names: list[str]) -> list[str]:
     return ['\t'.join(_cell(view, name).plain for name in column_names) for view in views]
 
 
-def _value(items, *, empty: str = NONE) -> Text:
-    return Text(', '.join(items)) if items else Text(empty, style='dim')
-
-
 def record_label(record) -> str:
     """Return the ``record`` line of ``aplet inv show`` for an install record.
 
@@ -389,49 +385,64 @@ def _record_text(record) -> Text:
     return Text(NONE, style='dim') if record is None else Text(record_label(record))
 
 
-def _detail_lines(view: AppView, *, record: bool = False) -> list[tuple[str, Text]]:
+def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) -> list[tuple[str, Text]]:
+    """Return the ``key  value`` fields of the detail block of ``view``, in display order.
+
+    Args:
+        view: The app to describe.
+        record: Add the ``record`` field right after ``installed``.
+        empty: Keep the fields without a value, shown as ``none``; with
+            ``False`` they are left out. ``installed`` and ``versions`` always
+            have a value.
+    """
+    method = None
     if view.method:
         method = _method_text(view, view.method)
         if view.method_recorded:
             method.append(' (recorded)', style='dim')
-    else:
-        method = Text(NONE, style='dim')
     managers = [
         f"{name} (installs '{view.bootstrap[name]}' first)" if name in view.bootstrap else name
         for name in view.managers
     ]
-    lines = []
+
+    def listed(items) -> Text | None:
+        return Text(', '.join(items)) if items else None
+
+    # ``None`` marks a field without a value.
+    fields: list[tuple[str, Text | None]] = []
     if view.description:
-        lines.append(('description', Text(view.description)))
+        fields.append(('description', Text(view.description)))
     if view.homepage:
-        lines.append(('homepage', Text(view.homepage, style=Style(link=view.homepage))))
-    lines += [
+        fields.append(('homepage', Text(view.homepage, style=Style(link=view.homepage))))
+    fields += [
         ('installed', Text('yes', style='green') if view.installed else Text('no')),
-        *([('record', _record_text(view.record))] if record else []),
+        *([('record', Text(record_label(view.record)) if view.record is not None else None)] if record else []),
         ('method', method),
-        ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else Text(NONE, style='dim')),
+        ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else None),
         ('unavailable', _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
-            if view.unavailable_methods else Text(NONE, style='dim')),
+            if view.unavailable_methods else None),
         ('versions', Text(view.versions_label)),
-        ('managers', _value(managers)),
-        ('installers', _value(view.installers)),
-        ('uninstallers', _value(view.uninstallers)),
-        ('post_install', _value(view.post_install)),
-        ('probes', _value(view.probes)),
-        ('dependencies', _value(view.dependencies)),
-        ('provides', _value(view.provides)),
-        ('preference', _value(view.preference)),
-        ('category', Text(' > '.join(view.category)) if view.category else Text(NONE, style='dim')),
-        ('tags', _value(view.tags)),
+        ('managers', listed(managers)),
+        ('installers', listed(view.installers)),
+        ('uninstallers', listed(view.uninstallers)),
+        ('post_install', listed(view.post_install)),
+        ('probes', listed(view.probes)),
+        ('dependencies', listed(view.dependencies)),
+        ('provides', listed(view.provides)),
+        ('preference', listed(view.preference)),
+        ('category', Text(' > '.join(view.category)) if view.category else None),
+        ('tags', listed(view.tags)),
     ]
     if view.commands and list(view.commands) != [view.name]:
-        lines.append(('commands', _value(view.commands)))
-    lines.append(('source', Text(view.source) if view.source else Text(NONE, style='dim')))
+        fields.append(('commands', listed(view.commands)))
+    fields.append(('source', Text(view.source) if view.source else None))
     if view.overrides:
-        lines.append(('overrides', _value(view.overrides)))
+        fields.append(('overrides', listed(view.overrides)))
     if view.hidden_by:
-        lines.append(('hidden', Text(f"by '{view.hidden_by}'", style='yellow')))
-    return lines
+        fields.append(('hidden', Text(f"by '{view.hidden_by}'", style='yellow')))
+    if not empty:
+        return [(key, value) for key, value in fields if value is not None]
+    return [(key, Text(NONE, style='dim') if value is None else value) for key, value in fields]
 
 
 def _block(name: Text, lines: list[tuple[str, Text]], icon: str | None = None) -> Text:
@@ -458,7 +469,7 @@ def detail_block(view: AppView, *, record: bool = False) -> Text:
         record: Add the ``record`` line (see :func:`record_label`) right after
             ``installed``, as ``aplet inv show`` does.
     """
-    return _block(_name_text(view), _detail_lines(view, record=record), view.icon)
+    return _block(_name_text(view), detail_fields(view, record=record), view.icon)
 
 
 def detail_blocks(views: list[AppView], *, record: bool = False) -> list[Text]:

@@ -40,6 +40,8 @@ UNICODE = {
     'info': 'ⓘ',
     'modified': '●',
     'target': '→',
+    'link': '↗',
+    'path': '›',
 }
 
 ASCII = {
@@ -71,6 +73,8 @@ ASCII = {
     'info': 'i',
     'modified': '*',
     'target': '->',
+    'link': '',
+    'path': '>',
 }
 
 
