@@ -92,6 +92,31 @@ class TestCLI:
         assert exit_info.value.code == 0
         assert capsys.readouterr().out.strip() == '0.2.0'
 
+    def test_unencodable_output_prints_question_marks_instead_of_failing(self, modules, monkeypatch):
+        import io
+
+        legacy = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
+        utf = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        monkeypatch.setattr(sys, 'stdout', legacy)
+        monkeypatch.setattr(sys, 'stderr', utf)
+
+        modules.main.tolerate_unencodable_output()
+        legacy.write('⠋ loading ✓\n')
+        legacy.flush()
+
+        assert legacy.buffer.getvalue() == b'? loading ?\n'
+        assert legacy.errors == 'replace'
+        assert utf.errors == 'strict'
+
+    @pytest.mark.parametrize('encoding, spinner', [('utf-8', 'dots'), ('UTF8', 'dots'), ('cp1252', 'line')])
+    def test_spinner_follows_the_console_encoding(self, modules, encoding, spinner):
+        import io
+        from rich.console import Console
+
+        console = Console(file=io.TextIOWrapper(io.BytesIO(), encoding=encoding))
+
+        assert modules.main._spinner_for(console) == spinner
+
     def test_main_detaches_the_launcher_environment(self, modules, monkeypatch, tmp_path, capsys):
         executable = tmp_path.joinpath('aplet')
         executable.write_text('')

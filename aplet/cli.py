@@ -84,20 +84,46 @@ def initialize_runtime(
     return INVENTORY
 
 
+def _is_utf(encoding: str | None) -> bool:
+    return (encoding or '').lower().replace('-', '').replace('_', '').startswith('utf')
+
+
+def _spinner_for(console: Console) -> str:
+    """Return the spinner ``console`` can draw: braille dots on UTF consoles, ``-\\|/`` otherwise."""
+    return 'dots' if _is_utf(console.encoding) else 'line'
+
+
+def tolerate_unencodable_output() -> None:
+    """Print ``?`` for characters standard output and error cannot encode, instead of failing.
+
+    A redirected stream or a legacy console on Windows encodes in the local
+    code page (such as cp1252), which lacks symbols Aplet prints (spinners,
+    marks, icons). UTF streams are left unchanged.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or _is_utf(getattr(stream, 'encoding', None)):
+            continue
+        try:
+            stream.reconfigure(errors='replace')
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 @contextmanager
 def _busy(message: str):
     """Show a transient spinner while slow work runs.
 
     The spinner uses the console of the log handler, so log lines emitted
     meanwhile print cleanly above it, and it follows the log stream (standard
-    error with ``--json``). It is only shown when that stream is a terminal.
+    error with ``--json``). It is only shown when that stream is a terminal,
+    and is drawn in ASCII when the terminal cannot encode Unicode.
     """
     handler = next((h for h in logging.getLogger().handlers if isinstance(h, RichHandler)), None)
     console = handler.console if handler is not None else Console(stderr=True)
     if not console.is_terminal:
         yield
         return
-    with console.status(message):
+    with console.status(message, spinner=_spinner_for(console)):
         yield
 
 
@@ -1468,6 +1494,7 @@ def _open_tui(parser: ArgumentParser, args) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     ut.detach_launcher_environment()
+    tolerate_unencodable_output()
     parser = cli_parser()
     ARGS = parser.parse_args(argv)
     if ARGS.cmd is None:
