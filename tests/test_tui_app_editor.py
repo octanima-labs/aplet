@@ -408,7 +408,7 @@ class TestNewApp:
                 pane.highlighted = 'builtin'
                 pane.refresh_view()
                 assert app.screen.query_one('#new-app').disabled
-                assert 'read-only' in str(app.screen.query_one('#layer-body').render())
+                assert 'read-only' in app.screen.query_one('#layer-body').plain
                 pane.highlighted = 'alice'
                 pane.refresh_view()
                 await pilot.press('n')

@@ -19,8 +19,12 @@ from textual.widgets.option_list import Option
 from .. import utils as ut
 from ..inventory_file import InventoryFile
 from . import draft as d
+from .catalog import is_web_url
+from .editor import help_renderable
+from .settings_help import SETTINGS_HELP
+from .theme import color
 from .settings_panes import DoctorPane, HiddenPane, InfoPane, InventoriesPane, LogsPane, PinsPane, PreferencePane
-from .widgets import Button
+from .widgets import Button, SectionHeader
 
 
 #: Sections in navigation order: ``(id, title, pane class)``.
@@ -96,6 +100,7 @@ class SettingsScreen(Screen):
         Binding('escape', 'back', 'Back to the catalog'),
         Binding('ctrl+s', 'save', 'Save all changes'),
         Binding('ctrl+r', 'discard', 'Discard all changes'),
+        Binding('f2', 'toggle_help', 'Show or hide the help'),
         Binding('a', 'add_source', 'Register a source'),
         Binding('plus', 'add_source', 'Register a source', show=False),
         Binding('shift+up', 'move_up', 'Move the source up'),
@@ -137,19 +142,31 @@ class SettingsScreen(Screen):
         symbols = self.app.symbols
         with Horizontal(id='main'):
             with Vertical(id='settings-nav'):
-                with Horizontal(classes='bar'):
+                with Horizontal(classes='bar', id='settings-bar'):
                     yield Button(symbols['back'], id='back', classes='icon', tooltip='Back to the catalog (escape)')
                     yield Label('Settings', id='nav-title')
-                sections = OptionList(*(Option(title, id=section) for section, title, _ in SECTIONS), id='sections', classes='nav-panel')
+                    yield Label(symbols['modified'], id='settings-modified', classes='modified-mark')
+                sections = OptionList(
+                    *(Option(title, id=section) for section, title, _ in SECTIONS), id='sections', classes='panel nav-panel',
+                )
                 sections.border_title = 'Sections'
                 yield sections
-                yield Static('', id='settings-error')
+                yield Static('', id='settings-error', classes='callout -error')
                 with Horizontal(id='settings-actions'):
                     yield Button('Save', id='save', variant='success', tooltip='Save all changes (ctrl+s)')
                     yield Button('Discard', id='discard', tooltip='Discard all changes (ctrl+r)')
-            with ContentSwitcher(id='panes', initial=f'pane-{self.section}'):
-                for section, _title, pane in SECTIONS:
-                    yield pane(id=f'pane-{section}')
+            with Vertical(id='settings-panes'):
+                yield SectionHeader(
+                    self._title(self.section), help_renderable(SETTINGS_HELP[self.section]), open=self.app.help_open,
+                    toggle_tooltip='Show or hide the help (f2)', id='section-header',
+                )
+                with ContentSwitcher(id='panes', initial=f'pane-{self.section}'):
+                    for section, _title, pane in SECTIONS:
+                        yield pane(id=f'pane-{section}')
+
+    @staticmethod
+    def _title(section: str) -> str:
+        return next(title for name, title, _pane in SECTIONS if name == section)
 
     def on_mount(self) -> None:
         self.query_one('#sections', OptionList).focus()
@@ -173,9 +190,22 @@ class SettingsScreen(Screen):
         index = next(i for i, (name, _title, _pane) in enumerate(SECTIONS) if name == section)
         if sections.highlighted != index:
             sections.highlighted = index
+        self.query_one(SectionHeader).show(self._title(section), help_renderable(SETTINGS_HELP[section]))
         self.query_one('#panes', ContentSwitcher).current = f'pane-{section}'
         self.pane().activated()
         self.refresh_bindings()
+
+    def action_toggle_help(self) -> None:
+        self.query_one(SectionHeader).toggle()
+
+    @on(SectionHeader.Toggled)
+    def _help_toggled(self, event: SectionHeader.Toggled) -> None:
+        self.app.help_open = event.open
+
+    def action_open_url(self, url: str) -> None:
+        """Open the documentation link of the help in the browser."""
+        if is_web_url(url):
+            self.app.open_url(url)
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         section = ACTION_SECTIONS.get(action)
@@ -210,18 +240,22 @@ class SettingsScreen(Screen):
 
     def _update_nav(self) -> None:
         pending = self.draft.pending_sections()
-        mark = self.app.symbols['incomplete'] if not self.app.symbols.unicode else '•'
+        mark = self.app.symbols['modified']
+        warning = color(self.app, 'warning') or 'yellow'
         option_list = self.query_one('#sections', OptionList)
         for index, (section, title, _pane) in enumerate(SECTIONS):
             label = Text(title)
             if section in pending:
-                label.append(f" {mark}", style='yellow')
+                label.append(f" {mark}", style=warning)
             option_list.replace_option_prompt_at_index(index, label)
 
     def _update_actions(self) -> None:
         dirty = self.draft.dirty
         error = self.error or ('Fix the invalid patterns to save' if self.invalid else None)
-        self.query_one('#settings-error', Static).update(Text(error, style='red') if error else '')
+        notice = self.query_one('#settings-error', Static)
+        notice.update(error or '')
+        notice.display = error is not None
+        self.query_one('#settings-modified').display = dirty
         self.query_one('#save', Button).disabled = not dirty or error is not None
         self.query_one('#discard', Button).disabled = not dirty
 

@@ -179,10 +179,15 @@ class PatternEditor(Vertical):
         with Horizontal(classes='pattern-columns'):
             with Vertical(classes='pattern-input'):
                 yield Static('One pattern per line: a name, a glob, tag:…, or category:…', classes='hint')
-                yield TextArea('\n'.join(self.initial), classes='pattern-text', soft_wrap=False)
+                text = TextArea('\n'.join(self.initial), classes='pattern-text panel', soft_wrap=False)
+                text.border_title = 'Patterns'
+                text.border_subtitle = 'ctrl+o picks apps'
+                yield text
                 yield Static('', classes='pattern-errors')
                 yield Button('Pick apps…', classes='pick-apps')
-            with VerticalScroll(classes='pattern-preview'):
+            preview = VerticalScroll(classes='pattern-preview panel')
+            preview.border_title = 'Preview'
+            with preview:
                 yield Static('', classes='pattern-preview-body')
 
     def on_mount(self) -> None:

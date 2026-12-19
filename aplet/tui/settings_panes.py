@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from rich.console import Console
+from rich.style import Style
 from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
@@ -23,6 +24,8 @@ from textual.widgets.option_list import Option
 from .. import utils as ut
 from ..inventory import InventoryLayer, LoadIssue
 from . import draft as d
+from .details import DetailSections, Section
+from .theme import color, origin_tag
 from .pattern_editor import (
     EXCLUDE, HIDDEN, INCLUDE, RESET, ConfirmScreen, PatternEditor, PatternEditorScreen, Subject, AppPickerScreen,
     filter_split,
@@ -36,6 +39,20 @@ MISSING = 'missing'
 UNREADABLE = 'unreadable'
 AUTOMATIC = '__automatic__'
 
+#: Marker symbol and theme color of each layer status; ``None`` dims the marker.
+STATUS_MARKERS = {
+    LOADED: ('installed', 'success'),
+    DISABLED: ('not installed', None),
+    MISSING: ('warning', 'warning'),
+    UNREADABLE: ('failed', 'error'),
+}
+
+INVALID_ENTRIES = 'Invalid entries'
+#: Sections of the highlighted layer's details, per column.
+LAYER_COLUMNS = (('Source', 'Apps'), ('Filters', INVALID_ENTRIES))
+LAYER_WIDE = 90
+"""Width from which the layer's details sit in two columns."""
+
 
 def render_rich(render, width: int = 100) -> Text:
     """Return what ``render(console)`` prints on a Rich console, as styled text."""
@@ -45,13 +62,17 @@ def render_rich(render, width: int = 100) -> Text:
     return Text.from_ansi(buffer.getvalue())
 
 
-def _origin_text(origin: str | None, pending: bool = False) -> Text:
-    text = Text()
-    if origin:
-        text.append(f"(from {origin})", style='dim')
-    if pending:
-        text.append('  unsaved', style='yellow')
+def _origin_label(app, origin: str | None, pending: bool) -> Text:
+    """Return ``from ORIGIN`` with the origin as a chip, and ``●`` while the value is unsaved."""
+    text = Text('from ', style='dim') if origin else Text()
+    text.append_text(origin_tag(app, origin, pending=pending, modified=app.symbols['modified']))
     return text
+
+
+def set_callout(widget: Static, text: Text | str) -> None:
+    """Show ``text`` in a callout, or hide the callout when it is empty."""
+    widget.update(text)
+    widget.display = bool(str(text) if not isinstance(text, Text) else text.plain)
 
 
 class Pane(Vertical):
@@ -128,20 +149,22 @@ class InventoriesPane(Pane):
         self._cache: dict[tuple[str, str], tuple[InventoryLayer, list[LoadIssue]]] = {}
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label('Inventories, highest priority first', classes='pane-title')
-            yield Button('[+]', id='add-source', classes='icon', tooltip='Register a source (a)')
-            yield Button('▲' if self.app.symbols.unicode else '^', id='move-up', classes='icon', tooltip='Move up (shift+up)')
-            yield Button('▼' if self.app.symbols.unicode else 'v', id='move-down', classes='icon', tooltip='Move down (shift+down)')
-        yield OptionList(id='layers')
-        with Horizontal(classes='bar'):
+        unicode = self.app.symbols.unicode
+        with Horizontal(classes='pane-toolbar'):
+            yield Button(f"{self.app.symbols['new']} Register", id='add-source', tooltip='Register a source (a)')
+            yield Button('▲' if unicode else '^', id='move-up', tooltip='Move up (shift+up)')
+            yield Button('▼' if unicode else 'v', id='move-down', tooltip='Move down (shift+down)')
+        layers = OptionList(id='layers', classes='panel')
+        layers.border_subtitle = 'highest priority first'
+        yield layers
+        with Horizontal(classes='pane-toolbar'):
             yield Button('Include…', id='edit-include', tooltip='Edit include patterns (i)')
             yield Button('Exclude…', id='edit-exclude', tooltip='Edit exclude patterns (e)')
             yield Button('Disable', id='toggle-source', tooltip='Enable or disable (space)')
-            yield Button('Unregister', id='unregister', variant='error', tooltip='Unregister your source (x)')
+            yield Button('Unregister', id='unregister', classes='-danger', tooltip='Unregister your source (x)')
             yield Button('New app', id='new-app', tooltip='Create an app in this inventory (n)')
         with VerticalScroll(id='layer-details'):
-            yield Static('', id='layer-body')
+            yield DetailSections(LAYER_COLUMNS, wide=LAYER_WIDE, warnings=(INVALID_ENTRIES,), id='layer-body')
 
     def invalidate(self) -> None:
         """Forget the previewed layers (after the inventories were loaded again)."""
@@ -221,70 +244,84 @@ class InventoriesPane(Pane):
         option_list.clear_options()
         width = max(len(row.name) for row in self.rows)
         option_list.add_options([Option(self._label(row, width), id=row.name) for row in self.rows])
+        option_list.border_title = f"Inventories · {len(self.rows)}"
         index = next(i for i, row in enumerate(self.rows) if row.name == self.highlighted)
         option_list.highlighted = index
         self._details()
 
     def _label(self, row: LayerRow, width: int) -> Text:
-        style = 'dim' if row.status == DISABLED else ''
-        text = Text(row.name.ljust(width), style=style or 'bold')
-        text.append(f"  {row.status}", style='dim' if row.status in (LOADED, DISABLED) else 'yellow')
+        marker, theme = STATUS_MARKERS[row.status]
+        text = Text()
+        text.append(self.app.symbols[marker], style=Style(color=color(self.app, theme)) if theme else 'dim')
+        text.append(' ')
+        text.append(row.name.ljust(width), style='dim' if row.status == DISABLED else 'bold')
+        text.append('  ')
+        text.append_text(origin_tag(self.app, row.origin))
+        if row.status not in (LOADED, DISABLED):
+            text.append(f"  {row.status}", style=Style(color=color(self.app, theme)) if theme else 'yellow')
         if not row.saved:
-            text.append('  new', style='yellow')
+            text.append('  new', style=Style(color=color(self.app, 'warning') or 'yellow'))
         return text
 
     def _details(self) -> None:
         row = self.row()
-        body = self.query_one('#layer-body', Static)
+        body = self.query_one('#layer-body', DetailSections)
         if row is None:
-            body.update('')
+            body.show([])
             return
-        text = Text()
-        text.append(f"{row.name}\n", style='bold')
+        app = self.app
         location = 'built-in inventory' if ut.Config.is_read_only_inventory(row.path) else ut.Config._display_path(row.path)
-        text.append('path      ', style='dim')
-        text.append(f"{location}\n")
-        text.append('origin    ', style='dim')
-        text.append(f"{row.origin}\n")
-        text.append('status    ', style='dim')
-        text.append(row.status)
+        status = Text(row.status)
         if row.reason:
-            text.append(f" ({row.reason})")
-        text.append('\n')
-        editable = self.app.editable.get(row.name, 'it is not loaded') if row.saved and row.enabled else 'save the settings first'
-        text.append('apps edit ', style='dim')
-        text.append('editable: New app (n) creates an app here\n' if editable is None else f"read-only: {editable}\n")
+            status.append(f" ({row.reason})", style='dim')
+        editable = app.editable.get(row.name, 'it is not loaded') if row.saved and row.enabled else 'save the settings first'
+        source = Section('Source', [
+            ('path', Text(location)),
+            ('origin', origin_tag(app, row.origin)),
+            ('status', status),
+            ('editing', Text('editable: New app (n) creates an app here') if editable is None
+                else Text(f"read-only: {editable}", style='dim')),
+        ])
         include = self.patterns(row, INCLUDE)
         exclude = self.patterns(row, EXCLUDE) or []
+        changes = self.settings.draft.changes()
+        pending = (ut.Config.USER_EXCLUDE_KEY in changes) if row.is_user else (
+            ut.Config.SOURCES_KEY in changes and self._entry_changed(row.name)
+        )
+        modified = app.symbols['modified']
+        filters = []
+        if not row.is_user:
+            filters.append(('include', self._patterns_text(
+                include, 'every app', origin_tag(app, self.field_origin(row, INCLUDE), pending=pending, modified=modified),
+            )))
+        filters.append(('exclude', self._patterns_text(
+            exclude, 'nothing', origin_tag(app, self.field_origin(row, EXCLUDE), pending=pending, modified=modified),
+        )))
+        sections = [source, Section('Filters', filters)]
         subjects = row.subjects()
         if row.layer is not None and row.layer.loaded:
             _kept, left_out = filter_split(subjects, include, exclude)
             overridden = 0
             if not row.is_user:
-                inventory = self.app.inventory
+                inventory = app.inventory
                 for name in row.layer.apps:
                     active = inventory.get_app(name)
                     if active is not None and row.name in (active.hidden_sources or []):
                         overridden += 1
-            text.append('apps      ', style='dim')
-            text.append(f"{len(subjects)} defined, {len(left_out)} excluded, {overridden} overridden\n")
+            sections.append(Section('Apps', [
+                ('defined', Text(str(len(subjects)))),
+                ('excluded', Text(str(len(left_out)))),
+                ('overridden', Text(str(overridden))),
+            ]))
         if row.issues:
-            text.append('\nInvalid entries\n', style='bold yellow')
+            issues = []
             for issue in row.issues:
-                text.append(f"  {issue.app}: {issue.extra.get('reason', issue.message)}\n")
-                for location in issue.extra.get('locations') or []:
-                    text.append(f"    at {location}\n", style='dim')
-        changes = self.settings.draft.changes()
-        pending_user_exclude = ut.Config.USER_EXCLUDE_KEY in changes
-        pending_entry = ut.Config.SOURCES_KEY in changes and self._entry_changed(row.name)
-        if not row.is_user:
-            text.append('\nInclude  ', style='bold')
-            text.append_text(_origin_text(self.field_origin(row, INCLUDE), pending_entry))
-            text.append(f"\n  {', '.join(include) if include else 'every app'}\n")
-        text.append('\nExclude  ' if not row.is_user else '\nExclude (USER_INVENTORY.exclude)  ', style='bold')
-        text.append_text(_origin_text(self.field_origin(row, EXCLUDE), pending_user_exclude if row.is_user else pending_entry))
-        text.append(f"\n  {', '.join(exclude) if exclude else 'nothing'}\n")
-        body.update(text)
+                value = Text(issue.extra.get('reason', issue.message))
+                for where in issue.extra.get('locations') or []:
+                    value.append(f"\nat {where}", style='dim')
+                issues.append((issue.app, value))
+            sections.append(Section(INVALID_ENTRIES, issues))
+        body.show(sections)
         toggle = self.query_one('#toggle-source', Button)
         toggle.label = 'Enable' if not row.enabled else 'Disable'
         toggle.disabled = row.is_user or (row.own and row.enabled)
@@ -293,6 +330,15 @@ class InventoriesPane(Pane):
         self.query_one('#move-up', Button).disabled = not row.own
         self.query_one('#move-down', Button).disabled = not row.own
         self.query_one('#new-app', Button).disabled = editable is not None
+
+    @staticmethod
+    def _patterns_text(patterns: list[str] | None, empty: str, origin: Text) -> Text:
+        """Return ``patterns`` comma-separated (or ``empty``), then where the value comes from."""
+        text = Text(', '.join(patterns)) if patterns else Text(empty, style='dim')
+        if origin:
+            text.append('  ')
+            text.append_text(origin)
+        return text
 
     def _entry_changed(self, name: str) -> bool:
         draft = self.settings.draft
@@ -493,10 +539,9 @@ class HiddenPane(Pane):
     SECTION = d.HIDDEN_SECTION
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label('Hidden apps', classes='pane-title')
-            yield Label('', id='hidden-origin')
+        with Horizontal(classes='pane-toolbar'):
             yield Button('Reset', id='reset-hidden', tooltip='Remove your value (ctrl+t)')
+            yield Label('', id='hidden-origin', classes='pane-origin')
         yield Vertical(id='hidden-editor-box')
 
     def _subjects(self) -> list[Subject]:
@@ -523,7 +568,7 @@ class HiddenPane(Pane):
     def refresh_view(self) -> None:
         origin = self.settings.preview.origin(ut.Config.HIDDEN_KEY)
         pending = ut.Config.HIDDEN_KEY in self.settings.draft.changes()
-        self.query_one('#hidden-origin', Label).update(_origin_text(origin, pending))
+        self.query_one('#hidden-origin', Label).update(_origin_label(self.app, origin, pending))
         self.query_one('#reset-hidden', Button).disabled = origin != 'user' and ut.Config.HIDDEN_KEY not in self.settings.draft.values
 
     @on(PatternEditor.Changed, '#hidden-editor')
@@ -555,13 +600,12 @@ class PinsPane(Pane):
     SECTION = d.PINS_SECTION
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label('Version pins', classes='pane-title')
-            yield Button('Add', id='add-pin', tooltip='Pin an app (a)')
+        with Horizontal(classes='pane-toolbar'):
+            yield Button(f"{self.app.symbols['new']} Add", id='add-pin', tooltip='Pin an app (a)')
             yield Button('Change', id='change-pin', tooltip='Change the pinned version (c)')
-            yield Button('Remove', id='remove-pin', variant='error', tooltip='Remove your pin (x)')
-        yield OptionList(id='pins')
-        yield Static('', id='pin-note')
+            yield Button('Remove', id='remove-pin', classes='-danger', tooltip='Remove your pin (x)')
+        yield OptionList(id='pins', classes='panel')
+        yield Static('', id='pin-note', classes='callout')
 
     def pins(self) -> dict[str, str]:
         return dict(self.settings.preview.settings.get(ut.Config.VERSIONS_KEY) or {})
@@ -573,21 +617,25 @@ class PinsPane(Pane):
         option_list.clear_options()
         pins = self.pins()
         width = max([len(app) for app in pins] + [8])
+        version_width = max([len(str(version)) for version in pins.values()] + [7])
+        warning = Style(color=color(self.app, 'warning') or 'yellow')
         for app in sorted(pins):
             text = Text(app.ljust(width), style='bold')
-            text.append(f"  {pins[app]}")
-            text.append(f"  (from {self.settings.preview.origin(f'{ut.Config.VERSIONS_KEY}.{app}')})", style='dim')
+            text.append(f"  {str(pins[app]).ljust(version_width)}  ")
+            text.append_text(origin_tag(
+                self.app, self.settings.preview.origin(f'{ut.Config.VERSIONS_KEY}.{app}'),
+                pending=f"{ut.Config.VERSIONS_KEY}.{app}" in changes, modified=self.app.symbols['modified'],
+            ))
             if self.app.inventory.get_app(app) is None:
-                text.append('  no effect: no inventory defines it', style='yellow')
-            if f"{ut.Config.VERSIONS_KEY}.{app}" in changes:
-                text.append('  unsaved', style='yellow')
+                text.append('  no effect: no inventory defines it', style=warning)
             option_list.add_option(Option(text, id=app))
         if not pins:
-            option_list.add_option(Option(Text('No pins.', style='dim'), id='', disabled=True))
+            option_list.add_option(Option(Text('No pins yet: Add pins an app to a version.', style='dim'), id='', disabled=True))
+        option_list.border_title = f"Pins · {len(pins)}"
         names = sorted(pins)
         if previous in names:
             option_list.highlighted = names.index(previous)
-        self.query_one('#pin-note', Static).update(self._note())
+        set_callout(self.query_one('#pin-note', Static), self._note())
 
     def _note(self) -> Text:
         app = self.selected()
@@ -595,9 +643,9 @@ class PinsPane(Pane):
             return Text()
         origin = self.settings.preview.origin(f"{ut.Config.VERSIONS_KEY}.{app}")
         if origin == 'system':
-            return Text(f"The system config file pins '{app}': you can change it but not remove it.", style='dim')
+            return Text(f"The system config file pins '{app}': you can change it but not remove it.")
         if app in self.settings.draft.lower.pins:
-            return Text(f"Removing your pin restores the system pin {self.settings.draft.lower.pins[app]}.", style='dim')
+            return Text(f"Removing your pin restores the system pin {self.settings.draft.lower.pins[app]}.")
         return Text()
 
     def selected(self) -> str | None:
@@ -606,7 +654,7 @@ class PinsPane(Pane):
 
     @on(OptionList.OptionHighlighted, '#pins')
     def _highlighted(self, event) -> None:
-        self.query_one('#pin-note', Static).update(self._note())
+        set_callout(self.query_one('#pin-note', Static), self._note())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         handler = {'add-pin': self.add, 'change-pin': self.change, 'remove-pin': self.remove}.get(event.button.id)
@@ -754,16 +802,17 @@ class PreferencePane(Pane):
         self._active = False
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label('Method order', classes='pane-title')
-            yield Label('', id='preference-origin')
-            yield Button('Reset', id='reset-preference', tooltip='Remove your order (r)')
-        yield OptionList(id='preference')
-        with Horizontal(classes='bar'):
-            yield Label('Default manager', classes='pane-title')
-            yield Label('', id='manager-origin')
+        with Horizontal(classes='pane-toolbar'):
+            yield Label('Default manager', classes='pane-label')
+            yield Select([('Automatic detection', AUTOMATIC)], id='default-manager', allow_blank=False, value=AUTOMATIC)
             yield Button('Reset', id='reset-manager', tooltip='Remove your choice (t)')
-        yield Select([('Automatic detection', AUTOMATIC)], id='default-manager', allow_blank=False, value=AUTOMATIC)
+            yield Label('', id='manager-origin', classes='pane-origin')
+        with Horizontal(classes='pane-toolbar'):
+            yield Button('Reset order', id='reset-preference', tooltip='Remove your order (r)')
+            yield Label('', id='preference-origin', classes='pane-origin')
+        order = OptionList(id='preference', classes='panel')
+        order.border_subtitle = 'shift+up/down moves the highlighted method'
+        yield order
 
     def activated(self) -> None:
         self._active = True
@@ -795,15 +844,21 @@ class PreferencePane(Pane):
         option_list = self.query_one('#preference', OptionList)
         previous = option_list.highlighted
         option_list.clear_options()
-        option_list.add_options([Option(f"{index}. {token}", id=token) for index, token in enumerate(self.order(), start=1)])
-        if previous is not None and self.order():
-            option_list.highlighted = min(previous, len(self.order()) - 1)
+        order = self.order()
+        width = len(str(len(order)))
+        option_list.add_options([
+            Option(Text.assemble((f"{index:>{width}}  ", 'dim'), token), id=token)
+            for index, token in enumerate(order, start=1)
+        ])
+        option_list.border_title = f"Method order · {len(order)}"
+        if previous is not None and order:
+            option_list.highlighted = min(previous, len(order) - 1)
         self.query_one('#preference-origin', Label).update(
-            _origin_text(preview.origin(ut.Config.PREFERENCE_KEY), ut.Config.PREFERENCE_KEY in changes)
+            _origin_label(self.app, preview.origin(ut.Config.PREFERENCE_KEY), ut.Config.PREFERENCE_KEY in changes)
         )
         self.query_one('#reset-preference', Button).disabled = ut.Config.PREFERENCE_KEY not in draft.values
         self.query_one('#manager-origin', Label).update(
-            _origin_text(preview.origin(ut.Config.DEFAULT_MANAGER_KEY), ut.Config.DEFAULT_MANAGER_KEY in changes)
+            _origin_label(self.app, preview.origin(ut.Config.DEFAULT_MANAGER_KEY), ut.Config.DEFAULT_MANAGER_KEY in changes)
         )
         self.query_one('#reset-manager', Button).disabled = ut.Config.DEFAULT_MANAGER_KEY not in draft.values
         configured = preview.settings.get(ut.Config.DEFAULT_MANAGER_KEY) or None
@@ -868,7 +923,8 @@ class PreferencePane(Pane):
 class ReportPane(Pane):
     """A read-only report produced in a worker: doctor or system info."""
 
-    TITLE = ''
+    #: The CLI command that prints the same report, shown as the panel title.
+    COMMAND = ''
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -876,12 +932,16 @@ class ReportPane(Pane):
         self.running = False
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label(self.TITLE, classes='pane-title')
+        with Horizontal(classes='pane-toolbar'):
             yield from self.buttons()
-        yield Static('', classes='report-note')
-        with VerticalScroll(classes='report-scroll'):
+        yield Static('', classes='report-note callout -warning')
+        scroll = VerticalScroll(classes='report-scroll panel')
+        scroll.border_title = self.COMMAND
+        with scroll:
             yield Static('', classes='report-body')
+
+    def on_mount(self) -> None:
+        self.query_one('.report-note').display = False
 
     def buttons(self):
         yield Button('Run again', classes='rerun', tooltip='Run again (r)')
@@ -926,7 +986,7 @@ class DoctorPane(ReportPane):
     """The findings of ``aplet doctor`` on what the TUI loaded."""
 
     SECTION = 'doctor'
-    TITLE = 'Doctor'
+    COMMAND = 'aplet doctor'
 
     def produce(self, width: int) -> Text:
         from .. import doctor
@@ -936,18 +996,16 @@ class DoctorPane(ReportPane):
         return render_rich(lambda console: doctor.render_text(report, console), width)
 
     def refresh_view(self) -> None:
-        note = self.query_one('.report-note', Static)
-        if self.settings.draft.dirty:
-            note.update(Text('These findings describe the saved configuration; your unsaved changes are not checked yet.', style='yellow'))
-        else:
-            note.update('')
+        set_callout(self.query_one('.report-note', Static), Text(
+            'These findings describe the saved configuration; your unsaved changes are not checked yet.'
+        ) if self.settings.draft.dirty else Text())
 
 
 class InfoPane(ReportPane):
     """The report of ``aplet info``."""
 
     SECTION = 'info'
-    TITLE = 'System info'
+    COMMAND = 'aplet info'
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -966,6 +1024,7 @@ class InfoPane(ReportPane):
     def toggle_versions(self) -> None:
         self.versions = not self.versions
         self.query_one('.versions', Button).label = 'No versions' if self.versions else 'Versions'
+        self.query_one('.report-scroll').border_title = self.COMMAND + (' --versions' if self.versions else '')
         self.run_report()
 
     @on(Button.Pressed, '.versions')
@@ -984,12 +1043,11 @@ class LogsPane(Pane):
         self.logs = []
 
     def compose(self) -> ComposeResult:
-        with Horizontal(classes='bar'):
-            yield Label('Session logs', classes='pane-title')
+        with Horizontal(classes='pane-toolbar'):
             yield Button('Refresh', id='refresh-logs', tooltip='List the logs again (r)')
-        yield Static('', id='logs-dir')
-        yield OptionList(id='logs')
-        yield TextArea('', id='log-text', read_only=True, soft_wrap=False)
+        yield Static('', id='logs-dir', classes='hint')
+        yield OptionList(id='logs', classes='panel')
+        yield TextArea('', id='log-text', classes='panel', read_only=True, soft_wrap=False)
 
     def activated(self) -> None:
         self.refresh_view()
@@ -1012,8 +1070,11 @@ class LogsPane(Pane):
         self.query_one('#logs-dir', Static).update(Text(f"In {directory}", style='dim'))
         option_list.display = True
         self.query_one('#log-text', TextArea).display = True
+        option_list.border_title = f"Logs · {len(self.logs)}"
         for info in self.logs:
-            option_list.add_option(Option(f"{info.started:%Y-%m-%d %H:%M:%S}  {info.command}", id=str(info.path)))
+            option_list.add_option(Option(
+                Text.assemble((f"{info.started:%Y-%m-%d %H:%M:%S}", 'dim'), '  ', info.command), id=str(info.path),
+            ))
         ids = [str(info.path) for info in self.logs]
         option_list.highlighted = ids.index(previous) if previous in ids else 0
 
@@ -1032,7 +1093,9 @@ class LogsPane(Pane):
     def _show(self, path: str, text: str) -> None:
         option = self.query_one('#logs', OptionList).highlighted_option
         if option is not None and option.id == path:
-            self.query_one('#log-text', TextArea).load_text(text)
+            viewer = self.query_one('#log-text', TextArea)
+            viewer.border_title = Path(path).name
+            viewer.load_text(text)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'refresh-logs':

@@ -305,32 +305,46 @@ class AppletApp(App):
     #search { width: 1fr; }
     #catalog { width: 1fr; height: 1fr; }
     #catalog.-tree { padding-left: 1; }
-    .nav-panel {
-        height: 1fr; margin: 0 1 1 1; padding: 0; background: transparent;
-        border: round $panel-lighten-2; border-title-color: $text-muted; border-title-style: bold;
+    .panel {
+        background: transparent; border: round $panel-lighten-2;
+        border-title-color: $text-muted; border-title-style: bold;
         border-subtitle-color: $text-muted; border-subtitle-align: right;
     }
-    OptionList.nav-panel { padding: 0 1; }
-    .nav-panel:focus { border: round $accent; border-title-color: $accent; background-tint: $foreground 0%; }
-    .nav-panel > .tree--cursor, .nav-panel > .option-list--option-highlighted { color: $foreground; background: $primary 15%; text-style: none; }
-    .nav-panel:focus > .tree--cursor, .nav-panel:focus > .option-list--option-highlighted { color: $foreground; background: $primary 30%; text-style: bold; }
-    .nav-panel > .tree--highlight-line, .nav-panel > .option-list--option-hover { background: $panel 60%; }
-    .nav-panel > .tree--guides, .nav-panel > .tree--guides-hover { color: $panel-lighten-2; }
-    .nav-panel > .tree--guides-selected { color: $primary 60%; }
-    .nav-panel:focus > .tree--guides, .nav-panel:focus > .tree--guides-hover { color: $panel-lighten-2; }
-    .nav-panel:focus > .tree--guides-selected { color: $primary; }
+    .panel:focus, .panel:focus-within { border: round $accent; border-title-color: $accent; background-tint: $foreground 0%; }
+    OptionList.panel, VerticalScroll.panel { padding: 0 1; }
+    TextArea.panel { padding: 0 1; }
+    .panel > .tree--cursor, .panel > .option-list--option-highlighted { color: $foreground; background: $primary 15%; text-style: none; }
+    .panel:focus > .tree--cursor, .panel:focus > .option-list--option-highlighted { color: $foreground; background: $primary 30%; text-style: bold; }
+    .panel > .tree--highlight-line, .panel > .option-list--option-hover { background: $panel 60%; }
+    .panel > .tree--guides, .panel > .tree--guides-hover { color: $panel-lighten-2; }
+    .panel > .tree--guides-selected { color: $primary 60%; }
+    .panel:focus > .tree--guides, .panel:focus > .tree--guides-hover { color: $panel-lighten-2; }
+    .panel:focus > .tree--guides-selected { color: $primary; }
+    .nav-panel { height: 1fr; margin: 0 1 1 1; }
+    Tree.nav-panel { padding: 0; }
+    .callout { height: auto; margin-bottom: 1; padding: 0 1; border-left: thick $warning; background: $warning 10%; }
+    .callout.-error { border-left: thick $error; background: $error 10%; }
+    .pane-toolbar { height: 1; margin-bottom: 1; }
+    .pane-toolbar Button.-textual-compact.-style-default { min-width: 0; width: auto; padding: 0; margin-right: 1; background: transparent; }
+    .pane-toolbar Button.-textual-compact.-style-default:hover { background: $panel; }
+    .pane-toolbar Button.-textual-compact.-style-default.-danger { color: $text-error; }
+    .pane-toolbar Button.-textual-compact.-style-default.-danger:hover { background: $error 25%; }
+    .pane-toolbar Select { width: 1fr; max-width: 36; margin-right: 1; }
+    .pane-label { width: auto; padding: 0 1 0 0; text-style: bold; }
+    .pane-origin { width: auto; height: 1; padding: 0 1; }
     #detail-body { height: 1fr; }
     #detail-empty { height: 1fr; content-align: center middle; color: $text-muted; }
     #detail-scroll { height: 1fr; padding: 0 2; }
     #detail-about { height: auto; margin-bottom: 1; }
     #detail-tags { height: auto; margin-bottom: 1; }
-    #detail-columns { height: auto; }
+    DetailSections { height: auto; }
     .detail-column { width: 1fr; height: auto; }
     .detail-column:first-child { margin-right: 3; }
-    AppDetails.-narrow #detail-columns { layout: vertical; }
-    AppDetails.-narrow .detail-column:first-child { margin-right: 0; }
+    DetailSections.-narrow { layout: vertical; }
+    DetailSections.-narrow > .detail-column:first-child { margin-right: 0; }
     .detail-section { height: auto; margin-bottom: 1; }
     .detail-section-title { width: 1fr; text-style: bold; color: $accent; border-bottom: solid $panel-lighten-2; }
+    .detail-section.-warning .detail-section-title { color: $warning; }
     .detail-section-body { height: auto; }
     #too-small { width: 100%; height: 100%; content-align: center middle; }
     ModalScreen { align: center middle; }
@@ -358,16 +372,18 @@ class AppletApp(App):
     #run-output { height: 1fr; border: round $panel-lighten-2; }
     #run-summary { height: auto; max-height: 40%; padding: 0 1; }
     #settings-nav { width: 24; }
-    #settings-error { height: auto; padding: 0 1; }
+    #settings-bar #nav-title { width: auto; }
+    #settings-error { margin: 0 1; }
     #settings-actions { height: 1; align: center middle; margin: 1 0; }
     #settings-actions Button { min-width: 10; margin: 0 1; }
-    #panes { width: 1fr; }
+    #settings-panes { width: 1fr; }
+    #panes { height: 1fr; }
     #panes > Vertical { padding: 0 1; }
     #panes OptionList { margin-bottom: 1; }
     #editor-nav { width: 26; }
     #editor-bar { margin-bottom: 0; }
     #editor-bar #nav-title { width: auto; }
-    #editor-modified { width: auto; color: $warning; padding: 0 0 0 1; }
+    #editor-modified, .modified-mark { width: auto; color: $warning; padding: 0 0 0 1; }
     #editor-target { height: 1; padding: 0 1 0 6; margin-bottom: 1; color: $text-muted; text-overflow: ellipsis; }
     #editor-error { height: auto; max-height: 6; padding: 0 1; }
     #editor-panes { width: 1fr; }
@@ -377,12 +393,13 @@ class AppletApp(App):
     #editor-notice-text { width: 1fr; height: auto; }
     #editor-notice Button { margin-left: 1; min-width: 8; width: auto; }
     SectionHeader { height: auto; padding: 0 1; border-bottom: solid $panel-lighten-2; }
-    SectionHeader .section-bar { height: 1; margin-bottom: 1; }
+    /* A fixed height here makes Textual size the header from the help's full height, ignoring its max-height. */
+    SectionHeader .section-bar { height: auto; margin-bottom: 1; }
     SectionHeader .section-title { width: auto; text-style: bold; color: $accent; }
     SectionHeader Button.section-info.-textual-compact { min-width: 3; margin-left: 1; background: transparent; color: $text-muted; }
     SectionHeader Button.section-info.-textual-compact:hover { background: $panel; color: $text; }
     SectionHeader.-open Button.section-info.-textual-compact { color: $accent; }
-    SectionHeader .section-help { display: none; height: auto; max-height: 45vh; margin-bottom: 1; }
+    SectionHeader .section-help { display: none; height: auto; max-height: 30vh; margin-bottom: 1; }
     SectionHeader.-open .section-help { display: block; }
     SectionHeader .section-help-text { height: auto; color: $text-muted; }
     .form-row { height: auto; }
@@ -412,26 +429,20 @@ class AppletApp(App):
     .compare-columns { height: 1fr; }
     .compare-pane { width: 1fr; height: 1fr; border: round $panel-lighten-2; }
     .dialog.full { width: 98%; max-width: 200; height: 90%; }
-    .pane-title { width: 1fr; text-style: bold; }
-    #panes .bar Button { min-width: 5; width: auto; margin-left: 1; }
-    #panes .bar Label { width: auto; padding: 0 1 0 0; }
-    #panes .bar .pane-title { width: 1fr; }
-    #layers { height: auto; max-height: 10; }
+    #layers { height: auto; max-height: 12; }
     #layer-details { height: 1fr; }
-    #pins { height: 1fr; }
+    #pins { height: auto; max-height: 70%; }
     #preference { height: 1fr; }
-    #default-manager { width: 40; }
     .report-scroll { height: 1fr; }
-    .report-note { height: auto; }
-    #logs { height: auto; max-height: 8; }
-    #log-text { height: 1fr; }
+    #logs { height: auto; max-height: 10; }
+    #log-text { height: 1fr; background: transparent; }
     #pin-versions { height: auto; max-height: 14; }
     .hint { color: $text-muted; width: 1fr; height: auto; }
     .pattern-columns { height: auto; max-height: 70vh; }
-    .pattern-input { width: 1fr; height: auto; }
-    .pattern-text { height: 12; }
+    .pattern-input { width: 1fr; height: auto; margin-right: 1; }
+    .pattern-text { height: 12; background: transparent; }
     .pattern-errors { height: auto; }
-    .pattern-preview { width: 1fr; height: 18; padding: 0 1; border-left: solid $panel-lighten-2; }
+    .pattern-preview { width: 1fr; height: 18; }
     #hidden-editor-box { height: 1fr; }
     #hidden-editor .pattern-columns { max-height: 100%; }
     #picker-list { height: auto; max-height: 50vh; }
@@ -456,7 +467,7 @@ class AppletApp(App):
         self.backend_lock = threading.Lock()
         self.detecting = False
         self.editable: dict[str, str | None] = {}
-        self.editor_help_open = True  # the app editor's section help, kept for the session
+        self.help_open = True  # the section help of the app editor and Settings, kept for the session
         self._log_handler: TuiLogHandler | None = None
 
     # Lifecycle

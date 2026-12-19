@@ -220,7 +220,7 @@ class CatalogScreen(Screen):
                 with Horizontal(id='search-row'):
                     yield Input(placeholder=f"{symbols['search']} Search", id='search')
                     yield Button(symbols['filter'], id='filters', classes='icon', tooltip='Filters (f)')
-                yield CatalogTree(id='catalog', classes='nav-panel')
+                yield CatalogTree(id='catalog', classes='panel nav-panel')
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')

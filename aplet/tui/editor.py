@@ -166,7 +166,7 @@ class AppEditorScreen(Screen):
                     yield Label(symbols['modified'], id='editor-modified')
                 yield Static('', id='editor-target')
                 sections = OptionList(
-                    *(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections', classes='nav-panel',
+                    *(Option(section, id=section_id(section)) for section in ed.SECTIONS), id='editor-sections', classes='panel nav-panel',
                 )
                 sections.border_title = 'Sections'
                 yield sections
@@ -176,7 +176,7 @@ class AppEditorScreen(Screen):
                     yield Button('Discard', id='discard', tooltip='Discard the changes (ctrl+r)')
             with Vertical(id='editor-panes'):
                 yield SectionHeader(
-                    ed.GENERAL, help_renderable(SECTION_HELP[ed.GENERAL]), open=self.app.editor_help_open,
+                    ed.GENERAL, help_renderable(SECTION_HELP[ed.GENERAL]), open=self.app.help_open,
                     toggle_tooltip='Show or hide the help (f2)', id='section-header',
                 )
                 with Horizontal(id='editor-notice'):
@@ -381,7 +381,7 @@ class AppEditorScreen(Screen):
 
     @on(SectionHeader.Toggled)
     def _help_toggled(self, event: SectionHeader.Toggled) -> None:
-        self.app.editor_help_open = event.open
+        self.app.help_open = event.open
 
     def action_open_url(self, url: str) -> None:
         """Open the documentation link of the help in the browser."""

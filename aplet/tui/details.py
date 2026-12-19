@@ -139,7 +139,55 @@ class DetailSection(Vertical):
 
 
 def section_id(title: str) -> str:
-    return 'details-' + title.lower()
+    return 'details-' + title.lower().replace(' ', '-')
+
+
+def sections_plain(sections: list[Section]) -> list[str]:
+    """Return the lines of ``sections`` without styles: each title, then its ``key  value`` rows."""
+    lines = []
+    for section in sections:
+        lines.append(section.title)
+        lines.extend(f'{key}  {value.plain}' for key, value in section.rows)
+    return lines
+
+
+class DetailSections(Horizontal):
+    """Titled sections in columns, stacked in one column when narrower than ``wide`` cells.
+
+    Attributes:
+        plain: The text of the sections last shown, without styles.
+
+    Args:
+        columns: The section titles of each column, in order.
+        wide: Width from which the columns sit side by side.
+        warnings: Titles drawn in the warning color.
+    """
+
+    def __init__(self, columns: tuple[tuple[str, ...], ...], *, wide: int = WIDE, warnings=(), **kwargs):
+        super().__init__(**kwargs)
+        self.columns = columns
+        self.wide = wide
+        self.warnings = set(warnings)
+        self.plain = ''
+        self.add_class('detail-columns')
+
+    def compose(self) -> ComposeResult:
+        for titles in self.columns:
+            with Vertical(classes='detail-column'):
+                for title in titles:
+                    classes = 'detail-section -warning' if title in self.warnings else 'detail-section'
+                    yield DetailSection(title, id=section_id(title), classes=classes)
+
+    def on_resize(self, event) -> None:
+        self.set_class(event.size.width < self.wide, '-narrow')
+
+    def show(self, sections: list[Section]) -> None:
+        """Show the rows of ``sections`` and hide the sections without rows; :attr:`plain` gets their text."""
+        self.plain = '\n'.join(sections_plain(sections))
+        by_title = {section.title: section.rows for section in sections}
+        for titles in self.columns:
+            for title in titles:
+                self.query_one(f'#{section_id(title)}', DetailSection).set_rows(by_title.get(title, []))
 
 
 class AppDetails(Vertical):
@@ -159,14 +207,7 @@ class AppDetails(Vertical):
         with VerticalScroll(id='detail-scroll'):
             yield Static('', id='detail-about')
             yield Static('', id='detail-tags')
-            with Horizontal(id='detail-columns'):
-                for titles in COLUMNS:
-                    with Vertical(classes='detail-column'):
-                        for title in titles:
-                            yield DetailSection(title, id=section_id(title), classes='detail-section')
-
-    def on_resize(self, event) -> None:
-        self.set_class(event.size.width < WIDE, '-narrow')
+            yield DetailSections(COLUMNS, id='detail-columns')
 
     def show_empty(self, text: Text) -> None:
         """Show ``text`` (see :func:`empty_state`) instead of an app."""
@@ -186,13 +227,8 @@ class AppDetails(Vertical):
         tags_widget = self.query_one('#detail-tags', Static)
         tags_widget.update(tags or '')
         tags_widget.display = tags is not None
-        by_title = {section.title: section.rows for section in sections}
-        for title in SECTIONS:
-            self.query_one(f'#{section_id(title)}', DetailSection).set_rows(by_title.get(title, []))
+        self.query_one(DetailSections).show(sections)
         parts = [about.plain] if about.plain else []
         if tags is not None:
             parts.append(tags.plain)
-        for section in sections:
-            parts.append(section.title)
-            parts.extend(f'{key}  {value.plain}' for key, value in section.rows)
-        self.plain = '\n'.join(parts)
+        self.plain = '\n'.join([*parts, *sections_plain(sections)])

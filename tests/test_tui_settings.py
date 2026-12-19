@@ -540,9 +540,9 @@ class TestSettingsScreens:
                 assert pane.row('builtin').status == 'disabled'
                 pane.highlighted = 'company'
                 pane.refresh_view()
-                body = str(screen.query_one('#layer-body').render())
+                body = screen.query_one('#layer-body').plain
                 assert 'bad' in body and 'company.yml:4' in body
-                assert '2 defined, 0 excluded' in body
+                assert 'defined  2' in body and 'excluded  0' in body
                 assert 'system' in body
 
         run(scenario())
@@ -712,7 +712,7 @@ class TestSettingsScreens:
                 await settle(pilot, app)
                 preview = str(editor.query_one('.pattern-preview-body').render())
                 assert 'steam' in preview
-                assert '•' in str(screen.query_one('#sections').get_option_at_index(1).prompt)
+                assert '●' in str(screen.query_one('#sections').get_option_at_index(1).prompt)
                 await pilot.press('escape')
                 await pilot.pause()
                 assert type(app.screen).__name__ == 'UnsavedChangesScreen'
@@ -882,3 +882,98 @@ class TestSessionLogList:
         session_log = importlib.import_module('aplet.session_log')
 
         assert session_log.list_logs(modules.home.joinpath('none')) == []
+
+
+def doc_anchors(page: Path) -> set[str]:
+    """Return the heading anchors MyST gives ``page``: lowercase words joined by ``-``, punctuation dropped."""
+    import re
+
+    anchors = set()
+    for line in page.read_text(encoding='utf-8').splitlines():
+        match = re.match(r'#{1,3} (.+)', line)
+        if match:
+            words = re.sub(r'[^\w\s-]', '', match.group(1).lower()).split()
+            anchors.add('-'.join(words))
+    return anchors
+
+
+class TestSettingsHelp:
+    def test_every_section_has_help_with_valid_examples_and_links(self, modules):
+        settings = importlib.import_module('aplet.tui.settings')
+        help = importlib.import_module('aplet.tui.settings_help')
+        docs_url = importlib.import_module('aplet.tui.editor_help').DOCS_URL
+        config = modules.utils.Config
+        docs = Path(__file__).resolve().parent.parent / 'docs'
+
+        assert set(help.SETTINGS_HELP) == {section for section, _title, _pane in settings.SECTIONS}
+        for section, entry in help.SETTINGS_HELP.items():
+            assert entry.url.startswith(docs_url), section
+            page, anchor = entry.doc.split('#')
+            assert anchor in doc_anchors(docs / page.replace('.html', '.md')), section
+            if entry.example:
+                example = yaml.safe_load(entry.example)
+                assert set(example) <= set(config.defaults()), section
+                config._normalize({**config.defaults(), **example})
+
+    def test_header_follows_the_section_and_shares_the_help_toggle(self, modules, quiet_host):
+        api = setup_catalog(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                screen = await open_settings(pilot, app)
+                header = screen.query_one('#section-header')
+                assert header.title == 'Inventories' and 'INVENTORY_SOURCES' in str(header.help.renderables[0])
+                await show(pilot, screen, 'pins')
+                assert header.title == 'Version pins'
+                await pilot.press('f2')
+                await pilot.pause()
+                assert not header.open and app.help_open is False
+
+        run(scenario())
+
+
+class TestSettingsPanels:
+    def test_titles_count_and_origins_are_tags(self, modules, quiet_host):
+        api = setup_catalog(modules, NO_BUILTIN + "VERSIONS: {tmux: '3.4'}\n", system="VERSIONS: {httpie: '3.2.4'}\n")
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                screen = await open_settings(pilot, app)
+                pane = screen.pane()
+                layers = pane.query_one('#layers')
+                assert layers.border_title == f'Inventories · {len(pane.rows)}'
+                user = str(layers.get_option_at_index(0).prompt)
+                assert user.startswith('● user') and 'user' in user.split('user', 1)[1]
+                assert 'Source' in pane.query_one('#layer-body').plain
+                pins = await show(pilot, screen, 'pins')
+                assert pins.query_one('#pins').border_title == 'Pins · 2'
+                assert not pins.query_one('#pin-note').display
+                pins.query_one('#pins').highlighted = 0  # httpie, from the system file
+                await pilot.pause()
+                assert pins.query_one('#pin-note').display
+                order = await show(pilot, screen, 'preference')
+                assert order.query_one('#preference').border_title.startswith('Method order · ')
+                screen.draft.set_value('HIDDEN_APPS', ['tmux'])
+                screen.draft_changed()
+                assert screen.query_one('#settings-modified').display
+                assert '●' in str(screen.query_one('#sections').get_option_at_index(1).prompt)
+
+        run(scenario())
+
+    def test_fits_80_by_24(self, modules, quiet_host):
+        api = setup_catalog(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=(80, 24)) as pilot:
+                screen = await open_settings(pilot, app)
+                header = screen.query_one('#section-header')
+                assert header.open and header.region.height <= 12
+                pane = screen.pane()
+                assert pane.query_one('#layers').region.height >= 3
+                for button in pane.query('.pane-toolbar Button'):
+                    assert button.region.right <= 80, button.id
+
+        run(scenario())

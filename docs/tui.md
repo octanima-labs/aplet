@@ -193,21 +193,28 @@ The details of an app of your user inventory that hides definitions from other i
 `⚙` in the catalog, or `,`, opens Settings. The navigation column lists the sections and the main panel shows the selected one; `＜` or `escape` returns to the catalog as you left it.
 
 ```text
-| ＜ Settings       | Inventories, highest priority first      [+] ▲ ▼ |
-+-------------------+--------------------------------------------------+
-| Inventories •     | user     loaded                                   |
-| Hidden apps       | alice    loaded   new                             |
-| Version pins      | company  loaded                                   |
-| Preference        | builtin  disabled                                 |
-| Doctor            | [Include…] [Exclude…] [Enable] [Unregister]       |
-| System info       | alice                                             |
-| Session logs      | path      ~/shared/alice.yml                      |
-| [Save] [Discard]  | ...                                               |
+ ＜ Settings ●            Inventories ⓘ
+╭─ Sections ─────────╮   The inventories Aplet combines, highest priority first…
+│ Inventories      ● │   Docs: https://octanima-labs.github.io/aplet/configuration.html#…
+│ Hidden apps        │  ───────────────────────────────────────────────────────────
+│ Version pins       │   + Register  ▲  ▼
+│ Preference         │  ╭─ Inventories · 4 ─────────────────────────────────────╮
+│ Doctor             │  │ ● user      user                                       │
+│ System info        │  │ ● alice     user    new                                │
+│ Session logs       │  │ ● company   system                                     │
+╰────────────────────╯  │ ○ builtin   default                                    │
+                        ╰────────────────────────── highest priority first ─────╯
+                          Include…  Exclude…  Enable  Unregister  New app
+                          Source                       Filters
+                          ─────────────────────────    ──────────────────────────
+ [Save]  [Discard]        path    ~/shared/alice.yml   exclude  tag:games  user ●
 ```
+
+Above each section, a header explains what it configures, with an example of the config file keys and a link to their documentation. `ⓘ` or `f2` hides or shows it; the choice holds for the session and is shared with the [app editor](#editing-an-app). Lists sit in bordered panels that count their rows in the title, and the origin of each value (`user`, `system`, or `default`) is a colored tag.
 
 ### Saving and discarding
 
-Every change in Settings stays pending until you save it. A `•` marks the sections with pending changes.
+Every change in Settings stays pending until you save it. A `●` marks the sections with pending changes, the values that change, and the Settings title.
 
 - `Save` (`ctrl+s`) writes all the pending changes at once. Only the settings that changed are written; every other setting, comment, and blank line of your config file stays. It is available only when every field is valid.
 - `Discard` (`ctrl+r`) drops all the pending changes.
@@ -222,11 +229,16 @@ The section lists the [inventory layers](configuration.md#inventory-sources), hi
 2. Your own sources, the ones only your config file declares.
 3. The sources of the system config file and the built-in default, in fixed positions.
 
-Each row shows the layer's status: loaded, disabled (greyed out), missing, or unreadable. The selected layer shows its path, where it is declared, its status with the reason, how many apps it defines, how many its filters leave out, and how many higher layers override. It also lists its invalid entries with their `file:line`, and its include and exclude patterns, each with where its value comes from.
+Each row shows the layer's status marker (`●` loaded, `○` disabled, `⚠` missing, `✗` unreadable), its name, and where it is declared. The details of the highlighted layer come in sections:
+
+- **Source**: its path, where it is declared, its status with the reason, and whether you can create apps in it.
+- **Filters**: its include and exclude patterns, each with where its value comes from.
+- **Apps**: how many apps it defines, how many its filters leave out, and how many higher layers override.
+- **Invalid entries**: its entries that fail to load, with their `file:line`.
 
 | Key | Action |
 |---|---|
-| `a`, `+`, `[+]` | Register a source: a name and the path of an inventory file. When the file does not exist, an empty inventory is created there when you save. |
+| `a`, `+`, `+ Register` | Register a source: a name and the path of an inventory file. When the file does not exist, an empty inventory is created there when you save. |
 | `shift+up`, `shift+down`, `▲`, `▼` | Move one of your own sources up or down. Other sources keep their positions. |
 | `space` | Enable or disable a source of the system config file or the built-in default. A disabled source stays listed so you can enable it again. |
 | `x` | Unregister one of your own sources, after a confirmation. Its file and your installed apps stay untouched. |
@@ -235,7 +247,7 @@ Each row shows the layer's status: loaded, disabled (greyed out), missing, or un
 
 ### Pattern editor
 
-The pattern editor takes one [pattern](configuration.md#app-patterns) per line: an app name or glob, `tag:PATTERN`, or `category:PATH`. Each line is checked as you type, and an invalid one shows the reason that `aplet conf` gives. The preview lists the apps each pattern matches, marks the patterns that match nothing, and shows which apps the layer lets through and which it leaves out. `ctrl+o` (`Pick apps…`) adds app names picked from a list.
+The pattern editor takes one [pattern](configuration.md#app-patterns) per line in its `Patterns` panel: an app name or glob, `tag:PATTERN`, or `category:PATH`. Each line is checked as you type, and an invalid one shows the reason that `aplet conf` gives. The `Preview` panel lists the apps each pattern matches, marks the patterns that match nothing, and shows which apps the layer lets through and which it leaves out. `ctrl+o` (`Pick apps…`) adds app names picked from a list.
 
 - `ctrl+s` (`Apply`) keeps the patterns in the pending changes, and `escape` cancels.
 - `ctrl+t` (`Reset`) removes your value, so the value of the system config file or the built-in default applies again. It is offered when your config file sets the field of a source declared elsewhere.
@@ -255,13 +267,13 @@ The section lists the [pins](configuration.md#version-pins) in effect with where
 
 ### Preference
 
-The section shows [`PREFERENCE`](configuration.md#preference-order) in order. `shift+up` and `shift+down` move the highlighted method, and `r` (`Reset`) removes your order. Below it, choose `DEFAULT_PACKAGE_MANAGER` among the package managers available on this host, or automatic detection; `t` (`Reset`) removes your choice.
+The section starts with `DEFAULT_PACKAGE_MANAGER`: choose among the package managers available on this host, or automatic detection; `t` (`Reset`) removes your choice. Below it, the `Method order` panel shows [`PREFERENCE`](configuration.md#preference-order) in order. `shift+up` and `shift+down` move the highlighted method, and `r` (`Reset order`) removes your order.
 
 ### Doctor, system info, and session logs
 
-- **Doctor** runs the checks of [`aplet doctor`](cli.md#doctor) on the configuration and the inventories the TUI loaded, and shows the findings with their locations and hints. With pending changes, it reminds you that the findings describe the saved configuration. `r` runs the checks again.
-- **System info** shows the report of `aplet info`. `v` adds the package manager versions, as `aplet info --versions` does, and `r` collects it again.
-- **Session logs** lists the [session logs](cli.md#session-logs), newest first, and shows the contents of the highlighted one. `r` lists them again.
+- **Doctor** runs the checks of [`aplet doctor`](cli.md#doctor) on the configuration and the inventories the TUI loaded, and shows the findings with their locations and hints, as the command prints them, in a panel titled `aplet doctor`. With pending changes, a notice reminds you that the findings describe the saved configuration. `r` runs the checks again.
+- **System info** shows the report of `aplet info` in a panel titled with the command. `v` adds the package manager versions, as `aplet info --versions` does, and `r` collects it again.
+- **Session logs** lists the [session logs](cli.md#session-logs), newest first, and shows the contents of the highlighted one in a panel titled with its file name. `r` lists them again.
 
 ## Problems and refreshing
 
