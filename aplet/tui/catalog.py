@@ -64,6 +64,40 @@ def clickable_links(text: Text) -> Text:
     return text
 
 
+#: Guides of :func:`category_tree`, as Rich's ``Tree`` draws them: branch, last branch, continuation, gap.
+TREE_GUIDES = {True: ('├── ', '└── ', '│   ', '    '), False: ('|-- ', '`-- ', '|   ', '    ')}
+
+
+def category_tree(paths: list[str], *, unicode: bool = True) -> list[tuple[str, Text]]:
+    """Return category ``paths`` in tree order, each with its prompt: tree guides, then its last segment.
+
+    ``paths`` holds every prefix of every path (see
+    :meth:`~aplet.tui.model.CatalogEntry.category_paths`). Segments sort
+    case-insensitively, as in the catalog tree; top-level categories have no
+    guide.
+    """
+    split = {path: path.split(m.CATEGORY_SEPARATOR) for path in paths}
+    ordered = sorted(paths, key=lambda path: [part.casefold() for part in split[path]])
+    siblings: dict[tuple[str, ...], list[str]] = {}
+    for path in ordered:
+        siblings.setdefault(tuple(split[path][:-1]), []).append(path)
+    last = {group[-1] for group in siblings.values()}
+    branch, corner, pipe, gap = TREE_GUIDES[unicode]
+    result = []
+    for path in ordered:
+        parts = split[path]
+        guides = ''.join(
+            gap if m.CATEGORY_SEPARATOR.join(parts[:depth + 1]) in last else pipe for depth in range(1, len(parts) - 1)
+        )
+        if len(parts) > 1:
+            guides += corner if path in last else branch
+        prompt = Text()
+        prompt.append(guides, style='dim')
+        prompt.append(parts[-1])
+        result.append((path, prompt))
+    return result
+
+
 class CatalogTree(Tree):
     """The catalog in the navigation column: category groups (tree view) or a flat list.
 
@@ -135,22 +169,18 @@ class FilterScreen(ModalScreen[dict | None]):
 
     def _filter(self, kind: str) -> ComposeResult:
         yield Label(self._title(kind, len(self.current[kind])), classes='filter-title', id=f'filter-title-{kind}')
+        if kind == 'category':
+            options = category_tree(self.facets[kind], unicode=self.app.symbols.unicode)
+        else:
+            options = [(value, value) for value in self.facets[kind]]
         yield SelectionList(
-            *(Selection(self._prompt(kind, value), value, value in self.current[kind]) for value in self.facets[kind]),
+            *(Selection(prompt, value, value in self.current[kind]) for value, prompt in options),
             id=f'filter-{kind}',
         )
 
     @staticmethod
     def _title(kind: str, chosen: int) -> str:
         return f"{kind.capitalize()} · {chosen}" if chosen else kind.capitalize()
-
-    @staticmethod
-    def _prompt(kind: str, value: str) -> str:
-        """Show a category as the last part of its path, indented by its depth (the list is in path order)."""
-        if kind != 'category':
-            return value
-        parts = value.split(m.CATEGORY_SEPARATOR)
-        return '  ' * (len(parts) - 1) + parts[-1]
 
     @on(SelectionList.SelectedChanged)
     def _chosen(self, event: SelectionList.SelectedChanged) -> None:
@@ -286,10 +316,9 @@ class CatalogScreen(Screen):
             for entry in members:
                 node.add_leaf(self._row(entry, depth=1), data=('app', entry.name))
 
-    def _group_label(self, path: tuple[str, ...]) -> Text:
-        name = path[-1]
-        icon = self.symbols.icon(self.app.icons.category_icon(name))
-        return Text(f"{icon} {name}" if icon else name, style='bold')
+    @staticmethod
+    def _group_label(path: tuple[str, ...]) -> Text:
+        return Text(path[-1], style='bold')
 
     def _palette(self) -> dict[str, str]:
         """Return the theme colors of the row markers, by state (see :data:`STATE_COLORS`) and ``selected``."""

@@ -2142,13 +2142,15 @@ Config._bind()  # resolve Config.FILE at import; deferred loading keeps this fre
 
 
 class IconResolver:
-    """Choose the icon of an app, category or tag.
+    """Choose the icon of an app.
 
-    Lookup order: the exact ``ICON_OVERRIDES`` section (``apps``,
-    ``categories`` or ``tags``), then keywords, then the defaults. Keywords
-    are the bundled words with ``ICON_OVERRIDES.keywords`` laid over them;
-    they match a whole value or a word inside it, as written or as a plural
-    of the listed word. A blank icon means "no icon" and ends the lookup.
+    The app's own icon comes first, then its category's, from the most
+    specific segment to the broadest, then its tags', then the default; see
+    :meth:`app_icon`. At each level an exact ``ICON_OVERRIDES`` match
+    (``apps``, ``categories`` or ``tags``) wins over keywords. Keywords are
+    the bundled words with ``ICON_OVERRIDES.keywords`` laid over them; they
+    match a whole value or a word inside it, as written or as a plural of the
+    listed word. A blank icon means "no icon" and ends the lookup.
 
     Args:
         overrides: Normalized ``ICON_OVERRIDES``; read from the config when
@@ -2156,17 +2158,11 @@ class IconResolver:
     """
 
     DEFAULT_APP_ICON = '📦'
-    DEFAULT_CATEGORY_ICON = '📁'
-    DEFAULT_TAG_ICON = '🔖'
 
     def __init__(self, overrides: dict | None = None):
         if overrides is None:
             overrides = Config.get('ICON_OVERRIDES', {})
-        self._defaults = {
-            'app': self.DEFAULT_APP_ICON,
-            'category': self.DEFAULT_CATEGORY_ICON,
-            'tag': self.DEFAULT_TAG_ICON,
-        }
+        self._defaults = {'app': self.DEFAULT_APP_ICON}
         self._defaults.update(overrides.get('defaults', {}))
         self._app_icons = dict(overrides.get('apps', {}))
         self._category_icons = dict(overrides.get('categories', {}))
@@ -2220,41 +2216,38 @@ class IconResolver:
                     return True, icon
         return False, None
 
+    def _level(self, mapping: dict[str, str], values: list[str]) -> tuple[bool, str | None]:
+        """Look ``values`` up as exact overrides in ``mapping``, then as keywords."""
+        for value in values:
+            found, icon = self._exact_override(mapping, value)
+            if found:
+                return True, icon
+        return self._keyword_override(values)
+
     def app_icon(self, app) -> str | None:
         """Return the icon of ``app``, or ``None`` when it has none.
 
-        Checks ``ICON_OVERRIDES.apps`` against the name and candidate, then
-        keywords against the name, candidate, category segments and tags.
+        The first level that matches decides:
+
+        1. The app: ``ICON_OVERRIDES.apps`` on the name and candidate, then
+           keywords on them.
+        2. Its category, one segment at a time from the most specific
+           (``runtimes`` in ``development > python > runtimes``) to the
+           broadest: ``ICON_OVERRIDES.categories``, then keywords.
+        3. Its tags: ``ICON_OVERRIDES.tags``, then keywords.
+        4. ``ICON_OVERRIDES.defaults.app``, else :data:`DEFAULT_APP_ICON`.
+
+        A blank icon at any level means "no icon" and ends the lookup.
         """
-        app_names = [app.name, getattr(app, 'candidate', '')]
-        for name in app_names:
-            found, icon = self._exact_override(self._app_icons, name)
+        found, icon = self._level(self._app_icons, [app.name, getattr(app, 'candidate', '') or ''])
+        if found:
+            return icon
+        for segment in reversed(list(getattr(app, 'category', None) or [])):
+            found, icon = self._level(self._category_icons, [segment])
             if found:
                 return icon
-        found, keyword_icon = self._keyword_override([
-            *app_names,
-            *getattr(app, 'category', []),
-            *getattr(app, 'tags', []),
-        ])
+        found, icon = self._level(self._tag_icons, list(getattr(app, 'tags', None) or []))
         if found:
-            return keyword_icon
+            return icon
         return self._defaults.get('app') or None
-
-    def category_icon(self, name: str) -> str | None:
-        found, icon = self._exact_override(self._category_icons, name)
-        if found:
-            return icon
-        found, icon = self._keyword_override([name])
-        if found:
-            return icon
-        return self._defaults.get('category') or None
-
-    def tag_icon(self, name: str) -> str | None:
-        found, icon = self._exact_override(self._tag_icons, name)
-        if found:
-            return icon
-        found, icon = self._keyword_override([name])
-        if found:
-            return icon
-        return self._defaults.get('tag') or None
 

@@ -480,7 +480,7 @@ class TestIcons:
         icons = yaml.safe_load(modules.repo_root.joinpath('aplet', 'resources', 'icons.yml').read_text())
         values = [group['icon'] for group in icons.values() if group['icon']]
         resolver = modules.utils.IconResolver
-        values += [resolver.DEFAULT_APP_ICON, resolver.DEFAULT_CATEGORY_ICON, resolver.DEFAULT_TAG_ICON]
+        values.append(resolver.DEFAULT_APP_ICON)
 
         bad = [value for value in values if len(value) != 1 or '️' in value or cell_len(value) != 2]
 

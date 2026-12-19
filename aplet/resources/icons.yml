@@ -1,8 +1,10 @@
-# Bundled icons for `aplet inv list --icons`.
+# Bundled app icons for `aplet inv list --icons` and the TUI.
 #
 # Each group gives one icon to every word in `targets`. A word matches an app
 # name, a category or a tag, whole or as a word inside it (`obs` matches
 # `obs-studio`), and also matches its plural (`password` matches `passwords`).
+# An app takes the icon of its name, else of its most specific category
+# segment that matches, else of its tags (see docs/configuration.md#icons).
 # Write words in singular unless they are naturally plural (`settings`).
 # A word may appear in one group only. Group names are labels for editors.
 

@@ -74,7 +74,7 @@ Fields without a value and sections without fields are left out. On a wide panel
 
 ### Views
 
-- **Tree**: apps grouped by category path, in groups you can collapse. Apps without a category go to `Uncategorized`, orphans to `Orphaned`.
+- **Tree**: apps grouped by category path, in groups you can collapse. Groups show only their name; each app keeps its [icon](configuration.md#icons). Apps without a category go to `Uncategorized`, orphans to `Orphaned`.
 - **List**: every app in one list, by name.
 
 `⇄` or `v` switches views and keeps the search, the filters, and the selection.
@@ -83,7 +83,7 @@ Fields without a value and sections without fields are left out. On a wide panel
 
 The search box matches approximately: the typed characters must appear in order, not necessarily together, in an app's name, description, categories, or tags. `lzgt` finds `lazygit`. Names rank above tags and categories, and those above descriptions; in the tree view only the groups with matches are shown, expanded.
 
-The filter dialog (`≡` or `f`) narrows the catalog by category (a category matches its subcategories too), tag, inventory (the layer whose definition is in use), method (the method Aplet would use), and state (installed, not installed, orphaned, hidden, upstream changed). Values of the same kind are alternatives; different kinds must all match. Choosing the hidden state shows the hidden apps, each with the pattern that hides it.
+The filter dialog (`≡` or `f`) narrows the catalog by category (shown as a tree; a category matches its subcategories too), tag, inventory (the layer whose definition is in use), method (the method Aplet would use), and state (installed, not installed, orphaned, hidden, upstream changed). Values of the same kind are alternatives; different kinds must all match. Choosing the hidden state shows the hidden apps, each with the pattern that hides it.
 
 ### Selecting and hiding
 

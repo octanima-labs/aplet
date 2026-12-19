@@ -226,6 +226,31 @@ class TestLinks:
         assert clicks == [('screen.open_url', ('https://example.org',))]
 
 
+class TestCategoryTree:
+    PATHS = ['b', 'a', 'a > y', 'a > x', 'a > x > deep', 'a > x > Deeper', 'b > z']
+
+    def test_paths_come_in_tree_order_with_rich_tree_guides(self, modules):
+        tree = tui('catalog').category_tree(self.PATHS)
+
+        assert [(path, prompt.plain) for path, prompt in tree] == [
+            ('a', 'a'),
+            ('a > x', '├── x'),
+            ('a > x > deep', '│   ├── deep'),
+            ('a > x > Deeper', '│   └── Deeper'),
+            ('a > y', '└── y'),
+            ('b', 'b'),
+            ('b > z', '└── z'),
+        ]
+        prompt = dict(tree)['a > x > deep']
+        assert [str(span.style) for span in prompt.spans] == ['dim']  # only the guides
+
+    def test_ascii_guides(self, modules):
+        tree = dict(tui('catalog').category_tree(self.PATHS, unicode=False))
+
+        assert tree['a > x > deep'].plain == '|   |-- deep'
+        assert tree['a > y'].plain == '`-- y'
+
+
 class TestDetailSections:
     def test_fields_go_to_their_section_and_unknown_keys_to_other(self, modules):
         from rich.text import Text
@@ -463,7 +488,7 @@ class TestCatalog:
                 assert apply.bottom <= dialog.bottom <= 24
                 assert dialog.bottom - apply.bottom <= 2  # border and padding, no empty rows
                 prompts = [str(option.prompt) for option in app.screen.query_one('#filter-category').options[:2]]
-                assert prompts == ['dev', '  sub00']
+                assert prompts == ['dev', '├── sub00']
                 app.screen.query_one('#filter-tag').select('tag03')
                 await pilot.pause()
                 assert str(app.screen.query_one('#filter-title-tag').render()) == 'Tag · 1'

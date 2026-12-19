@@ -324,7 +324,7 @@ Rules:
 
 ## Icons
 
-`aplet inventory list --icons` and `aplet inventory search --icons` add an `ICON` column with each app's icon. The `categories` and `tags` sections and the `category` and `tag` defaults are kept for future grouped views; listings do not use them yet.
+`aplet inventory list --icons` and `aplet inventory search --icons` add an `ICON` column with each app's icon, and the [TUI](tui.md) shows it before each app's name. Categories and tags have no icon of their own: they lend theirs to the apps that have none.
 
 Built-in icons live in `aplet/resources/icons.yml`, grouped by icon. Each group gives its `icon` to every word in `targets`; the group name is only a label:
 
@@ -342,8 +342,6 @@ Your config file can override those defaults with a nested `ICON_OVERRIDES` sect
 ICON_OVERRIDES:
   defaults:
     app: "📦"
-    category: "📁"
-    tag: "🔖"
 
   apps:
     firefox: "🦊"
@@ -366,12 +364,13 @@ Notes:
 - `keywords` are laid over the built-in words: a config keyword wins over the built-in icon of the same word, including a built-in app name.
 - A keyword matches a whole value or a word inside it (`obs` matches `obs-studio`), as written or as a plural: `passwords` matches `password`, `utilities` matches `utility`. The word as written is tried first, so `redis` keeps its own icon.
 - Unknown keys under `ICON_OVERRIDES` are ignored.
-- Blank strings disable the icon for that specific match level.
+- A blank string means "no icon" at its level and ends the lookup.
 
-Resolution order:
+Resolution order, where the first level with a match decides:
 
-- Apps: config exact app match on the name or candidate, then keywords checked against the name, the candidate, each category segment and each tag, in that order (the first value with a match decides), then the config app default, then the built-in app default.
-- Categories: config exact category match, keywords, config category default, built-in category default.
-- Tags: config exact tag match, keywords, config tag default, built-in tag default.
+1. The app: an exact `apps` match on its name or candidate, then keywords on them.
+2. Its category, one segment at a time from the most specific to the broadest: an exact `categories` match, then keywords. An app in `development > python > runtimes` tries `runtimes`, then `python`, then `development`.
+3. Its tags: an exact `tags` match, then keywords.
+4. The `app` default of your config file, then the built-in default (`📦`).
 
-When a config match resolves to `""`, Aplet stops there and leaves the label unprefixed instead of falling back to lower-priority matches.
+When a config match resolves to `""`, Aplet stops there and shows the app without an icon instead of falling back to lower levels. `defaults` accepts only `app`; other keys are ignored.

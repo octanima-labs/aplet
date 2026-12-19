@@ -54,9 +54,10 @@ class TestUtils:
 
         resolver = modules.utils.IconResolver(overrides={})
         app = type('App', (), {'name': 'demo-app', 'candidate': '', 'category': [], 'tags': []})()
+        other = type('App', (), {'name': 'other', 'candidate': '', 'category': ['browser tools'], 'tags': []})()
 
         assert resolver.app_icon(app) == 'X'
-        assert resolver.category_icon('browser tools') == 'Y'
+        assert resolver.app_icon(other) == 'Y'
 
     def test_inventory_icon_resolver_overrides_file_backed_icons(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'
@@ -77,9 +78,10 @@ class TestUtils:
             }
         )
         app = type('App', (), {'name': 'firefox', 'candidate': '', 'category': ['browser'], 'tags': []})()
+        other = type('App', (), {'name': 'other', 'candidate': '', 'category': ['browser tools'], 'tags': []})()
 
         assert resolver.app_icon(app) == 'X'
-        assert resolver.category_icon('browser tools') == 'Y'
+        assert resolver.app_icon(other) == 'Y'
 
     def test_inventory_icon_resolver_blank_exact_override_disables_icon(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'
@@ -514,7 +516,26 @@ class TestIconResolution:
     def test_exact_sections_ignore_plurals(self, resolver):
         icons = resolver(apps={'zzz': 'X'}, tags={'foo': 'Y'})
         assert icons.app_icon(_app('zzzs')) == '📦'
-        assert icons.tag_icon('foos') == '🔖'
+        assert icons.app_icon(_app('yyy', tags=['foos'])) == '📦'
+        assert icons.app_icon(_app('yyy', tags=['foo'])) == 'Y'
+
+    def test_most_specific_category_segment_wins(self, resolver):
+        assert resolver().app_icon(_app('zzz', category=['development', 'python', 'runtimes'])) == '🐍'
+        assert resolver(categories={'runtimes': 'R'}).app_icon(_app('zzz', category=['development', 'python', 'runtimes'])) == 'R'
+
+    def test_category_override_beats_its_keyword_and_the_parent(self, resolver):
+        icons = resolver(categories={'browsers': 'B', 'internet': 'I'})
+        assert icons.app_icon(_app('zzz', category=['internet', 'browsers'])) == 'B'
+        assert icons.app_icon(_app('zzz', category=['internet', 'qqq'])) == 'I'
+
+    def test_category_beats_tags_and_the_app_beats_both(self, resolver):
+        assert resolver().app_icon(_app('zzz', category=['Utilities'], tags=['games'])) == '🔧'
+        assert resolver().app_icon(_app('zzz', category=['qqq'], tags=['games'])) == '🎮'
+        assert resolver(apps={'zzz': 'A'}).app_icon(_app('zzz', category=['Utilities'], tags=['games'])) == 'A'
+
+    def test_blank_category_override_ends_the_lookup(self, resolver):
+        icons = resolver(categories={'python': ''})
+        assert icons.app_icon(_app('zzz', category=['development', 'python'], tags=['games'])) is None
 
     def test_default_icon(self, resolver):
         assert resolver().app_icon(_app('zzz')) == '📦'
