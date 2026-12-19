@@ -114,6 +114,12 @@ def host(tmp_path):
     return run
 
 
+def succeeded(result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    """Assert that the installer succeeded, showing its output otherwise."""
+    assert result.returncode == 0, f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}'
+    return result
+
+
 def installed_version(dest: Path) -> str:
     return subprocess.run([str(dest), '--version'], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -158,7 +164,7 @@ def test_pinned_version_with_leading_v(releases, host):
 def test_same_version_is_left_alone(releases, host):
     server, url = releases
     server.publish('0.3.0')
-    assert host(url).returncode == 0
+    succeeded(host(url))
     server.root.joinpath('download', 'v0.3.0', f'aplet-0.3.0-{TARGET}').unlink()
 
     result = host(url)
@@ -170,7 +176,7 @@ def test_same_version_is_left_alone(releases, host):
 def test_upgrade_removes_the_previous_runtime(releases, host):
     server, url = releases
     server.publish('0.2.0')
-    assert host(url).returncode == 0
+    succeeded(host(url))
     server.publish('0.3.0')
 
     result = host(url)
@@ -183,7 +189,7 @@ def test_upgrade_removes_the_previous_runtime(releases, host):
 def test_checksum_mismatch_keeps_the_existing_executable(releases, host):
     server, url = releases
     server.publish('0.2.0')
-    assert host(url).returncode == 0
+    succeeded(host(url))
     server.publish('0.3.0', corrupt=True)
 
     result = host(url)

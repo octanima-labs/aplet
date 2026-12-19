@@ -770,7 +770,10 @@ class TestSettingsScreens:
     def test_pins(self, modules, quiet_host):
         api = setup_catalog(
             modules, NO_BUILTIN + "VERSIONS: {ghost: '1'}\n",
-            user_apps={'nodejs': {'versions': ['20', '22'], 'default_version': '22', 'installers': {'linux': [{'cmd': ['nvm install {{app:version}}']}]}}},
+            # One installer per OS: the picker offers versions only for apps the host can install.
+            user_apps={'nodejs': {'versions': ['20', '22'], 'default_version': '22', 'installers': {
+                platform: [{'cmd': ['nvm install {{app:version}}']}] for platform in ('linux', 'macos', 'win')
+            }}},
             system="VERSIONS: {httpie: '3.2.4'}\n",
         )
 

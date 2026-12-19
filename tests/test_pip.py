@@ -1,6 +1,8 @@
+import os
 import pytest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shlex
+import types
 from types import SimpleNamespace
 
 from tests.conftest import completed
@@ -78,11 +80,16 @@ class TestPip:
     def test_install_uses_powershell_activation_on_windows(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'name', 'nt', raising=False)
+        # Only the managers module sees Windows: patching the global os.name
+        # would make pathlib build WindowsPath objects on POSIX (an error before 3.12).
+        windows_os = types.ModuleType('os')
+        windows_os.__dict__.update(vars(os))
+        windows_os.name = 'nt'
+        monkeypatch.setattr(modules.managers, 'os', windows_os)
         monkeypatch.setattr(
             modules.managers.Pip,
             '_ensure_venv',
-            classmethod(lambda cls, venv: Path('C:/venvs/demo')),
+            classmethod(lambda cls, venv: PureWindowsPath('C:/venvs/demo')),
         )
 
         modules.managers.Pip.install('PyYAML', venv='C:/venvs/demo')

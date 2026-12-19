@@ -14,7 +14,28 @@
 # Downloads made here carry no "downloaded from the internet" mark, so
 # SmartScreen does not block the unsigned executable.
 
+function Get-Sha256 {
+    # .NET instead of Get-FileHash: in Windows PowerShell 5.1, Get-FileHash is a
+    # script function that disappears when PSModulePath carries PowerShell 7
+    # modules (powershell.exe started from pwsh).
+    param([string] $Path)
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '')
+        } finally {
+            $sha.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Install-Aplet {
+    # The installer talks to a person, often through `irm | iex`: Write-Output
+    # would mix its messages into the pipeline.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'Interactive installer messages')]
     [CmdletBinding()]
     param()
 
@@ -76,7 +97,7 @@ function Install-Aplet {
         } catch {
             throw "Could not download ${downloadUrl}: $($_.Exception.Message)"
         }
-        $actual = (Get-FileHash -Path $downloaded -Algorithm SHA256).Hash
+        $actual = Get-Sha256 -Path $downloaded
         if ($actual -ne $expected) {
             throw "Checksum mismatch for $asset (expected $expected, got $actual); nothing was installed"
         }
@@ -115,4 +136,14 @@ function Install-Aplet {
     }
 }
 
-Install-Aplet
+try {
+    Install-Aplet
+} catch {
+    # Run as a file (powershell -File install.ps1): report and exit non-zero.
+    # Run through `irm | iex`: rethrow, since `exit` would close the user's window.
+    if ($PSCommandPath) {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+        exit 1
+    }
+    throw
+}
