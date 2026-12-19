@@ -111,7 +111,7 @@ books:
   targets: [zotero, calibre, book, wiki]
 bar-chart:
   icon: "📊"
-  targets: [onlyoffice, libreoffice, btop, dua, ncdu, office, spreadsheet, presentation, analytics,
+  targets: [onlyoffice, libreoffice, btop, dua, ncdu, gdu, windirstat, qdirstat, office, spreadsheet, presentation, analytics,
             analysis]
 closed-book:
   icon: "📕"

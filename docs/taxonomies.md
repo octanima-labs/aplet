@@ -49,8 +49,10 @@ development
   containers
   editors
   ide
+    java
     python
   javascript
+    libraries
     runtimes
   python
     libraries
@@ -59,13 +61,18 @@ development
   terminal
     multiplexers
   version-control
+  web
+    servers
 
 system
   desktop
     compositors
+    search
   package-management
     arch
     universal
+  utilities
+    disk-usage
 
 productivity
   notes
@@ -74,10 +81,12 @@ productivity
 
 internet
   browsers
+  messaging
 
 media
   graphics
     drawing
+  music
   video
     streaming
 

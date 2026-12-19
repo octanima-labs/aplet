@@ -827,3 +827,311 @@ apps:
       brew:
         candidate: obs
     installers:
+  lynx:
+    description: Text-only web browser for the terminal.
+    homepage: https://lynx.invisible-island.net
+    candidate: lynx
+    category: [internet, browsers]
+    tags: [cli, browser, terminal]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+  w3m:
+    description: Terminal web browser that renders tables and frames.
+    homepage: https://github.com/tats/w3m
+    candidate: w3m
+    category: [internet, browsers]
+    tags: [cli, browser, terminal]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+  google-chrome:
+    description: Google's web browser.
+    homepage: https://www.google.com/chrome/
+    # apt and dnf need Google's repository; flatpak covers them meanwhile.
+    candidate: google-chrome
+    commands: google-chrome-stable
+    category: [internet, browsers]
+    tags: [gui, browser, popular]
+    managers:
+      yay:
+      flatpak:
+        candidate: com.google.Chrome
+      brew:
+        candidate: --cask google-chrome
+      choco:
+        candidate: googlechrome
+      winget:
+        candidate: Google.Chrome
+  telegram:
+    description: Desktop client for the Telegram messaging service.
+    homepage: https://desktop.telegram.org
+    candidate: telegram-desktop
+    commands: telegram-desktop
+    category: [internet, messaging]
+    tags: [gui, desktop, chat]
+    managers:
+      apt:
+      pacman:
+      zypper:
+      flatpak:
+        candidate: org.telegram.desktop
+      snap:
+      brew:
+        candidate: --cask telegram-desktop
+      choco:
+        candidate: telegram
+      winget:
+        candidate: Telegram.TelegramDesktop
+  whatsapp:
+    description: WhatsApp messaging client; ZapZap, an unofficial client, on Linux.
+    homepage: https://www.whatsapp.com/download
+    # WhatsApp has no official Linux client: yay and flatpak install ZapZap
+    # (https://github.com/rafatosta/zapzap), which wraps WhatsApp Web.
+    candidate: zapzap
+    category: [internet, messaging]
+    tags: [gui, desktop, chat]
+    managers:
+      yay:
+      flatpak:
+        candidate: com.rtosta.zapzap
+      brew:
+        candidate: --cask whatsapp
+      winget:
+        candidate: 9NKSQGP7F2NH
+        source: msstore
+  spotify:
+    description: Music streaming client.
+    homepage: https://www.spotify.com/download/
+    # On Arch, the official repository's spotify-launcher downloads the
+    # official client; its command is spotify-launcher.
+    candidate: spotify
+    category: [media, music]
+    tags: [gui, desktop, streaming]
+    managers:
+      pacman:
+        candidate: spotify-launcher
+      flatpak:
+        candidate: com.spotify.Client
+      snap:
+      brew:
+        candidate: --cask spotify
+      choco:
+      winget:
+        candidate: Spotify.Spotify
+  tree:
+    description: Lists the contents of directories as a tree.
+    homepage: https://oldmanprogrammer.net/source.php?dir=projects/tree
+    candidate: tree
+    category: [development, terminal, viewers]
+    tags: [cli, files]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+  dsearch:
+    description: Indexed filesystem search service with fuzzy matching, used by DankMaterialShell's launcher.
+    homepage: https://github.com/duxlabs-dev/dux-search
+    # The AUR package also installs the systemd user unit that the
+    # post-install enables; the bare release binary ships without it.
+    candidate: dux-search-bin
+    commands: dsearch
+    category: [system, desktop, search]
+    tags: [cli, search, files]
+    managers:
+      yay:
+    post_install:
+      linux:
+      - cmd:
+        - systemctl --user enable --now dsearch.service
+  hatch:
+    description: Modern, extensible Python project manager.
+    homepage: https://hatch.pypa.io
+    candidate: hatch
+    category: [development, python, tooling]
+    tags: [python, cli, package-management]
+    preference:
+      - pipx
+    managers:
+      pipx:
+      pacman:
+        candidate: python-hatch
+      brew:
+    dependencies: ['pipx']
+  playwright:
+    description: Python library to automate Chromium, Firefox and WebKit browsers.
+    homepage: https://playwright.dev/python/
+    # Browsers are downloaded separately: run 'playwright install'.
+    candidate: playwright
+    category: [development, python, libraries]
+    tags: [python, testing, browser]
+    managers:
+      pip:
+      pacman:
+        candidate: python-playwright
+  playwright-node:
+    description: Node.js library and test runner to automate Chromium, Firefox and WebKit browsers.
+    homepage: https://playwright.dev
+    # Browsers are downloaded separately: run 'npx playwright install'.
+    candidate: playwright
+    commands: playwright
+    category: [development, javascript, libraries]
+    tags: [javascript, testing, browser]
+    managers:
+      npm:
+    dependencies: ['nodejs']
+  github-cli:
+    description: GitHub's official command-line tool.
+    homepage: https://cli.github.com
+    candidate: gh
+    commands: gh
+    category: [development, version-control]
+    tags: [cli, git]
+    managers:
+      apt:
+      pacman:
+        candidate: github-cli
+      dnf:
+      zypper:
+      brew:
+      choco:
+      winget:
+        candidate: GitHub.cli
+      gitnest:
+        candidate: github/cli/cli
+        links: [gh]
+  caddy:
+    description: Web server with automatic HTTPS.
+    homepage: https://caddyserver.com
+    # Debian and Ubuntu package an old release; upstream's apt repository is not set up here.
+    candidate: caddy
+    category: [development, web, servers]
+    tags: [cli, http, devops]
+    managers:
+      pacman:
+      dnf:
+      brew:
+      scoop:
+      choco:
+      winget:
+        candidate: CaddyServer.Caddy
+  intellij-idea:
+    description: JetBrains IDE for Java and Kotlin.
+    homepage: https://www.jetbrains.com/idea/
+    # Arch and Flathub build the open-source edition. libcanberra silences the
+    # canberra-gtk-module warning at startup.
+    candidate: intellij-idea
+    commands: idea
+    category: [development, ide, java]
+    tags: [gui, java, jetbrains]
+    managers:
+      pacman:
+        candidate: intellij-idea-oss libcanberra
+      flatpak:
+        candidate: com.jetbrains.IntelliJ-IDEA-Community
+      brew:
+        candidate: --cask intellij-idea
+      winget:
+        candidate: JetBrains.IntelliJIDEA
+  rscode:
+    description: Visual Studio Code rebuilt in Rust, compatible with VS Code settings and extensions.
+    homepage: https://github.com/rokartur/rscode
+    candidate: rscode
+    category: [development, editors]
+    tags: [gui, editor]
+    managers:
+      gitnest:
+        candidate: github/rokartur/rscode
+        # Linux: the AppImage, not the tarball. Windows: the portable zip.
+        asset_name: ['^tar.gz']
+        links: [rscode]
+  obsidian:
+    description: Markdown knowledge base that links notes stored as local files.
+    homepage: https://obsidian.md
+    candidate: obsidian
+    category: [productivity, notes]
+    tags: [gui, markdown]
+    managers:
+      pacman:
+      flatpak:
+        candidate: md.obsidian.Obsidian
+      snap:
+        classic: true
+      brew:
+        candidate: --cask obsidian
+      choco:
+      winget:
+        candidate: Obsidian.Obsidian
+      gitnest:
+        candidate: github/obsidianmd/obsidian-releases
+        # Linux: the AppImage, not the tarball or the app.asar update.
+        asset_name: ['^tar.gz', '^asar']
+        links: [obsidian]
+        # Windows: the release .exe is the setup, run per user without questions.
+        windows_installer:
+          asset: '*.exe'
+          args: /S /currentuser
+          program: Obsidian
+  # Disk usage analyzers. WinDirStat is Windows only; QDirStat, from the same
+  # KDirStat lineage, is its Linux and macOS counterpart.
+  windirstat:
+    description: Disk usage viewer with a treemap of files and directories.
+    homepage: https://windirstat.net
+    candidate: windirstat
+    category: [system, utilities, disk-usage]
+    tags: [gui, desktop, files]
+    managers:
+      scoop:
+        bucket_name: extras
+        candidate: extras/windirstat
+      choco:
+      winget:
+        candidate: WinDirStat.WinDirStat
+  qdirstat:
+    description: Disk usage viewer with a treemap of files and directories.
+    homepage: https://github.com/shundhammer/qdirstat
+    candidate: qdirstat
+    category: [system, utilities, disk-usage]
+    tags: [gui, desktop, files]
+    managers:
+      apt:
+      yay:
+      dnf:
+      zypper:
+      brew:
+        candidate: --cask qdirstat
+  ncdu:
+    description: Disk usage analyzer with an ncurses interface.
+    homepage: https://dev.yorhel.nl/ncdu
+    candidate: ncdu
+    category: [system, utilities, disk-usage]
+    tags: [cli, tui, files]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      zypper:
+      brew:
+  gdu:
+    description: Fast disk usage analyzer with a terminal interface, tuned for SSDs.
+    homepage: https://github.com/dundee/gdu
+    # Debian packages it from trixie on.
+    candidate: gdu
+    category: [system, utilities, disk-usage]
+    tags: [cli, tui, files]
+    managers:
+      apt:
+      pacman:
+      dnf:
+      brew:
+      scoop:
+      winget:
+        candidate: dundee.gdu

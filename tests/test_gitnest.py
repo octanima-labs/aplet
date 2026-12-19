@@ -649,11 +649,12 @@ class TestBundledInventory:
         entries = {app.name: app.managers['gitnest'] for app in api.apps if 'gitnest' in app.managers}
 
         assert 'skip' not in caplog.text.lower()
-        assert set(entries) == {'joplin', 'opencode', 'ripgrep', 'fd', 'bat', 'lazygit', 'fzf'}
+        assert set(entries) == {'joplin', 'opencode', 'ripgrep', 'fd', 'bat', 'lazygit', 'fzf', 'github-cli', 'rscode', 'obsidian'}
         assert all(entry.get('links') for entry in entries.values())
         assert {name: entry['links'] for name, entry in entries.items()} == {
             'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd'],
-            'bat': ['bat'], 'lazygit': ['lazygit'], 'fzf': ['fzf'],
+            'bat': ['bat'], 'lazygit': ['lazygit'], 'fzf': ['fzf'], 'github-cli': ['gh'], 'rscode': ['rscode'],
+            'obsidian': ['obsidian'],
         }
 
     def test_native_managers_and_pypi_rule(self, modules):
