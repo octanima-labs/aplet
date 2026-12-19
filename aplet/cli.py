@@ -294,6 +294,12 @@ def cli_parser() -> ArgumentParser:
         ),
         formatter_class=RawDescriptionHelpFormatter,
     )
+    parser.add_argument(
+        '--version',
+        action='version',
+        version=ut.aplet_version() or 'unknown',
+        help='print the Aplet version and exit',
+    )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument(
         '-v',
@@ -1461,6 +1467,7 @@ def _open_tui(parser: ArgumentParser, args) -> int:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    ut.detach_launcher_environment()
     parser = cli_parser()
     ARGS = parser.parse_args(argv)
     if ARGS.cmd is None:

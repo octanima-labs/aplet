@@ -24,6 +24,55 @@ from .patterns import parse_pattern
 PACKAGE_DIR: Path = Path(__file__).parent
 RESOURCE_DIR: Path = PACKAGE_DIR / 'resources'
 LOG_FILE_NAME = 'aplet.log'
+#: Variables the standalone launcher (PyApp) sets for Aplet itself. ``PYAPP``
+#: holds the executable's location; commands Aplet runs never see them.
+LAUNCHER_ENV_VARS: tuple[str, ...] = ('PYAPP', 'PYAPP_COMMAND_NAME')
+_launcher_executable: Path | None = None
+
+
+def aplet_version() -> str | None:
+    """Return the installed Aplet version, or ``None`` when Aplet runs from an uninstalled source tree."""
+    from importlib import metadata
+
+    try:
+        return metadata.version('aplet')
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _executable_from(value: str | None) -> Path | None:
+    if not value:
+        return None
+    candidate = Path(value)
+    return candidate if candidate.is_file() else None
+
+
+def standalone_executable() -> Path | None:
+    """Return the standalone executable that started Aplet, or ``None`` for a Python package installation.
+
+    The standalone launcher names its own location in the ``PYAPP``
+    environment variable. :func:`detach_launcher_environment` remembers that
+    location before removing the variable, so the answer stays the same after it.
+    """
+    if _launcher_executable is not None:
+        return _launcher_executable
+    return _executable_from(os.environ.get('PYAPP'))
+
+
+def detach_launcher_environment() -> None:
+    """Remove the standalone launcher's variables (:data:`LAUNCHER_ENV_VARS`) from this process's environment.
+
+    Every command Aplet runs inherits the environment, so after this call
+    those commands see the user's environment as if Aplet were a Python
+    package; tools that are themselves standalone executables (such as Hatch)
+    then behave as when the user runs them. The executable's location stays
+    available through :func:`standalone_executable`. Call it once at startup,
+    before running any command.
+    """
+    global _launcher_executable
+    _launcher_executable = standalone_executable()
+    for name in LAUNCHER_ENV_VARS:
+        os.environ.pop(name, None)
 
 
 def log_dir() -> Path:

@@ -83,6 +83,27 @@ class TestCLI:
         assert add_args.force is True
         assert add_args.source == 'item.yml'
 
+    def test_version_prints_the_installed_version(self, modules, monkeypatch, capsys):
+        monkeypatch.setattr(modules.utils, 'aplet_version', lambda: '0.2.0')
+
+        with pytest.raises(SystemExit) as exit_info:
+            modules.main.main(['--version'])
+
+        assert exit_info.value.code == 0
+        assert capsys.readouterr().out.strip() == '0.2.0'
+
+    def test_main_detaches_the_launcher_environment(self, modules, monkeypatch, tmp_path, capsys):
+        executable = tmp_path.joinpath('aplet')
+        executable.write_text('')
+        monkeypatch.setenv('PYAPP', str(executable))
+        monkeypatch.setenv('PYAPP_COMMAND_NAME', 'self')
+
+        assert modules.main.main(['conf', '-r']) == 0
+
+        assert 'PYAPP' not in modules.utils.os.environ
+        assert 'PYAPP_COMMAND_NAME' not in modules.utils.os.environ
+        assert modules.utils.standalone_executable() == executable
+
     def test_main_conf_read_only_prints_effective_settings(self, modules, monkeypatch, capsys):
         monkeypatch.setattr(sys, 'argv', ['aplet', 'conf', '-r'])
 

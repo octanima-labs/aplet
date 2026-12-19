@@ -8,6 +8,32 @@ Aplet is a customizable application inventory. It allows you to install/uninstal
 
 Available applications are declared in a YAML inventory. When the user run `install`, aplet detects available package managers on the current host, chooses an installation method by preference order and executes it. 
 
+## Install
+
+Aplet ships as a single executable that needs no Python, so it can be the first thing you install on a fresh machine.
+
+Linux (x86_64, aarch64) and macOS (Apple silicon):
+
+```bash
+curl -LsSf https://octanima-labs.github.io/aplet/install.sh | sh
+```
+
+Windows (x86_64; ARM64 runs it under emulation), in PowerShell:
+
+```powershell
+irm https://octanima-labs.github.io/aplet/install.ps1 | iex
+```
+
+The executables are not code-signed. Install them from the command line as shown: files downloaded through a browser are blocked by macOS Gatekeeper and flagged by Windows SmartScreen. Re-run the same command to upgrade.
+
+With Python 3.11 or later, Aplet is also on PyPI:
+
+```bash
+pipx install aplet
+```
+
+See [Getting Started](https://octanima-labs.github.io/aplet/getting-started.html) for pinned versions, custom locations, verifying downloads, and uninstalling.
+
 ## Documentation
 
 Full documentation is published with GitHub Pages:

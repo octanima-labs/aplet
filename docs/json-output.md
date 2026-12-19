@@ -95,7 +95,7 @@ See [Showing Apps](cli.md#showing-apps).
 
 ## Info
 
-`aplet info --json` puts the report sections `system`, `platform`, `package_managers`, and `aplet` in `result`, with `log` set to `null`. See [Info](cli.md#info).
+`aplet info --json` puts the report sections `system`, `platform`, `package_managers`, and `aplet` in `result`, with `log` set to `null`. `result.aplet.installation` is `standalone` or `python`, `result.aplet.executable` is the standalone executable's location or `null`, and `result.system.python.bundled` tells whether the standalone executable's own Python runs Aplet. See [Info](cli.md#info).
 
 ## Doctor
 

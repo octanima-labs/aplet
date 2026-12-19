@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Build the standalone Aplet executable for one target.
+
+The executable is a PyApp launcher that embeds a prebuilt runtime: a
+python-build-standalone CPython with Aplet and the exact dependencies of
+``requirements/standalone.txt`` already installed. At runtime it unpacks that
+runtime once and runs ``python -I -m aplet``; it never downloads or installs
+anything, so it works offline and matches what the release tested.
+
+Usage (on a runner of the target's own OS and architecture)::
+
+    python scripts/build-standalone --target x86_64-unknown-linux-musl \\
+        --wheel dist/aplet-0.2.0-py3-none-any.whl --out dist/standalone
+
+Requirements: Python 3.11+, network access to GitHub and PyPI, and a Rust
+toolchain with the target installed (``rustup target add <target>``). Linux
+musl targets also need ``musl-gcc`` (Debian/Ubuntu package ``musl-tools``).
+
+The upstream inputs (python-build-standalone archives and the PyApp source)
+are pinned by version and SHA-256 below; bumping them is an explicit commit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LOCK_FILE = REPO_ROOT.joinpath('requirements', 'standalone.txt')
+
+PYTHON_VERSION = '3.14'
+PBS_RELEASE = '20261215'
+PBS_CPYTHON = '3.14.11'
+PBS_URL = 'https://github.com/astral-sh/python-build-standalone/releases/download/{release}/{name}'
+
+PYAPP_VERSION = '0.31.0'
+PYAPP_SOURCE_URL = f'https://github.com/ofek/pyapp/releases/download/v{PYAPP_VERSION}/source.tar.gz'
+PYAPP_SOURCE_SHA256 = '16bc883dd936584eef8d0d838feef3e839c340f201f36cc05eb810f29df92c22'
+
+
+@dataclass(frozen=True)
+class Target:
+    """A release target: the Rust triple of the launcher and the CPython archive it embeds."""
+
+    rust: str
+    pbs_triple: str
+    pbs_sha256: str
+    windows: bool = False
+
+    @property
+    def pbs_name(self) -> str:
+        return f'cpython-{PBS_CPYTHON}+{PBS_RELEASE}-{self.pbs_triple}-install_only_stripped.tar.gz'
+
+    @property
+    def musl(self) -> bool:
+        return self.rust.endswith('-linux-musl')
+
+
+TARGETS = {
+    target.rust: target
+    for target in (
+        # The Linux launchers are static musl binaries, so they run on any
+        # distribution; the embedded CPython is glibc-based (needs glibc 2.17)
+        # and, on x86_64, built for x86-64-v2 (no AVX/AVX2 needed).
+        Target(
+            'x86_64-unknown-linux-musl',
+            'x86_64_v2-unknown-linux-gnu',
+            'f2f5cc5236b9e40415db6e5702dc6bcecca684eb34bcb101b8d26775bc17c8e3',
+        ),
+        Target(
+            'aarch64-unknown-linux-musl',
+            'aarch64-unknown-linux-gnu',
+            '0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758',
+        ),
+        Target(
+            'aarch64-apple-darwin',
+            'aarch64-apple-darwin',
+            '31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c',
+        ),
+        Target(
+            'x86_64-pc-windows-msvc',
+            'x86_64-pc-windows-msvc',
+            '2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d',
+            windows=True,
+        ),
+    )
+}
+
+
+def log(message: str) -> None:
+    print(f'[build-standalone] {message}', flush=True)
+
+
+def run(args: list[str | Path], **kwargs) -> None:
+    log('$ ' + ' '.join(str(arg) for arg in args))
+    subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url: str, destination: Path, expected_sha256: str) -> Path:
+    """Download ``url`` to ``destination`` (reusing a verified copy) and check its SHA-256."""
+    if destination.exists() and sha256(destination) == expected_sha256:
+        log(f'Using cached {destination.name}')
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    log(f'Downloading {url}')
+    partial = destination.with_name(destination.name + '.part')
+    with urllib.request.urlopen(url) as response, partial.open('wb') as handle:
+        shutil.copyfileobj(response, handle)
+    actual = sha256(partial)
+    if actual != expected_sha256:
+        partial.unlink()
+        raise SystemExit(f'error: {url} has SHA-256 {actual}, expected {expected_sha256}')
+    partial.replace(destination)
+    return destination
+
+
+def extract(archive: Path, destination: Path) -> None:
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
+    with tarfile.open(archive) as tar:
+        tar.extractall(destination, filter='tar')
+
+
+def wheel_version(wheel: Path) -> str:
+    """Return the version from a wheel file name (``aplet-0.2.0-py3-none-any.whl``)."""
+    parts = wheel.name.split('-')
+    if len(parts) < 5 or parts[0] != 'aplet' or wheel.suffix != '.whl':
+        raise SystemExit(f'error: {wheel} is not an Aplet wheel')
+    return parts[1]
+
+
+def build_runtime(target: Target, wheel: Path, work: Path) -> Path:
+    """Install the lock and the wheel into a fresh CPython and repack it; return the archive."""
+    archive = download(
+        PBS_URL.format(release=PBS_RELEASE, name=target.pbs_name),
+        work.joinpath('downloads', target.pbs_name),
+        target.pbs_sha256,
+    )
+    runtime_root = work.joinpath('runtime', target.rust)
+    extract(archive, runtime_root)
+    python_dir = runtime_root.joinpath('python')
+    python = python_dir.joinpath('python.exe') if target.windows else python_dir.joinpath('bin', 'python3')
+
+    pip = [python, '-I', '-m', 'pip', 'install', '--no-deps', '--only-binary', ':all:',
+           '--disable-pip-version-check', '--no-input', '--no-cache-dir']
+    run([*pip, '--require-hashes', '-r', LOCK_FILE])
+    run([*pip, wheel])
+    # pip is only needed to build the runtime; the executable never installs anything.
+    run([python, '-I', '-m', 'pip', 'uninstall', '--yes', '--disable-pip-version-check', 'pip'])
+    run([python, '-I', '-c', 'import aplet.cli, textual, yaml, ruamel.yaml'])
+
+    packed = work.joinpath(f'runtime-{target.rust}.tar.gz')
+    log(f'Packing {packed.name}')
+    with tarfile.open(packed, 'w:gz', compresslevel=9) as tar:
+        tar.add(python_dir, arcname='python', filter=_normalize_entry)
+    return packed
+
+
+def _normalize_entry(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    info.uid = info.gid = 0
+    info.uname = info.gname = ''
+    return info
+
+
+def build_launcher(target: Target, runtime: Path, version: str, work: Path, out: Path) -> Path:
+    """Build the PyApp launcher that embeds ``runtime``; return the executable."""
+    source_archive = download(PYAPP_SOURCE_URL, work.joinpath('downloads', f'pyapp-{PYAPP_VERSION}.tar.gz'),
+                              PYAPP_SOURCE_SHA256)
+    source_root = work.joinpath('pyapp')
+    extract(source_archive, source_root)
+    source = next(path for path in source_root.iterdir() if path.is_dir())
+    # PyApp embeds files that live inside its own tree.
+    embedded = source.joinpath('aplet-runtime.tar.gz')
+    shutil.copyfile(runtime, embedded)
+
+    # A custom distribution needs explicit interpreter and site-packages paths
+    # (relative to the archive root, whose top-level directory is ``python``).
+    if target.windows:
+        python_path, site_packages = r'python\python.exe', r'python\Lib\site-packages'
+    else:
+        python_path, site_packages = 'python/bin/python3', f'python/lib/python{PYTHON_VERSION}/site-packages'
+    env = dict(os.environ)
+    env.update({
+        'PYAPP_PROJECT_NAME': 'aplet',
+        'PYAPP_PROJECT_VERSION': version,
+        'PYAPP_PYTHON_VERSION': PYTHON_VERSION,
+        'PYAPP_DISTRIBUTION_PATH': str(embedded),
+        'PYAPP_DISTRIBUTION_PYTHON_PATH': python_path,
+        'PYAPP_DISTRIBUTION_SITE_PACKAGES_PATH': site_packages,
+        'PYAPP_SKIP_INSTALL': '1',
+        'PYAPP_FULL_ISOLATION': '1',
+        'PYAPP_EXEC_MODULE': 'aplet',
+        'PYAPP_PASS_LOCATION': '1',
+    })
+    if target.musl:
+        env.setdefault(f"CC_{target.rust.replace('-', '_')}", 'musl-gcc')
+    target_dir = work.joinpath('cargo-target')
+    run(['cargo', 'build', '--release', '--locked', '--target', target.rust, '--target-dir', target_dir],
+        cwd=source, env=env)
+
+    suffix = '.exe' if target.windows else ''
+    built = target_dir.joinpath(target.rust, 'release', f'pyapp{suffix}')
+    out.mkdir(parents=True, exist_ok=True)
+    executable = out.joinpath(f'aplet-{version}-{target.rust}{suffix}')
+    shutil.copyfile(built, executable)
+    if not target.windows:
+        executable.chmod(0o755)
+    return executable
+
+
+def host_target() -> str | None:
+    """Return the release target matching this machine, if any."""
+    system, machine = platform.system(), platform.machine().lower()
+    arch = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}.get(machine)
+    candidates = {
+        ('Linux', 'x86_64'): 'x86_64-unknown-linux-musl',
+        ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl',
+        ('Darwin', 'aarch64'): 'aarch64-apple-darwin',
+        ('Windows', 'x86_64'): 'x86_64-pc-windows-msvc',
+    }
+    return candidates.get((system, arch))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--target', choices=sorted(TARGETS), default=host_target(),
+                        help='release target (default: this machine)')
+    parser.add_argument('--wheel', type=Path, required=True, help='Aplet wheel to bundle')
+    parser.add_argument('--out', type=Path, default=REPO_ROOT.joinpath('dist', 'standalone'),
+                        help='output directory (default: dist/standalone)')
+    parser.add_argument('--work-dir', type=Path, default=REPO_ROOT.joinpath('build', 'standalone'),
+                        help='download cache and scratch directory (default: build/standalone)')
+    args = parser.parse_args(argv)
+    if args.target is None:
+        parser.error('this machine matches no release target; pass --target')
+
+    target = TARGETS[args.target]
+    wheel = args.wheel.resolve()
+    version = wheel_version(wheel)
+    work = args.work_dir.resolve()
+    runtime = build_runtime(target, wheel, work)
+    executable = build_launcher(target, runtime, version, work, args.out.resolve())
+    size_mb = executable.stat().st_size / 1_000_000
+    log(f'Built {executable} ({size_mb:.1f} MB)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

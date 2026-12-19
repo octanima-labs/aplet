@@ -56,3 +56,49 @@ scripts/docker-integration dnf pacman
 ```
 
 Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, and `pacman`. The tests call the manager classes directly and verify real package install, installed-state query, uninstall, repo listing, and GPG listing against disposable containers.
+
+## Continuous Integration
+
+`.github/workflows/tests.yml` runs on every push to `main` and every pull request:
+
+- the test suite on Linux, macOS, and Windows with Python 3.11 and 3.14;
+- `scripts/lock-standalone --check`, which fails when `requirements/standalone.txt` no longer matches `pyproject.toml`;
+- ShellCheck and PSScriptAnalyzer on the installers, and the `tests/installers` behavior tests.
+
+## Dependency Lock
+
+The standalone executables bundle the exact dependencies pinned, with hashes, in `requirements/standalone.txt`. The PyPI packages keep the open ranges of `pyproject.toml`. After changing dependencies in `pyproject.toml`, regenerate the lock (requires [uv](https://docs.astral.sh/uv/)) and commit both files together:
+
+```bash
+scripts/lock-standalone                            # after editing pyproject.toml
+scripts/lock-standalone --upgrade-package rich     # move one pin
+scripts/lock-standalone --upgrade                  # move every pin
+```
+
+## Standalone Executables
+
+`scripts/build-standalone` builds the executable for one target on a machine of that target's OS and architecture. It downloads a pinned python-build-standalone CPython, installs the lock and the Aplet wheel into it, and embeds the result in a pinned [PyApp](https://ofek.dev/pyapp/) launcher. It needs a Rust toolchain with the target added and, for the Linux musl targets, `musl-gcc` (`musl-tools`):
+
+```bash
+python -m build --wheel
+python scripts/build-standalone --wheel dist/aplet-*.whl             # this machine's target
+EXE=dist/standalone/aplet-X.Y.Z-TARGET VERSION=X.Y.Z sh scripts/smoke-standalone
+```
+
+The pinned CPython and PyApp versions and their SHA-256 digests live at the top of `scripts/build-standalone`; bump them there.
+
+## Releasing
+
+1. Set the new version in `pyproject.toml` and commit.
+2. Optionally dry-run: start the **Release** workflow by hand with `publish` off. It builds, tests, and smoke-tests everything and leaves a draft GitHub Release; download its assets to check them, then delete the draft.
+3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+The tag runs `.github/workflows/release.yml`:
+
+1. It checks that the tag matches the `pyproject.toml` version and runs the test suite.
+2. It builds the wheel and sdist, then one executable per target on native runners, each smoke-tested offline: Linux in a Rocky Linux 8 container without network, macOS and Windows behind a dead proxy.
+3. It creates a draft GitHub Release with the executables, `SHA256SUMS`, and build provenance attestations.
+4. It publishes the wheel and sdist to PyPI through trusted publishing (environment `pypi`).
+5. It makes the release public; the installers then pick it up as the latest.
+
+A failure in any step before PyPI publishes nothing public. To roll back a published release, delete the GitHub Release (the installers fall back to the previous one) and yank the version on PyPI.

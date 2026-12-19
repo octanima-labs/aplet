@@ -26,12 +26,14 @@ source_suffix = {
     '.md': 'markdown',
 }
 master_doc = 'index'
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
+exclude_patterns = ['_build', '_extra', 'Thumbs.db', '.DS_Store']
 templates_path = ['_templates']
 
 html_theme = 'pydata_sphinx_theme'
 html_title = 'Aplet'
 html_static_path = ['_static']
+# Copied to the site root: the one-line installers (install.sh, install.ps1).
+html_extra_path = ['_extra']
 html_css_files = ['aplet-logo.css']
 html_sidebars = {
     '**': [],

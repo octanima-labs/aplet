@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Regenerate requirements/standalone.txt, the pinned and hashed dependency lock
+# bundled into the standalone executables (CPython 3.14, every target).
+#
+# Usage:
+#   scripts/lock-standalone           # rewrite the lock
+#   scripts/lock-standalone --check   # exit 1 when the lock is out of date
+#
+# Requires uv. Upgrades happen only when asked: pass extra uv options after
+# the mode, e.g. `scripts/lock-standalone --upgrade` or `--upgrade-package rich`.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+LOCK="requirements/standalone.txt"
+PYTHON_VERSION="3.14"
+
+check=0
+if [[ "${1:-}" == "--check" ]]; then
+  check=1
+  shift
+fi
+
+cd "$REPO_ROOT"
+mkdir -p "$(dirname "$LOCK")"
+
+compile() {
+  uv pip compile pyproject.toml \
+    --universal \
+    --python-version "$PYTHON_VERSION" \
+    --generate-hashes \
+    --quiet \
+    --custom-compile-command "scripts/lock-standalone" \
+    "$@"
+}
+
+if ((check)); then
+  if [[ ! -f "$LOCK" ]]; then
+    echo "error: $LOCK is missing; run scripts/lock-standalone" >&2
+    exit 1
+  fi
+  # Resolve against the current lock so only pyproject.toml changes can move pins.
+  fresh="$(mktemp)"
+  trap 'rm -f "$fresh"' EXIT
+  cp "$LOCK" "$fresh"
+  compile --output-file "$fresh" "$@"
+  if ! diff -u "$LOCK" "$fresh"; then
+    echo "error: $LOCK is out of date with pyproject.toml; run scripts/lock-standalone and commit the result" >&2
+    exit 1
+  fi
+  echo "$LOCK is up to date"
+else
+  compile --output-file "$LOCK" "$@"
+  echo "Wrote $LOCK"
+fi

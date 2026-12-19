@@ -13,7 +13,6 @@ from collections.abc import Callable, Iterable
 from . import elevation
 from . import session
 from . import session_log
-from . import sysinfo
 from . import utils as ut
 from .outcomes import RunResult
 
@@ -83,7 +82,7 @@ def execute(
             session.emit(session.RunStarted(
                 command=command,
                 argv=session_log.argv() if argv is None else tuple(argv),
-                version=sysinfo._aplet_version() or 'unknown',
+                version=ut.aplet_version() or 'unknown',
                 platform_tokens=session_log.platform_tokens(),
                 admin=session_log.is_admin(),
                 origin=origin,

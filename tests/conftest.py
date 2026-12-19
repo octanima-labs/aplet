@@ -22,6 +22,11 @@ def isolate_config_dirs(monkeypatch, tmp_path):
     monkeypatch.setenv('XDG_CONFIG_DIRS', str(tmp_path.joinpath('etc', 'xdg')))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path.joinpath('AppData', 'Local')))
     monkeypatch.setenv('PROGRAMDATA', str(tmp_path.joinpath('ProgramData')))
+    # On Windows, platformdirs asks the Win32 API for known folders and ignores
+    # LOCALAPPDATA and PROGRAMDATA; its WIN_PD_OVERRIDE_* variables take precedence.
+    monkeypatch.setenv('WIN_PD_OVERRIDE_LOCAL_APPDATA', str(tmp_path.joinpath('AppData', 'Local')))
+    monkeypatch.setenv('WIN_PD_OVERRIDE_APPDATA', str(tmp_path.joinpath('AppData', 'Roaming')))
+    monkeypatch.setenv('WIN_PD_OVERRIDE_COMMON_APPDATA', str(tmp_path.joinpath('ProgramData')))
     # Session and diagnostic logs stay inside the test directory.
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path.joinpath('.local', 'state')))
 

@@ -8,7 +8,6 @@ for humans. Collection never raises: values that cannot be determined are
 home directory are reported relative to ``~``.
 """
 
-from importlib import metadata
 from pathlib import Path
 import os
 import platform
@@ -84,6 +83,7 @@ def _distribution(system: str) -> tuple[str | None, str | None]:
 def _system_section() -> dict:
     system = platform.system() or None
     distribution, version = _distribution(system or '')
+    bundled = ut.standalone_executable() is not None
     return {
         'os': system,
         'distribution': distribution,
@@ -94,7 +94,8 @@ def _system_section() -> dict:
         'python': {
             'version': platform.python_version(),
             'executable': _mask_path(sys.executable) if sys.executable else None,
-            'virtualenv': _in_virtualenv(),
+            'virtualenv': not bundled and _in_virtualenv(),
+            'bundled': bundled,
         },
         'privileges': {'admin': _is_admin(), 'sudo': _sudo_available()},
     }
@@ -218,20 +219,16 @@ def _config_status() -> str:
     return 'ok' if ut.Config.FILE.exists() else 'missing'
 
 
-def _aplet_version() -> str | None:
-    try:
-        return metadata.version('aplet')
-    except metadata.PackageNotFoundError:
-        return None
-
-
 def _file_entry(path: Path) -> dict:
     return {'path': _mask_path(path), 'exists': path.exists()}
 
 
 def _aplet_section(config_status: str) -> dict:
+    executable = ut.standalone_executable()
     return {
-        'version': _aplet_version(),
+        'version': ut.aplet_version(),
+        'installation': 'standalone' if executable is not None else 'python',
+        'executable': _mask_path(executable),
         'config': {'path': _mask_path(ut.Config.FILE), 'status': config_status},
         'user_inventory': _file_entry(ut.Config.user_inventory_path()),
         'state': _file_entry(state.default_state_path()),
@@ -261,13 +258,18 @@ def collect_info(include_versions: bool = False) -> dict:
         ``package_managers``, and ``aplet`` (the ``result`` of the
         ``aplet info --json`` envelope, see :mod:`aplet.jsonout`). Values
         that cannot be determined are ``None``. The inventory is never loaded.
+        ``aplet.installation`` is ``standalone`` when the standalone
+        executable runs Aplet (``aplet.executable`` is then its location and
+        ``system.python.bundled`` is true; a bundled interpreter is never
+        reported as a virtual environment) and ``python`` otherwise, with
+        ``aplet.executable`` ``None``.
     """
     config_status = _safe('config', lambda: {'status': _config_status()}, {'status': 'invalid'})['status']
     return {
         'system': _safe('system', _system_section, {
             'os': None, 'distribution': None, 'version': None, 'kernel': None,
             'architecture': None, 'wsl': None,
-            'python': {'version': None, 'executable': None, 'virtualenv': None},
+            'python': {'version': None, 'executable': None, 'virtualenv': None, 'bundled': None},
             'privileges': {'admin': None, 'sudo': None},
         }),
         'platform': _safe('platform', _platform_section, {'install_tokens': [], 'os_release': None}),
@@ -279,6 +281,8 @@ def collect_info(include_versions: bool = False) -> dict:
         ),
         'aplet': _safe('aplet', _aplet_section, {
             'version': None,
+            'installation': None,
+            'executable': None,
             'config': {'path': None, 'status': config_status},
             'user_inventory': {'path': None, 'exists': None},
             'state': {'path': None, 'exists': None},
@@ -315,7 +319,8 @@ def _system_rows(system: dict) -> list[tuple[str, str]]:
         distribution += f" {system['version']}"
     python = system['python']
     python_label = _value(python['version'])
-    details = [value for value in (python['executable'], 'virtualenv' if python['virtualenv'] else None) if value]
+    flags = ('bundled' if python.get('bundled') else None, 'virtualenv' if python['virtualenv'] else None)
+    details = [value for value in (python['executable'], *flags) if value]
     if details:
         python_label += f" ({', '.join(details)})"
     return [
@@ -376,8 +381,12 @@ def _aplet_rows(aplet: dict) -> list[tuple[str, str]]:
             label += ' (not created yet)'
         return label
 
+    installation = _value(aplet.get('installation'))
+    if aplet.get('executable'):
+        installation += f" ({aplet['executable']})"
     return [
         ('Version', _value(aplet['version'])),
+        ('Installation', installation),
         ('Config', config_label),
         ('User inventory', file_label(aplet['user_inventory'])),
         ('State', file_label(aplet['state'])),

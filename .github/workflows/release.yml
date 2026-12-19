@@ -1,0 +1,241 @@
+name: Release
+
+# A tag `vX.Y.Z` builds, tests, and publishes release X.Y.Z: the standalone
+# executables and SHA256SUMS on a GitHub Release, and the wheel and sdist on
+# PyPI. Nothing is public until every step before it has passed; PyPI, the only
+# irreversible step, runs after the draft release holds every asset.
+#
+# A manual run (workflow_dispatch) with `publish: false` is a dry run: it
+# builds, tests, and smoke-tests everything and leaves a draft GitHub Release
+# for inspection, without touching PyPI.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish to PyPI and make the GitHub Release public'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: tag matches the project version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read the project version
+        id: version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Project version: $version"
+
+      - name: Compare with the tag
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "${TAG#v}" != "$VERSION" ]; then
+            echo "::error::Tag $TAG does not match the project version $VERSION in pyproject.toml"
+            exit 1
+          fi
+
+  tests:
+    needs: check
+    uses: ./.github/workflows/tests.yml
+
+  dist:
+    name: wheel and sdist
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Build
+        run: |
+          python -m pip install build
+          python -m build
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+          if-no-files-found: error
+
+  standalone:
+    name: standalone (${{ matrix.target }})
+    needs: [check, dist]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      SUFFIX: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'linux-musl')
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+
+      - name: Download the wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Build
+        run: python scripts/build-standalone --target "${{ matrix.target }}" --wheel dist/aplet-*.whl --out standalone
+
+      - name: Smoke test (Linux, offline, Rocky Linux 8)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none \
+            --volume "$PWD/standalone:/opt/aplet:ro" \
+            --env HOME=/tmp/home --env EXE="/opt/aplet/aplet-$VERSION-${{ matrix.target }}" --env VERSION \
+            --volume "$PWD/scripts/smoke-standalone:/smoke:ro" \
+            rockylinux:8 sh /smoke
+
+      - name: Smoke test (offline through a dead proxy)
+        if: runner.os != 'Linux'
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          EXE: standalone/aplet-${{ needs.check.outputs.version }}-${{ matrix.target }}${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+        run: sh scripts/smoke-standalone
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.target }}
+          path: standalone/aplet-${{ env.VERSION }}-${{ matrix.target }}${{ env.SUFFIX }}
+          if-no-files-found: error
+
+  draft:
+    name: draft GitHub Release
+    needs: [check, tests, dist, standalone]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download the Python packages
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Download the executables
+        uses: actions/download-artifact@v4
+        with:
+          pattern: standalone-*
+          path: standalone/
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: standalone
+        run: |
+          sha256sum aplet-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Provenance attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            standalone/aplet-*
+            dist/*.whl
+            dist/*.tar.gz
+
+      - name: Create the draft release
+        run: |
+          gh release create "v$VERSION" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --generate-notes \
+            standalone/aplet-* standalone/SHA256SUMS
+
+  pypi:
+    name: publish to PyPI
+    needs: draft
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/aplet/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download the Python packages
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish:
+    name: publish the GitHub Release
+    needs: [check, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Make the release public
+        run: gh release edit "v${{ needs.check.outputs.version }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest

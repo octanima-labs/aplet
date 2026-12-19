@@ -1,13 +1,16 @@
 # CLI Reference
 
-Run the CLI as `python3 -m aplet ...` from the repository root, or as `aplet ...` after installation.
+Run the CLI as `aplet ...` after [installation](getting-started.md#install), or as `python3 -m aplet ...` from the repository root.
 
 ## Global Options
 
 ```bash
 aplet [-v|-vv|-q] <command> ...
 aplet [-v|-vv|-q]               # opens the TUI
+aplet --version
 ```
+
+`aplet --version` prints the Aplet version, such as `0.2.0`, and exits.
 
 Without a command, in an interactive terminal, `aplet` opens the [terminal UI](tui.md). Without an interactive terminal (a pipe, CI), it prints the usage error and exits with status 2.
 
@@ -401,10 +404,10 @@ aplet info --json
 
 `aplet info` reports how Aplet sees the host, so you can predict what `aplet install` will pick:
 
-- **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet, and whether you run as root/administrator and have `sudo`.
+- **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet (marked `bundled` when it is the standalone executable's own Python, which is never reported as a virtual environment), and whether you run as root/administrator and have `sudo`.
 - **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot.
 - **Package managers**: every supported manager in your `PREFERENCE` order, whether it is available and where it was found, and the one Aplet uses by default. Managers found inside a virtual environment, or Windows binaries reached through WSL interop, are flagged.
-- **Aplet**: version, the config, user inventory, install state, and log locations, and the number of registered inventory sources.
+- **Aplet**: version, how Aplet was installed (`standalone` for the [standalone executable](getting-started.md#install), with its location, or `python` for a Python package), the config, user inventory, install state, and log locations, and the number of registered inventory sources.
 
 The report leaves out your hostname and user name and shows paths under your home directory with `~`, so you can paste it into a bug report. It never loads the inventory and always exits with status 0. Values that cannot be determined are shown as `unknown`.
 
@@ -430,6 +433,7 @@ Package managers
 
 Aplet
   Version         0.1.0
+  Installation    python
   Config          ~/.config/aplet/config.yaml
   User inventory  ~/.config/aplet/inventory.yml (not created yet)
   State           ~/.local/state/aplet/state.yml
@@ -439,7 +443,7 @@ Aplet
 
 `--versions` adds each available manager's version. It is off by default because it runs one command per manager.
 
-`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; unknown values are `null`, and manager `version` keys appear only with `--versions`.
+`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; `system.python.bundled` tells whether the standalone executable's own Python runs Aplet, and `aplet.installation` is `standalone` or `python`, with `aplet.executable` the standalone executable's location (`null` for a Python package). Unknown values are `null`, and manager `version` keys appear only with `--versions`.
 
 ```json
 {
@@ -451,7 +455,7 @@ Aplet
     "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
     "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
     "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
-    "aplet": {"version": "0.1.0", "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "logs": {"path": "~/.local/state/aplet/log", "exists": true}, "sources": 1}
+    "aplet": {"version": "0.1.0", "installation": "python", "executable": null, "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "logs": {"path": "~/.local/state/aplet/log", "exists": true}, "sources": 1}
   }
 }
 ```

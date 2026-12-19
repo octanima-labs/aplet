@@ -5,6 +5,9 @@ docs/_build/
 .config/
 .local/
 *.egg-info/
+# Package and standalone executable builds
+/build/
+/dist/
 # Tool caches created by HOME=$PWD smoke tests
 .npm/
 .cache/

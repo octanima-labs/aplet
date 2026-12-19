@@ -1,5 +1,85 @@
 # Getting Started
 
+## Install
+
+Aplet ships as a standalone executable that bundles its own Python, so it runs on a machine without Python and can bootstrap everything else. Its first run unpacks the bundled runtime once, without network access; later runs start directly.
+
+| Host | Executable |
+|---|---|
+| Linux x86_64 (glibc 2.17 or later, any x86-64-v2 CPU) | `aplet-VERSION-x86_64-unknown-linux-musl` |
+| Linux aarch64 (glibc 2.17 or later) | `aplet-VERSION-aarch64-unknown-linux-musl` |
+| macOS on Apple silicon | `aplet-VERSION-aarch64-apple-darwin` |
+| Windows x86_64, and Windows on ARM through x64 emulation | `aplet-VERSION-x86_64-pc-windows-msvc.exe` |
+
+The Linux launchers are static binaries; the Python they unpack needs glibc, so musl-based distributions such as Alpine, macOS on Intel, and 32-bit systems use the [Python package](#from-pypi) instead.
+
+### One-line installer
+
+Linux and macOS:
+
+```bash
+curl -LsSf https://octanima-labs.github.io/aplet/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://octanima-labs.github.io/aplet/install.ps1 | iex
+```
+
+The installer picks the executable for your host, checks it against the release's `SHA256SUMS`, and prints where it installed it and the version. It needs neither Python nor administrator rights.
+
+- Linux and macOS: the executable goes to `~/.local/bin/aplet`. When that directory is not on your `PATH`, the installer prints the line to add to your shell's startup file; it never edits those files itself.
+- Windows: the executable goes to `%LOCALAPPDATA%\Programs\aplet\aplet.exe`, and the installer adds that directory to your user `PATH`. Open a new terminal afterwards.
+
+Two environment variables change what the installer does:
+
+| Variable | Effect | Example |
+|---|---|---|
+| `APLET_VERSION` | Install this release instead of the latest (with or without a leading `v`) | `curl -LsSf …/install.sh \| APLET_VERSION=0.2.0 sh` |
+| `APLET_INSTALL_DIR` | Install into this directory, created when missing | `curl -LsSf …/install.sh \| APLET_INSTALL_DIR=/opt/tools/bin sh` |
+
+In PowerShell, set them first: `$env:APLET_VERSION = '0.2.0'; irm … | iex`.
+
+```{important}
+The executables are not code-signed. Install them from the command line, as above: `curl` and `irm` downloads are not marked as coming from the internet, so macOS Gatekeeper and Windows SmartScreen let them run. A file downloaded through a browser is blocked or flagged instead.
+```
+
+### Upgrade
+
+Run the installer again. It replaces the executable in place and deletes the unpacked runtime of the version it replaces; your config, inventories, install state, and logs stay. When the latest version is already installed, it says so and changes nothing.
+
+### Uninstall
+
+```bash
+aplet self remove   # delete the unpacked runtime
+rm ~/.local/bin/aplet
+```
+
+On Windows, run `aplet self remove`, delete `%LOCALAPPDATA%\Programs\aplet`, and remove that directory from your user `PATH`. To remove everything, also delete the config directory, the install state, and the logs listed in [Runtime Files](#runtime-files).
+
+`aplet self` belongs to the standalone launcher: `aplet self remove` deletes the unpacked runtime, and `aplet self restore` unpacks it again.
+
+### Verify A Download
+
+Each release publishes `SHA256SUMS` and a build provenance attestation for every file. To install by hand, download your executable and `SHA256SUMS` from the [releases page](https://github.com/octanima-labs/aplet/releases), then:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS        # shasum -a 256 -c on macOS
+gh attestation verify aplet-VERSION-TARGET --repo octanima-labs/aplet
+chmod +x aplet-VERSION-TARGET && mv aplet-VERSION-TARGET ~/.local/bin/aplet
+```
+
+### From PyPI
+
+With Python 3.11 or later:
+
+```bash
+pipx install aplet
+```
+
+`aplet info` shows how Aplet was installed: `standalone` for the executable, `python` for a Python package.
+
 ## Install For Development
 
 From the repository root, activate the virtual environment and install the project:

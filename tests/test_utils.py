@@ -181,6 +181,34 @@ class TestUtils:
     def test_shell_run_delivers_input_through_a_pipe(self, modules):
         assert modules.utils.Shell.run('cat', input='payload').stdout == 'payload'
 
+    def test_commands_see_the_user_environment_without_the_launcher_marker(self, modules, monkeypatch, tmp_path):
+        executable = tmp_path.joinpath('aplet')
+        executable.write_text('')
+        monkeypatch.setenv('PYAPP', str(executable))
+        monkeypatch.setenv('PYAPP_COMMAND_NAME', 'self')
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        probe = (
+            'import os; '
+            "print(os.environ.get('PYAPP', '-'), os.environ.get('PYAPP_COMMAND_NAME', '-'), os.environ['HTTPS_PROXY'])"
+        )
+
+        modules.utils.detach_launcher_environment()
+        result = modules.utils.Shell.run_args([sys.executable, '-c', probe])
+
+        assert result.stdout.split() == ['-', '-', 'http://proxy.example:3128']
+        assert modules.utils.standalone_executable() == executable
+
+    @pytest.mark.parametrize('value', [None, '', '1', 'missing-file'])
+    def test_python_package_installation_has_no_standalone_executable(self, modules, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv('PYAPP', raising=False)
+        else:
+            monkeypatch.setenv('PYAPP', value)
+
+        modules.utils.detach_launcher_environment()
+
+        assert modules.utils.standalone_executable() is None
+
     def test_command_error_names_command_status_and_last_line(self, modules):
         with pytest.raises(modules.utils.CommandError) as exc:
             modules.utils.Shell.run('echo starting; echo "BUILD FAILED" >&2; exit 3')

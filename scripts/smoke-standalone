@@ -1,0 +1,47 @@
+#!/bin/sh
+# Smoke-test a standalone Aplet executable without network access.
+#
+# Usage: EXE=path/to/aplet-X.Y.Z-TARGET VERSION=X.Y.Z sh scripts/smoke-standalone
+#
+# --version, --help, info, and inv must exit 0; doctor must produce its
+# report and exit 0 (no problem) or 1 (problems found). The caller cuts the
+# network (a container without network, or a dead proxy).
+set -eu
+
+: "${EXE:?EXE must name the executable}"
+: "${VERSION:?VERSION must name the expected version}"
+
+step() {
+    printf '\n==> %s\n' "$*"
+}
+
+step "$EXE --version"
+reported="$("$EXE" --version)"
+echo "$reported"
+if [ "$reported" != "$VERSION" ]; then
+    echo "error: expected version $VERSION, got '$reported'" >&2
+    exit 1
+fi
+
+step "$EXE --help"
+"$EXE" --help > /dev/null
+
+step "$EXE info"
+"$EXE" info
+
+step "$EXE inv"
+"$EXE" inv > /dev/null
+
+step "$EXE doctor"
+status=0
+"$EXE" doctor || status=$?
+if [ "$status" -gt 1 ]; then
+    echo "error: doctor exited with status $status" >&2
+    exit 1
+fi
+
+step "second run starts from the unpacked runtime"
+"$EXE" --version > /dev/null
+
+echo
+echo "Smoke test passed: $EXE"

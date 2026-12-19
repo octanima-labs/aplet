@@ -182,6 +182,38 @@ class TestVersions:
         assert all('version' not in entry for entry in report['package_managers']['managers'])
 
 
+class TestInstallation:
+    def test_python_package(self, sysinfo, linux_host, monkeypatch):
+        monkeypatch.delenv('PYAPP', raising=False)
+
+        report = sysinfo.collect_info()
+
+        assert report['aplet']['installation'] == 'python'
+        assert report['aplet']['executable'] is None
+        assert report['system']['python']['bundled'] is False
+        assert 'Installation    python\n' in render(sysinfo, report)
+
+    def test_standalone_executable(self, sysinfo, linux_host, monkeypatch, modules):
+        executable = modules.home.joinpath('.local', 'bin', 'aplet')
+        executable.parent.mkdir(parents=True)
+        executable.write_text('')
+        monkeypatch.setenv('PYAPP', str(executable))
+        # A bundled interpreter is not a virtual environment, even if its prefixes differ.
+        monkeypatch.setattr(sysinfo.sys, 'prefix', str(modules.home.joinpath('runtime')))
+
+        report = sysinfo.collect_info()
+
+        masked = str(Path('~').joinpath('.local', 'bin', 'aplet'))
+        assert report['aplet']['installation'] == 'standalone'
+        assert report['aplet']['executable'] == masked
+        assert report['system']['python']['bundled'] is True
+        assert report['system']['python']['virtualenv'] is False
+        text = render(sysinfo, report)
+        assert f'Installation    standalone ({masked})' in text
+        assert 'bundled' in text and 'virtualenv' not in text
+        assert str(modules.home) not in json.dumps(report)
+
+
 class TestPrivacy:
     def test_home_paths_masked_and_identity_absent(self, sysinfo, linux_host, monkeypatch, modules):
         home = modules.home
