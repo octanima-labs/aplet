@@ -117,6 +117,9 @@ function Install-Aplet {
         }
         Move-Item -Path $downloaded -Destination $dest -Force
 
+        # The first run unpacks the bundled runtime; Windows Defender checks a new
+        # executable and scans what it unpacks, which can take up to a minute.
+        Write-Host "Preparing the first run; this can take up to a minute while Windows checks it"
         $installed = (& $dest --version | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) {
             throw "$dest was installed but does not run"

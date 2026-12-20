@@ -147,6 +147,49 @@ def wheel_version(wheel: Path) -> str:
     return parts[1]
 
 
+#: Parts of CPython that Aplet never uses: C headers, Tcl/Tk with tkinter,
+#: IDLE, and the turtle demos. Every unpacked file costs time on the first run,
+#: most of all on Windows, where Defender scans each one.
+UNUSED_RUNTIME_PARTS = {
+    'posix': (
+        'include',
+        f'lib/python{PYTHON_VERSION}/tkinter',
+        f'lib/python{PYTHON_VERSION}/idlelib',
+        f'lib/python{PYTHON_VERSION}/turtledemo',
+        f'lib/python{PYTHON_VERSION}/lib-dynload/_tkinter.*',
+        'lib/libtcl*',
+        'lib/tcl*',
+        'lib/tk*',
+        'lib/itcl*',
+        'lib/thread*',
+    ),
+    'windows': (
+        'include',
+        'tcl',
+        'Lib/tkinter',
+        'Lib/idlelib',
+        'Lib/turtledemo',
+        'DLLs/_tkinter.pyd',
+        'DLLs/tcl*.dll',
+        'DLLs/tk*.dll',
+    ),
+}
+
+
+def prune_runtime(python_dir: Path, target: Target) -> None:
+    """Delete :data:`UNUSED_RUNTIME_PARTS` from the unpacked CPython at ``python_dir``."""
+    removed = 0
+    for pattern in UNUSED_RUNTIME_PARTS['windows' if target.windows else 'posix']:
+        for path in python_dir.glob(pattern):
+            if path.is_dir() and not path.is_symlink():
+                removed += sum(1 for item in path.rglob('*') if item.is_file())
+                shutil.rmtree(path)
+            else:
+                removed += 1
+                path.unlink()
+    log(f'Pruned {removed} unused runtime files')
+
+
 def build_runtime(target: Target, wheel: Path, work: Path) -> Path:
     """Install the lock and the wheel into a fresh CPython and repack it; return the archive."""
     archive = download(
@@ -165,6 +208,7 @@ def build_runtime(target: Target, wheel: Path, work: Path) -> Path:
     run([*pip, wheel])
     # pip is only needed to build the runtime; the executable never installs anything.
     run([python, '-I', '-m', 'pip', 'uninstall', '--yes', '--disable-pip-version-check', 'pip'])
+    prune_runtime(python_dir, target)
     run([python, '-I', '-c', 'import aplet.cli, textual, yaml, ruamel.yaml'])
 
     packed = work.joinpath(f'runtime-{target.rust}.tar.gz')

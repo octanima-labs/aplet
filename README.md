@@ -24,6 +24,8 @@ Windows (x86_64; ARM64 runs it under emulation), in PowerShell:
 irm https://octanima-labs.github.io/aplet/install.ps1 | iex
 ```
 
+On Windows the first run can take up to a minute while Microsoft Defender checks the new executable; later runs start in under a second.
+
 The executables are not code-signed. Install them from the command line as shown: files downloaded through a browser are blocked by macOS Gatekeeper and flagged by Windows SmartScreen. Re-run the same command to upgrade.
 
 With Python 3.11 or later, Aplet is also on PyPI:

@@ -2,7 +2,7 @@
 
 ## Install
 
-Aplet ships as a standalone executable that bundles its own Python, so it runs on a machine without Python and can bootstrap everything else. Its first run unpacks the bundled runtime once, without network access; later runs start directly.
+Aplet ships as a standalone executable that bundles its own Python, so it runs on a machine without Python and can bootstrap everything else. Its first run unpacks the bundled runtime once, without network access; later runs start directly. On Windows, that first run can take up to a minute: Microsoft Defender checks a new executable and scans the files it unpacks. The Windows installer runs it for you.
 
 | Host | Executable |
 |---|---|

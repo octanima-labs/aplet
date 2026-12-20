@@ -77,7 +77,7 @@ scripts/lock-standalone --upgrade                  # move every pin
 
 ## Standalone Executables
 
-`scripts/build-standalone` builds the executable for one target on a machine of that target's OS and architecture. It downloads a pinned python-build-standalone CPython, installs the lock and the Aplet wheel into it, and embeds the result in a pinned [PyApp](https://ofek.dev/pyapp/) launcher. It needs a Rust toolchain with the target added and, for the Linux musl targets, `musl-gcc` (`musl-tools`):
+`scripts/build-standalone` builds the executable for one target on a machine of that target's OS and architecture. It downloads a pinned python-build-standalone CPython, installs the lock and the Aplet wheel into it, removes the parts Aplet never uses (C headers, Tcl/Tk and tkinter, IDLE, turtle demos; see `UNUSED_RUNTIME_PARTS`), and embeds the result in a pinned [PyApp](https://ofek.dev/pyapp/) launcher. It needs a Rust toolchain with the target added and, for the Linux musl targets, `musl-gcc` (`musl-tools`):
 
 ```bash
 python -m build --wheel
