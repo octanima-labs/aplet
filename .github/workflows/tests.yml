@@ -18,10 +18,6 @@ jobs:
   pytest:
     name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    # TODO(windows-test-portability): many tests assume a POSIX host (os.geteuid,
-    # bash commands, POSIX paths). Windows results are reported but do not gate
-    # until that follow-up lands; install.ps1 is gated by `installers-windows`.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:

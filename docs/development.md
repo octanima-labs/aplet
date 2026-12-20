@@ -22,6 +22,15 @@ hatch run pytest
 hatch run test -k inventory
 ```
 
+The suite passes on Linux, macOS, and Windows, and CI runs it on all three. To keep it portable:
+
+- Pin the platform Aplet sees with the `fake_platform` fixture (`fake_platform('Linux', euid=0)`), or mark a test or module with `@pytest.mark.host('Windows')`. Both patch `platform.system()` and `os.name`, `os.geteuid`, and `os.killpg` as Aplet's modules see them. Do not patch these attributes directly: `os.geteuid` and `os.killpg` do not exist on Windows.
+- Build expected paths with `Path` (`str(Path('/opt/tool'))`, `tmp_path.joinpath(...)`), not slash-separated strings.
+- Run real commands with `Shell.run_args([sys.executable, '-c', ...])`, not bash. Mark tests of POSIX behavior itself with `posix_only` from `tests/conftest.py`.
+- Read and write non-ASCII test files with `encoding='utf-8'`; Windows uses a legacy code page by default.
+
+To find text I/O without an explicit encoding, run the affected tests with `hatch run python -X warn_default_encoding -m pytest -W error::EncodingWarning ...`.
+
 Build documentation with warnings treated as errors:
 
 ```bash

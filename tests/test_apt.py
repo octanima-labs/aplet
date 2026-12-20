@@ -1,3 +1,9 @@
+import pytest
+
+
+pytestmark = pytest.mark.host('Linux')
+
+
 class TestApt:
     def test_list_gpg_returns_sorted_keyring_files(self, modules, monkeypatch, tmp_path, capsys):
         keyring_dir = tmp_path / 'keyrings'

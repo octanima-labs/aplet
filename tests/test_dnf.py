@@ -1,3 +1,9 @@
+import pytest
+
+
+pytestmark = pytest.mark.host('Linux')
+
+
 class TestDnf:
     def test_commands_use_dnf_cli(self, modules, monkeypatch):
         commands = []

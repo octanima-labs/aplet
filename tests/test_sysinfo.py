@@ -13,9 +13,9 @@ def sysinfo(modules):
 
 
 @pytest.fixture
-def linux_host(sysinfo, monkeypatch):
+def linux_host(sysinfo, monkeypatch, fake_platform):
     """Arch-based Linux host, regular user with sudo, outside WSL and venvs."""
-    monkeypatch.setattr(sysinfo.platform, 'system', lambda: 'Linux')
+    fake_platform('Linux')
     monkeypatch.setattr(sysinfo.platform, 'release', lambda: '6.18.65-1-lts')
     monkeypatch.setattr(sysinfo.platform, 'machine', lambda: 'x86_64')
     monkeypatch.setattr(
@@ -23,7 +23,6 @@ def linux_host(sysinfo, monkeypatch):
         'freedesktop_os_release',
         lambda: {'NAME': 'EndeavourOS', 'ID': 'endeavouros', 'ID_LIKE': 'arch'},
     )
-    monkeypatch.setattr(sysinfo.os, 'geteuid', lambda: 1000)
     monkeypatch.delenv('WSL_DISTRO_NAME', raising=False)
     monkeypatch.setattr(sysinfo.sys, 'prefix', sysinfo.sys.base_prefix)
     return set_which(monkeypatch, {'sudo': '/usr/bin/sudo'})
@@ -64,8 +63,8 @@ class TestSystemAndPlatform:
         assert 'user, sudo available' in text
         assert 'endeavouros (not recognized), arch' in text
 
-    def test_root(self, sysinfo, linux_host, monkeypatch):
-        monkeypatch.setattr(sysinfo.os, 'geteuid', lambda: 0)
+    def test_root(self, sysinfo, linux_host, monkeypatch, fake_platform):
+        fake_platform('Linux', euid=0)
 
         report = sysinfo.collect_info()
 
@@ -77,8 +76,8 @@ class TestSystemAndPlatform:
 
         assert sysinfo.collect_info()['system']['wsl'] is True
 
-    def test_macos(self, sysinfo, linux_host, monkeypatch):
-        monkeypatch.setattr(sysinfo.platform, 'system', lambda: 'Darwin')
+    def test_macos(self, sysinfo, linux_host, monkeypatch, fake_platform):
+        fake_platform('Darwin')
         monkeypatch.setattr(sysinfo.platform, 'mac_ver', lambda: ('15.1', ('', '', ''), 'arm64'))
 
         report = sysinfo.collect_info()
@@ -87,8 +86,8 @@ class TestSystemAndPlatform:
         assert report['system']['version'] == '15.1'
         assert report['platform'] == {'install_tokens': ['macos'], 'os_release': None}
 
-    def test_windows(self, sysinfo, linux_host, monkeypatch):
-        monkeypatch.setattr(sysinfo.platform, 'system', lambda: 'Windows')
+    def test_windows(self, sysinfo, linux_host, monkeypatch, fake_platform):
+        fake_platform('Windows')
         monkeypatch.setattr(sysinfo.platform, 'win32_ver', lambda: ('11', '10.0.26100', 'SP0', 'Multiprocessor Free'))
 
         report = sysinfo.collect_info()

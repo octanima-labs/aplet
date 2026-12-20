@@ -1,14 +1,22 @@
-import os
 import pytest
 from pathlib import Path, PureWindowsPath
 import shlex
-import types
 from types import SimpleNamespace
 
 from tests.conftest import completed
 
 
+def quoted(*parts):
+    """Return the host path ``parts`` quoted for the POSIX shell, as Aplet writes it in a command."""
+    return shlex.quote(str(Path(*parts)))
+
+
 class TestPip:
+    @pytest.fixture(autouse=True)
+    def linux_host(self, modules, fake_platform):
+        """Pip commands use bash activation unless a test pins Windows."""
+        fake_platform('Linux')
+
     def test_repo_and_gpg_methods_are_noops(self, modules, capsys):
         assert modules.managers.Pip.list_gpg() == []
         assert modules.managers.Pip.list_repos() == []
@@ -77,15 +85,10 @@ class TestPip:
             f"Installing PyYAML==1.1.1 (source {shlex.quote(str(venv_path / 'bin' / 'activate'))} && pip install PyYAML==1.1.1)",
         ]
 
-    def test_install_uses_powershell_activation_on_windows(self, modules, monkeypatch):
+    def test_install_uses_powershell_activation_on_windows(self, modules, monkeypatch, fake_platform):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        # Only the managers module sees Windows: patching the global os.name
-        # would make pathlib build WindowsPath objects on POSIX (an error before 3.12).
-        windows_os = types.ModuleType('os')
-        windows_os.__dict__.update(vars(os))
-        windows_os.name = 'nt'
-        monkeypatch.setattr(modules.managers, 'os', windows_os)
+        fake_platform('Windows')
         monkeypatch.setattr(
             modules.managers.Pip,
             '_ensure_venv',
@@ -103,8 +106,8 @@ class TestPip:
         modules.managers.Pip.install_target({'candidate': 'PyYAML', 'venv': '/tmp/demo-venv'}, 'PyYAML')
 
         assert commands == [
-            "python -m venv /tmp/demo-venv",
-            "source /tmp/demo-venv/bin/activate && pip install PyYAML",
+            f"python -m venv {quoted('/tmp/demo-venv')}",
+            f"source {quoted('/tmp/demo-venv', 'bin', 'activate')} && pip install PyYAML",
         ]
 
     def test_install_target_pins_the_version_and_prefers_cli_venv(self, modules, monkeypatch):
@@ -119,8 +122,8 @@ class TestPip:
         )
 
         assert commands == [
-            'python -m venv /tmp/cli-venv',
-            "source /tmp/cli-venv/bin/activate && pip install PyYAML==6.0.3",
+            f"python -m venv {quoted('/tmp/cli-venv')}",
+            f"source {quoted('/tmp/cli-venv', 'bin', 'activate')} && pip install PyYAML==6.0.3",
         ]
 
     def test_legacy_version_key_is_rejected(self, modules):
@@ -143,7 +146,7 @@ class TestPip:
             venv='/tmp/cli-venv',
         )
 
-        assert commands == ['source /tmp/cli-venv/bin/activate && pip uninstall -y PyYAML']
+        assert commands == [f"source {quoted('/tmp/cli-venv', 'bin', 'activate')} && pip uninstall -y PyYAML"]
 
     def test_is_installed_target_lists_selected_environment(self, modules, monkeypatch):
         calls = []
@@ -160,7 +163,7 @@ class TestPip:
         )
 
         assert installed is True
-        assert calls == [("source /tmp/demo-venv/bin/activate && pip list --format=json", False)]
+        assert calls == [(f"source {quoted('/tmp/demo-venv', 'bin', 'activate')} && pip list --format=json", False)]
 
     def test_is_installed_target_falls_back_to_pip_show(self, modules, monkeypatch):
         calls = []
@@ -176,10 +179,11 @@ class TestPip:
 
         assert modules.managers.Pip.is_installed_target(target, 'PyYAML') is True
         assert modules.managers.Pip.is_installed_target(target, 'PyYAML') is True
+        activate = quoted('/tmp/demo-venv', 'bin', 'activate')
         assert calls == [
-            'source /tmp/demo-venv/bin/activate && pip list --format=json',
-            'source /tmp/demo-venv/bin/activate && pip show PyYAML',
-            'source /tmp/demo-venv/bin/activate && pip show PyYAML',
+            f'source {activate} && pip list --format=json',
+            f'source {activate} && pip show PyYAML',
+            f'source {activate} && pip show PyYAML',
         ]
 
     def test_parse_version_ignores_python_version_in_path(self, modules):

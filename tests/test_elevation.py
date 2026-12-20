@@ -1,6 +1,5 @@
 import importlib
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -116,25 +115,23 @@ class TestSudoSession:
 
 
 class TestApplies:
-    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX only')
-    def test_regular_user_with_sudo_and_a_terminal(self, elevation, monkeypatch):
-        monkeypatch.setattr(elevation.os, 'geteuid', lambda: 1000)
+    def test_regular_user_with_sudo_and_a_terminal(self, elevation, monkeypatch, fake_platform):
+        fake_platform('Linux', euid=1000)
         monkeypatch.setattr(elevation.shutil, 'which', lambda name: '/usr/bin/sudo')
         monkeypatch.setattr(elevation.sys.stdin, 'isatty', lambda: True, raising=False)
 
         assert elevation.applies()
 
-    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX only')
     @pytest.mark.parametrize('uid, sudo, tty', [(0, True, True), (1000, False, True), (1000, True, False)])
-    def test_skipped(self, elevation, monkeypatch, uid, sudo, tty):
-        monkeypatch.setattr(elevation.os, 'geteuid', lambda: uid)
+    def test_skipped(self, elevation, monkeypatch, fake_platform, uid, sudo, tty):
+        fake_platform('Linux', euid=uid)
         monkeypatch.setattr(elevation.shutil, 'which', lambda name: '/usr/bin/sudo' if sudo else None)
         monkeypatch.setattr(elevation.sys.stdin, 'isatty', lambda: tty, raising=False)
 
         assert not elevation.applies()
 
-    def test_windows(self, elevation, monkeypatch):
-        monkeypatch.setattr(elevation.os, 'name', 'nt')
+    def test_windows(self, elevation, fake_platform):
+        fake_platform('Windows')
 
         assert not elevation.applies()
 

@@ -444,7 +444,7 @@ class TestInstall:
 
         assert api.install('tool').exit_code == 0
 
-        assert commands == ["make -C '/home/u/My Apps/github/o/tool/v1.0'"]
+        assert commands == [f"make -C '{destination}'"]
         record = modules.state.StateStore().record('tool')
         assert record.method == 'gitnest'
         assert record.package == 'github/o/tool'
@@ -585,6 +585,7 @@ class TestUninstall:
         assert gitnest.commands('uninstall') == []
 
 
+@pytest.mark.host('Linux')
 class TestInfo:
     def test_unsupported_gitnest_is_listed_with_its_reason(self, modules, monkeypatch):
         sysinfo = importlib.import_module('aplet.sysinfo')
@@ -598,7 +599,7 @@ class TestInfo:
 
         entry = next(item for item in report['package_managers']['managers'] if item['name'] == 'gitnest')
         assert entry['available'] is False
-        assert entry['path'] == GITNEST_PATH
+        assert entry['path'] == str(Path(GITNEST_PATH))
         assert entry['unavailable_reason'] == 'gitnest 0.3.0 is too old; gitnest 0.7.0 or later is required'
         names = [item['name'] for item in report['package_managers']['managers']]
         assert 'gitnest' in names
@@ -795,6 +796,9 @@ class TestWindowsInstallerHandoff:
     def installer(self, modules, monkeypatch):
         fake = FakeInstallerProcess()
         monkeypatch.setattr(modules.managers.subprocess, 'Popen', fake)
+        # Only gitnest's Windows branch: pinning the whole platform would decode
+        # output with the 'oem' codec, which exists on Windows only.
+        monkeypatch.setattr(modules.managers.Gitnest, '_on_windows', staticmethod(lambda: True))
         return fake
 
     def test_setup_runs_with_args_then_is_confirmed_with_program(self, modules, gitnest, installer):
@@ -836,13 +840,16 @@ class TestWindowsInstallerHandoff:
         with pytest.raises(modules.managers.ManagerError, match=r'exit code 4294967295 \(0xFFFFFFFF\)'):
             modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
 
-    def test_installer_that_does_not_finish_is_stopped(self, modules, gitnest, installer):
+    def test_installer_that_does_not_finish_is_stopped(self, modules, gitnest, installer, monkeypatch):
         installer.hangs = True
+        stops = []
+        monkeypatch.setattr(modules.managers.subprocess, 'run', lambda command, **kwargs: stops.append(command))
         gitnest.on('install', '-D', document=installer_handoff_document(self.SETUP))
 
         with pytest.raises(modules.managers.ManagerError, match='did not finish within 30 minutes'):
             modules.managers.Gitnest.install_target(self.ENTRY, 'joplin')
 
+        assert stops == [['taskkill', '/T', '/F', '/PID', str(installer.pid)]]
         assert installer.killed
         assert not [call for call in gitnest.commands('install') if '--confirm' in call]
 

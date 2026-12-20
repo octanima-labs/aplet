@@ -72,10 +72,10 @@ class TestPackageManagerBase:
 
         assert calls == [('repo', 'same'), ('repo', 'new'), ('update', None)]
 
-    def test_install_preparation_never_upgrades(self, modules, monkeypatch):
+    def test_install_preparation_never_upgrades(self, modules, monkeypatch, fake_platform):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000, raising=False)
+        fake_platform('Linux')
         updated = []
 
         for name, manager in modules.managers.MANAGERS.items():
@@ -123,10 +123,10 @@ class TestPackageManagerBase:
 
         assert calls == ['demo-repo']
 
-    def test_run_cmd_prefixes_sudo_for_privileged_managers(self, modules, monkeypatch):
+    def test_run_cmd_prefixes_sudo_for_privileged_managers(self, modules, monkeypatch, fake_platform):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd))
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+        fake_platform('Linux')
 
         modules.managers.Apt._run_cmd('apt-get update')
         modules.managers.Brew._run_cmd('brew update')
@@ -144,10 +144,10 @@ class TestPackageManagerBase:
         assert modules.managers.Apt.version() is None
         assert commands == []
 
-    def test_version_runs_unelevated_with_timeout_and_closed_stdin(self, modules, monkeypatch):
+    def test_version_runs_unelevated_with_timeout_and_closed_stdin(self, modules, monkeypatch, fake_platform):
         calls = []
         self._available(modules, monkeypatch, modules.managers.Apt)
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+        fake_platform('Linux')
         monkeypatch.setattr(
             modules.managers.ut.Shell,
             'run',

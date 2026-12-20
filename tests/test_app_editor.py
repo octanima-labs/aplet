@@ -261,7 +261,7 @@ def system_config(modules):
 def user_config(modules, text):
     path = modules.utils.Config.FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding='utf-8')
     modules.utils.Config.load()
     return path
 

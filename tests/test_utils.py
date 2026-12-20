@@ -5,6 +5,11 @@ import importlib
 import sys
 
 
+def python(code):
+    """Return the arguments that run Python ``code``: a command every host can run, unlike bash or PowerShell."""
+    return [sys.executable, '-c', code]
+
+
 class TestUtils:
     def test_configure_logging_uses_requested_level(self, modules, monkeypatch, tmp_path):
         calls = []
@@ -115,8 +120,8 @@ class TestUtils:
         else:
             raise AssertionError('Expected invalid installer token mix to fail')
 
-    def test_get_host_install_tokens_uses_linux_id_and_id_like(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.utils.platform, 'system', lambda: 'Linux')
+    def test_get_host_install_tokens_uses_linux_id_and_id_like(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         monkeypatch.setattr(
             modules.utils.platform,
             'freedesktop_os_release',
@@ -125,8 +130,8 @@ class TestUtils:
 
         assert modules.utils.Platform.host_install_tokens() == {'linux', 'ubuntu', 'debian'}
 
-    def test_get_host_install_tokens_ignores_unknown_linux_id_and_uses_id_like(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.utils.platform, 'system', lambda: 'Linux')
+    def test_get_host_install_tokens_ignores_unknown_linux_id_and_uses_id_like(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         monkeypatch.setattr(
             modules.utils.platform,
             'freedesktop_os_release',
@@ -135,11 +140,11 @@ class TestUtils:
 
         assert modules.utils.Platform.host_install_tokens() == {'linux', 'arch'}
 
-    def test_get_host_install_tokens_without_os_release_keeps_linux(self, modules, monkeypatch):
+    def test_get_host_install_tokens_without_os_release_keeps_linux(self, modules, monkeypatch, fake_platform):
         def missing():
             raise OSError('no os-release')
 
-        monkeypatch.setattr(modules.utils.platform, 'system', lambda: 'Linux')
+        fake_platform('Linux')
         monkeypatch.setattr(modules.utils.platform, 'freedesktop_os_release', missing)
 
         assert modules.utils.Platform.os_release() == {}
@@ -167,19 +172,45 @@ class TestUtils:
         )
 
     @pytest.mark.parametrize('system, encoding', [('Windows', 'oem'), ('Linux', None)])
-    def test_shell_output_encoding_follows_the_platform(self, modules, monkeypatch, system, encoding):
-        monkeypatch.setattr(modules.utils.platform, 'system', lambda: system)
+    def test_shell_output_encoding_follows_the_platform(self, modules, fake_platform, system, encoding):
+        fake_platform(system)
 
         assert modules.utils.Shell.console_encoding() == encoding
 
-    def test_shell_run_returns_both_streams_and_detaches_stdin(self, modules):
-        result = modules.utils.Shell.run('printf "out\\n"; printf "err\\n" >&2; cat; echo after')
+    def test_commands_return_both_streams_and_detach_stdin(self, modules):
+        result = modules.utils.Shell.run_args(python('''
+import sys
+print('out')
+print('err', file=sys.stderr)
+sys.stdout.write(sys.stdin.read())
+print('after')
+'''))
 
         assert result.stdout == 'out\nafter\n'
         assert result.stderr == 'err\n'
 
-    def test_shell_run_delivers_input_through_a_pipe(self, modules):
-        assert modules.utils.Shell.run('cat', input='payload').stdout == 'payload'
+    def test_commands_receive_input_through_a_pipe(self, modules):
+        result = modules.utils.Shell.run_args(python('import sys; sys.stdout.write(sys.stdin.read())'), input='payload')
+
+        assert result.stdout == 'payload'
+
+    @pytest.mark.parametrize('system, popen_args', [
+        ('Linux', 'echo hi'),
+        ('Windows', ['powershell.exe', '-NoProfile', '-Command', 'echo hi']),
+    ])
+    def test_shell_run_uses_the_platform_shell(self, modules, monkeypatch, fake_platform, system, popen_args):
+        calls = []
+        monkeypatch.setattr(modules.utils.Shell, 'execute', lambda args, **kwargs: calls.append((args, kwargs)))
+        fake_platform(system)
+
+        modules.utils.Shell.run('echo hi')
+
+        assert calls[0][0] == popen_args
+        assert calls[0][1]['display'] == 'echo hi'
+        if system == 'Linux':
+            assert (calls[0][1]['shell'], calls[0][1]['executable']) == (True, 'bash')
+        else:
+            assert 'shell' not in calls[0][1]
 
     def test_commands_see_the_user_environment_without_the_launcher_marker(self, modules, monkeypatch, tmp_path):
         executable = tmp_path.joinpath('aplet')
@@ -209,11 +240,22 @@ class TestUtils:
 
         assert modules.utils.standalone_executable() is None
 
-    def test_command_error_names_command_status_and_last_line(self, modules):
-        with pytest.raises(modules.utils.CommandError) as exc:
-            modules.utils.Shell.run('echo starting; echo "BUILD FAILED" >&2; exit 3')
+    @pytest.mark.parametrize('system, quoted', [
+        ('Linux', "'it'\"'\"'s here'"),
+        ('Windows', "'it''s here'"),
+    ])
+    def test_shell_quote_follows_the_platform_shell(self, modules, fake_platform, system, quoted):
+        fake_platform(system)
 
-        assert str(exc.value) == '$ echo starting; echo "BUILD FAILED" >&2; exit 3 exited with status 3: BUILD FAILED'
+        assert modules.utils.Shell.quote("it's here") == quoted
+
+    def test_command_error_names_command_status_and_last_line(self, modules):
+        command = python("import sys; print('starting'); print('BUILD FAILED', file=sys.stderr); sys.exit(3)")
+
+        with pytest.raises(modules.utils.CommandError) as exc:
+            modules.utils.Shell.run_args(command, display='make build')
+
+        assert str(exc.value) == '$ make build exited with status 3: BUILD FAILED'
         assert exc.value.returncode == 3
 
     def test_command_error_without_output(self, modules):
@@ -231,9 +273,9 @@ class TestUtils:
                 events.append(event)
 
         with session.Run('install', [Recorder()]):
-            modules.utils.Shell.run('printf "0%%\\r50%%\\r100%%\\ndone\\n"')
+            modules.utils.Shell.run_args(python(r"import sys; sys.stdout.write('0%\r50%\r100%\ndone\n')"))
             with session.read_only():
-                modules.utils.Shell.run('true')
+                modules.utils.Shell.run_args(python('pass'))
 
         kinds = [type(event).__name__ for event in events]
         assert kinds == ['CommandStarted', 'OutputLine', 'OutputLine', 'CommandFinished', 'CommandStarted', 'CommandFinished']
@@ -271,7 +313,8 @@ class TestUtils:
         def kill(self):
             self.events.append(('kill',))
 
-    def test_shell_run_terminates_child_on_keyboard_interrupt_by_default(self, modules, monkeypatch):
+    def test_shell_run_terminates_child_on_keyboard_interrupt_by_default(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         events = []
         monkeypatch.setattr(modules.utils.subprocess, 'Popen', lambda *a, **k: self.FakePopen(events, *a, **k))
         monkeypatch.setattr(modules.utils.os, 'killpg', lambda pid, sig: events.append(('killpg', pid, sig)))
@@ -287,7 +330,8 @@ class TestUtils:
         assert ('wait', 5) in events
         assert ('kill',) not in events
 
-    def test_shell_run_terminates_process_group_when_new_session_requested(self, modules, monkeypatch):
+    def test_shell_run_terminates_process_group_when_new_session_requested(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         events = []
         monkeypatch.setattr(modules.utils.subprocess, 'Popen', lambda *a, **k: self.FakePopen(events, *a, **k))
         monkeypatch.setattr(modules.utils.os, 'killpg', lambda pid, sig: events.append(('killpg', pid, sig)))
@@ -300,6 +344,19 @@ class TestUtils:
         assert ('terminate',) not in events
         assert ('wait', 5) in events
         assert ('kill',) not in events
+
+    def test_new_session_on_windows_terminates_the_command_itself(self, modules, monkeypatch, fake_platform):
+        fake_platform('Windows')
+        # The 'oem' codec Windows output uses exists on Windows only.
+        monkeypatch.setattr(modules.utils.Shell, 'console_encoding', staticmethod(lambda: 'utf-8'))
+        events = []
+        monkeypatch.setattr(modules.utils.subprocess, 'Popen', lambda *a, **k: self.FakePopen(events, *a, **k))
+
+        with pytest.raises(KeyboardInterrupt):
+            modules.utils.Shell.run('Start-Sleep 10', start_new_session=True)
+
+        assert ('terminate',) in events
+        assert ('wait', 5) in events
 
     def test_patch_file_replaces_existing_block_without_duplicates(self, modules, tmp_path):
         target = tmp_path / 'config.sh'

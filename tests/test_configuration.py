@@ -252,7 +252,7 @@ class TestConfEditor:
         assert 'no changes were saved' in caplog.text
 
     def test_broken_file_opens_with_its_exact_text(self, modules, editor, monkeypatch):
-        user_config(modules).write_text('PREFERENCE: [unclosed\n')
+        user_config(modules).write_bytes(b'PREFERENCE: [unclosed\n')
         monkeypatch.setattr(modules.utils.Config, 'data', {})
 
         modules.main.main(['conf'])
