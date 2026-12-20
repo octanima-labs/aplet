@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+First public release.
+
+### Added
+
+- YAML application inventory that installs and uninstalls apps across Linux, macOS, and Windows, picking a package manager by preference order.
+- Package managers: apt, pacman, yay, dnf, yum, zypper, Homebrew, Chocolatey, Scoop, WinGet, Flatpak, Snap, npm, pip, pipx, and gitnest (Git-hosted releases). Missing managers can be bootstrapped.
+- Layered inventory sources with include/exclude filters, a user inventory, and review of user overrides whose upstream definition changed.
+- App versions, version resolvers, version pins, and version switching.
+- Per-manager and per-app post-install hooks, script-form `cmd` actions, and mapping-based `patch_file`.
+- Planned, confirmed, and logged install runs with live progress and a final summary. Installs never upgrade; `update` and `upgrade` are separate.
+- `inv list`, `inv search`, and `inv show`, with filtering by tag and category, hidden apps, and JSON output.
+- `aplet info` to report how Aplet sees the host, and `aplet doctor` for a read-only diagnosis with `file:line` locations.
+- Configuration managed with Confease and edited in place with `aplet conf`.
+- Terminal UI to browse the catalog, run installs, edit apps, and manage settings (sources, filters, hidden apps, pins, preferences).
+- Bundled inventory covering browsers, messaging, developer tools, notes, and disk-usage apps, with category-aware icons.
+- Standalone executables for Linux (x86_64, aarch64), macOS (Apple silicon), and Windows (x86_64), with `install.sh` and `install.ps1` installers; the package is also published on PyPI.
+
+### Fixed
+
+- Adding multiple GPG keys with pacman.
+- Crashes when the console cannot encode Unicode.
+- Inventory text handling and Ctrl+C interrupts on Windows.
+
+[Unreleased]: https://github.com/octanima-labs/aplet/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/octanima-labs/aplet/releases/tag/v0.1.0
