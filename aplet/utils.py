@@ -534,7 +534,8 @@ class Shell:
             capture_output: ``False`` leaves the output on the terminal,
                 unread and unreported.
             start_new_session: Run the command in its own process group,
-                which an interrupt stops as a whole.
+                which an interrupt stops as a whole. POSIX only: on Windows
+                an interrupt stops the command itself, as without this option.
 
         Raises:
             CommandError: The command failed and ``check`` is true.
@@ -612,7 +613,8 @@ class Shell:
             if check and returncode != 0:
                 raise CommandError(returncode, process.args, display=display)
             return subprocess.CompletedProcess(process.args, returncode, None, None)
-        use_process_group = kwargs.get('start_new_session') is True
+        # Windows has no process groups to signal (no os.killpg).
+        use_process_group = kwargs.get('start_new_session') is True and hasattr(os, 'killpg')
         started = Shell.start(popen_args, display=display, input=input_data, **kwargs)
         process = started.process
         try:
