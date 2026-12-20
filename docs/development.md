@@ -7,6 +7,14 @@ Aplet uses [Hatch](https://hatch.pypa.io/) to manage development environments. H
 - `default`: the project plus the `dev` extra (pytest, build, twine).
 - `docs`: the project plus the `docs` extra (Sphinx and extensions).
 
+CI does not test pushes to `main`; enable the repository's hooks once per clone so a direct push runs the test suite first:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`.githooks/pre-push` acts only on pushes to `main`: it requires a clean working tree whose `HEAD` is the pushed commit, then runs `hatch run pytest -q -x -n auto` and aborts the push on failure. It skips the slow TUI screen tests (marker `tui`) unless the push changes `aplet/tui/`, `tests/test_tui*`, `tests/conftest.py`, or `pyproject.toml`; the release runs them in any case. Skip the hook once with `git push --no-verify`.
+
 ## Verification
 
 Run the lightweight syntax check:
@@ -20,6 +28,8 @@ Run the test suite (extra arguments are passed to pytest):
 ```bash
 hatch run pytest
 hatch run test -k inventory
+hatch run pytest -n auto           # in parallel (pytest-xdist)
+hatch run pytest -m 'not tui'      # without the slow Textual screen tests
 ```
 
 The suite passes on Linux, macOS, and Windows, and CI runs it on all three. To keep it portable:
@@ -74,7 +84,7 @@ Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, and `pac
 - `scripts/lock-standalone --check`, which fails when `requirements/standalone.txt` no longer matches `pyproject.toml`;
 - ShellCheck and PSScriptAnalyzer on the installers, and the `tests/installers` behavior tests.
 
-Branch protection on `main` requires every one of these jobs to pass on a branch that is up to date with `main` before a pull request merges, so the merge commit holds exactly the tree that was tested and a push to `main` runs nothing. Admins may still push to `main` directly; run the relevant tests locally first. The release runs the whole suite again on the tagged commit before publishing anything.
+Branch protection on `main` requires every one of these jobs to pass on a branch that is up to date with `main` before a pull request merges, so the merge commit holds exactly the tree that was tested and a push to `main` runs nothing. Admins may still push to `main` directly; the `pre-push` hook (see [Setup](#setup)) runs the suite locally first. The release runs the whole suite again on the tagged commit before publishing anything.
 
 The required checks are listed by job name. After renaming a job or changing the test matrix, update them in the repository settings (**Branches → main**), or a pull request waits forever for a check that no longer exists.
 

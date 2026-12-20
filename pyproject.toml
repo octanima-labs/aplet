@@ -25,6 +25,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=9.0.3",
+  "pytest-xdist>=3.8",
   "build>=1.3.0",
   "twine>=6.1.0",
 ]
@@ -73,4 +74,5 @@ include = [
 [tool.pytest.ini_options]
 markers = [
   "integration: real package-manager tests that must run inside disposable containers",
+  "tui: Textual screen tests driven by Pilot; slow, skipped by the pre-push hook unless the TUI changed",
 ]

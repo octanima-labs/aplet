@@ -12,6 +12,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+# Slow Pilot-driven screens; the pre-push hook skips them unless the push touches the TUI.
+pytestmark = pytest.mark.tui
+
 
 HEADER = '### APLET INVENTORY ###\n'
 

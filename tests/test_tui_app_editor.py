@@ -15,6 +15,9 @@ from tests.test_tui_settings import (  # noqa: F401  (fixtures and helpers)
     write_inventory,
 )
 
+# Slow Pilot-driven screens; the pre-push hook skips them unless the push touches the TUI.
+pytestmark = pytest.mark.tui
+
 NO_BUILTIN = 'INVENTORY_SOURCES:\n  - {name: builtin, enabled: false}\n'
 
 USER_TEXT = HEADER + '''apps:
