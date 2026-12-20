@@ -174,13 +174,13 @@ crab:
   targets: [rustrover, rustup, cargo, rust]
 robot:
   icon: "🤖"
-  targets: [android-studio, machine, ai, ml, llm, assistant]
+  targets: [android-studio, android, machine, ai, ml, llm, assistant, agent]
 waning-crescent-moon:
   icon: "🌘"
   targets: [eclipse]
 puzzle-piece:
   icon: "🧩"
-  targets: [netbeans, tmux]
+  targets: [netbeans, tmux, skill, plugin]
 postbox:
   icon: "📮"
   targets: [postman]
@@ -324,7 +324,7 @@ scroll:
   targets: [log]
 microscope:
   icon: "🔬"
-  targets: [science, scientific]
+  targets: [science, scientific, reverse-engineering, decompiler]
 check-mark-button:
   icon: "✅"
   targets: [todo, task]

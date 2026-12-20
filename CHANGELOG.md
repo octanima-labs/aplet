@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Bundled apps: the AI coding agents `pi`, `hermes-agent` and `orca-ide`; the agent skills and plugins `ponytail`, `impeccable`, `walkthrough`, `understand-anything` and `rea`, installed into every agent found (opencode, pi, hermes; Linux and macOS); `jadx` and `jadx-mcp`; `android-studio` and `android-cli`; and `artcraft-launcher`.
+
+### Fixed
+
+- The bundled `opencode` app installs opencode 2 through npm, from `@opencode/cli`; the `opencode-ai` package stays on 1.x.
+
 ## [0.1.0] - 2026-12-20
 
 First public release.

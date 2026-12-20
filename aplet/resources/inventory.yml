@@ -676,7 +676,8 @@ apps:
       brew:
         candidate: anomalyco/tap/opencode
       npm:
-        candidate: opencode-ai
+        # opencode 2 moved to @opencode/cli; opencode-ai stays on 1.x.
+        candidate: '@opencode/cli'
       gitnest:
         candidate: github/anomalyco/opencode
         # Skip the desktop app and the builds for CPUs without AVX2.
@@ -718,6 +719,352 @@ apps:
         candidate: '@fission-ai/openspec'
     installers:
     dependencies: ['nodejs']
+  # AI coding agents.
+  pi:
+    description: Minimal, extensible AI coding agent harness for the terminal.
+    homepage: https://pi.dev
+    # The npm package needs Node.js 22.19 or later. The pi.dev install script is
+    # left out: its uninstall needs a terminal.
+    candidate: pi-coding-agent
+    category: [development, ai, agents]
+    tags: [cli, ai, coding]
+    managers:
+      yay:
+        candidate: pi-coding-agent-bin
+      brew:
+      scoop:
+      winget:
+        candidate: EarendilWorks.pi
+      npm:
+        candidate: '@earendil-works/pi-coding-agent'
+  hermes-agent:
+    description: Self-improving AI agent from Nous Research, with persistent memory and chat gateways.
+    homepage: https://hermesagent.com
+    # The install script is the only supported CLI channel: Nous lists the brew,
+    # PyPI and AUR packages as unsupported, and npm's 'hermes-agent' is a third-party bridge.
+    candidate: hermes
+    commands: hermes
+    category: [development, ai, agents]
+    tags: [cli, ai, coding]
+    installers:
+      macos_linux:
+      - cmd: |
+          set -o pipefail
+          curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive
+      win:
+      - cmd: |
+          & ([scriptblock]::Create((Invoke-RestMethod https://hermesagent.com/install.ps1))) -NonInteractive
+    uninstallers:
+      # Keeps the configuration and data in ~/.hermes; 'hermes uninstall --full' removes them too.
+      macos_linux:
+      - cmd: hermes uninstall --yes
+      win:
+      - cmd: hermes uninstall --yes
+  orca-ide:
+    description: Agent development environment that runs coding agents in parallel, each in its own worktree.
+    homepage: https://orca.dev
+    # Named orca-ide because 'orca' is also GNOME's screen reader. The command is
+    # orca-ide from the AppImage (gitnest), stably-orca from the AUR package, and
+    # orca on macOS.
+    candidate: orca-ide
+    category: [development, ai, agents]
+    tags: [gui, ai, coding]
+    managers:
+      yay:
+        candidate: stably-orca-bin
+      brew:
+        # Official tap; the bare 'orca' cask is an unrelated tool.
+        candidate: --cask stablyai/orca/orca
+      winget:
+        candidate: StablyAI.Orca
+      gitnest:
+        candidate: github/stablyai/orca
+        # Linux: the AppImage, not the packages, the runtime or the server.
+        # macOS and Windows use brew and winget.
+        asset_name: ['^.deb', '^.rpm', '^runtime', '^server', '^sourcemaps']
+        links: [orca-ide]
+  # Agent skills and plugins. Each installs into every supported agent found
+  # on PATH (opencode, pi, hermes) and fails when none is. After adding an
+  # agent, run 'aplet install -f APP' to install into it too.
+  ponytail:
+    description: Lazy senior developer mode for coding agents; small, focused code changes.
+    homepage: https://github.com/DietrichGebert/ponytail
+    category: [development, ai, skills]
+    tags: [ai, coding]
+    installers:
+      macos_linux:
+      - cmd: |
+          found=0
+          if command -v opencode >/dev/null; then
+            # 'opencode plugin add' arrived in opencode 2.
+            if [ "$(opencode --version | grep -oE '[0-9]+' | head -n1)" -ge 2 ]; then
+              opencode plugin add @dietrichgebert/ponytail
+              found=1
+            else
+              echo 'Skipping opencode: ponytail needs opencode 2 or later' >&2
+            fi
+          fi
+          if command -v pi >/dev/null; then
+            pi install git:github.com/DietrichGebert/ponytail
+            found=1
+          fi
+          if command -v hermes >/dev/null; then
+            # Until NousResearch/hermes-agent#125937 lands, 'plugins install' may
+            # reject the plugin schema; ponytail's INSTALL.md documents the clone.
+            if ! hermes plugins install DietrichGebert/ponytail --enable --yes-deps; then
+              dir="${HERMES_HOME:-$HOME/.hermes}/plugins/ponytail"
+              [ -d "$dir" ] || git clone https://github.com/DietrichGebert/ponytail.git "$dir"
+              hermes plugins enable ponytail
+            fi
+            found=1
+          fi
+          [ "$found" = 1 ] || { echo 'No supported agent found on PATH: opencode, pi, hermes' >&2; exit 1; }
+    uninstallers:
+      macos_linux:
+      - cmd: |
+          opencode_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+          if grep -qs '@dietrichgebert/ponytail' "$opencode_dir"/opencode.json*; then
+            if [ "$(opencode --version | grep -oE '[0-9]+' | head -n1)" -ge 2 ]; then
+              opencode plugin remove @dietrichgebert/ponytail
+            else
+              echo "opencode 1.x cannot remove plugins: delete @dietrichgebert/ponytail from $opencode_dir/opencode.json" >&2
+            fi
+          fi
+          if grep -qs 'DietrichGebert/ponytail' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json"; then
+            pi remove git:github.com/DietrichGebert/ponytail
+          fi
+          if [ -d "${HERMES_HOME:-$HOME/.hermes}/plugins/ponytail" ]; then
+            hermes plugins remove ponytail
+          fi
+    probes:
+      macos_linux:
+      - cmd: |
+          opencode_dir="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+          grep -qs '@dietrichgebert/ponytail' "$opencode_dir"/opencode.json* \
+            || grep -qs 'DietrichGebert/ponytail' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/settings.json" \
+            || [ -d "${HERMES_HOME:-$HOME/.hermes}/plugins/ponytail" ]
+  impeccable:
+    description: Design skill for coding agents that steers them toward polished UI and UX.
+    homepage: https://github.com/pbakaus/impeccable
+    # Impeccable has no uninstall command: the uninstaller removes what 'install' writes.
+    category: [development, ai, skills]
+    tags: [ai, coding, design]
+    dependencies: ['nodejs']
+    installers:
+      macos_linux:
+      - cmd: |
+          providers=''
+          for agent in opencode pi hermes; do
+            command -v "$agent" >/dev/null && providers="$providers,$agent"
+          done
+          [ -n "$providers" ] || { echo 'No supported agent found on PATH: opencode, pi, hermes' >&2; exit 1; }
+          npx -y impeccable install -y --scope=global --providers="${providers#,}"
+          # The Hermes design hook is installed disabled.
+          if command -v hermes >/dev/null; then
+            hermes plugins enable impeccable-design-hook
+          fi
+    uninstallers:
+      macos_linux:
+      - cmd: |
+          hermes_home="${HERMES_HOME:-$HOME/.hermes}"
+          if [ -d "$hermes_home/plugins/impeccable-design-hook" ]; then
+            hermes plugins remove impeccable-design-hook
+          fi
+          pi_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+          rm -rf \
+            "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/impeccable" \
+            "$pi_dir/skills/impeccable" \
+            "$pi_dir/extensions/impeccable-design-hook" \
+            "$hermes_home/skills/impeccable" \
+            "${IMPECCABLE_HOME:-$HOME/.impeccable}"
+    probes:
+      macos_linux:
+      - cmd: |
+          [ -d "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/skills/impeccable" ] \
+            || [ -d "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills/impeccable" ] \
+            || [ -d "${HERMES_HOME:-$HOME/.hermes}/skills/impeccable" ]
+  walkthrough:
+    description: Agent skill that walks you through a codebase or a change step by step.
+    homepage: https://github.com/alexanderop/walkthrough
+    # Installed from the octanima-labs fork until alexanderop/walkthrough#5 is
+    # merged: upstream names the skill file skill.md, which the skills CLI and
+    # agent discovery miss. The fork only renames it to SKILL.md.
+    category: [development, ai, skills]
+    tags: [ai, coding]
+    dependencies: ['nodejs']
+    installers:
+      macos_linux:
+      - cmd: |
+          agents=''
+          command -v opencode >/dev/null && agents="$agents -a opencode"
+          command -v pi >/dev/null && agents="$agents -a pi"
+          command -v hermes >/dev/null && agents="$agents -a hermes-agent"
+          [ -n "$agents" ] || { echo 'No supported agent found on PATH: opencode, pi, hermes' >&2; exit 1; }
+          npx -y skills add https://github.com/octanima-labs/walkthrough --skill walkthrough -g $agents -y
+    uninstallers:
+      macos_linux:
+      - cmd: |
+          agents=''
+          command -v opencode >/dev/null && agents="$agents -a opencode"
+          command -v pi >/dev/null && agents="$agents -a pi"
+          command -v hermes >/dev/null && agents="$agents -a hermes-agent"
+          [ -n "$agents" ] || { echo 'No supported agent found on PATH: opencode, pi, hermes' >&2; exit 1; }
+          npx -y skills remove walkthrough -g $agents -y
+    probes:
+      macos_linux:
+      - cmd: |
+          [ -e "$HOME/.agents/skills/walkthrough" ] || [ -e "${HERMES_HOME:-$HOME/.hermes}/skills/walkthrough" ]
+  understand-anything:
+    description: Agent skills that turn a codebase into a knowledge graph to explore, explain and onboard.
+    homepage: https://github.com/KnowifyLab/Understand-Anything
+    # The script clones the repository to ~/.understand-anything/repo and links
+    # its skills; opencode and pi share ~/.agents/skills.
+    category: [development, ai, skills]
+    tags: [ai, coding]
+    dependencies: ['git']
+    installers:
+      macos_linux:
+      - cmd: |
+          set -o pipefail
+          url=https://raw.githubusercontent.com/KnowifyLab/Understand-Anything/main/install.sh
+          platforms=''
+          if command -v opencode >/dev/null; then
+            platforms=opencode
+          elif command -v pi >/dev/null; then
+            platforms=pi
+          fi
+          command -v hermes >/dev/null && platforms="$platforms hermes"
+          [ -n "$platforms" ] || { echo 'No supported agent found on PATH: opencode, pi, hermes' >&2; exit 1; }
+          for platform in $platforms; do
+            curl -fsSL "$url" | bash -s "$platform"
+          done
+    uninstallers:
+      macos_linux:
+      - cmd: |
+          repo="${UA_DIR:-$HOME/.understand-anything/repo}"
+          if [ -f "$repo/install.sh" ]; then
+            for platform in opencode hermes; do
+              bash "$repo/install.sh" --uninstall "$platform"
+            done
+          fi
+          rm -rf "$repo"
+    probes:
+      macos_linux:
+      - cmd: |
+          [ -L "$HOME/.agents/skills/understand" ] || [ -L "$HOME/.hermes/skills/understand-anything" ]
+  rea:
+    description: Reverse Engineer Anything; MCP server and skill that give coding agents reverse-engineering tools.
+    homepage: https://rea.tools
+    # Installed globally rather than run with npx: setup records the path of the
+    # running CLI, which npx keeps in a cache. Needs Node.js 22.23.4+, 24.22.1+
+    # or 26.12.1+. Ghidra, Hopper or JADX add analysis engines.
+    # Setup registers only the agents it detects, and records the absolute
+    # path of node: after adding an agent or switching Node.js versions (nvm),
+    # run 'aplet install -f rea' to register it again.
+    candidate: rea
+    category: [development, reverse-engineering]
+    tags: [cli, ai, mcp]
+    dependencies: ['nodejs']
+    installers:
+      macos_linux:
+      - cmd:
+        - npm install -g rea-agents
+        - rea setup --yes --all-detected
+    uninstallers:
+      # Keeps ~/.rea and rea.json; 'rea uninstall --purge-data' clears the caches too.
+      macos_linux:
+      - cmd:
+        - rea uninstall
+        - npm uninstall -g rea-agents
+  # Reverse engineering.
+  jadx:
+    description: Dex to Java decompiler for Android apps, with a command line and a GUI.
+    homepage: https://github.com/skylot/jadx
+    # Needs Java 11 or later. No gitnest entry: its zip needs a Java runtime.
+    # Flathub covers distributions that do not package it, GUI only.
+    candidate: jadx
+    commands: [jadx, jadx-gui]
+    category: [development, reverse-engineering]
+    tags: [gui, cli, java, android]
+    managers:
+      pacman:
+      brew:
+      scoop:
+        bucket_name: extras
+        candidate: extras/jadx
+      winget:
+        candidate: Skylot.jadx
+      flatpak:
+        candidate: com.github.skylot.jadx
+  jadx-mcp:
+    description: JADX plugin and MCP server that let coding agents drive a live JADX GUI session.
+    homepage: https://github.com/zinja-coder/jadx-mcp-server
+    # Installs the jadx-ai-mcp plugin and the jadx_mcp_server command. Register
+    # the server in each agent by hand, for example as a local MCP server running
+    # 'jadx_mcp_server' (stdio); it talks to the plugin on port 8650.
+    candidate: jadx_mcp_server
+    category: [development, reverse-engineering]
+    tags: [ai, mcp, android]
+    dependencies: ['jadx', 'uv']
+    installers:
+      macos_linux:
+      - cmd: |
+          command -v jadx >/dev/null || { echo 'jadx-mcp needs the jadx command; the Flatpak build does not provide it' >&2; exit 1; }
+          jadx plugins --install github:zinja-coder:jadx-ai-mcp
+          uv tool install git+https://github.com/zinja-coder/jadx-mcp-server
+    uninstallers:
+      macos_linux:
+      - cmd:
+        - jadx plugins --uninstall jadx-ai-mcp
+        - uv tool uninstall jadx-mcp-server
+  # Android development.
+  android-studio:
+    description: Google's official IDE for Android development.
+    homepage: https://developer.android.com/studio
+    candidate: android-studio
+    category: [development, ide, android]
+    tags: [gui, android, jetbrains]
+    managers:
+      yay:
+      brew:
+        candidate: --cask android-studio
+      scoop:
+        bucket_name: extras
+        candidate: extras/android-studio
+      winget:
+        candidate: Google.AndroidStudio
+      flatpak:
+        candidate: com.google.AndroidStudio
+      snap:
+        classic: true
+  android-cli:
+    description: Google's Android command line for agents; creates, builds and runs Android projects.
+    homepage: https://developer.android.com/tools/agents/android-cli
+    # Run 'android init' afterwards to add its skill to the agents it detects.
+    # Google's apt repository is plain HTTP, which the apt manager does not take;
+    # the per-user install script covers Linux instead.
+    candidate: android-cli
+    commands: android
+    category: [development, mobile, android]
+    tags: [cli, ai, android]
+    managers:
+      yay:
+      brew:
+        # Google's tap ships a cask.
+        candidate: --cask android/tap/android-cli
+      winget:
+        candidate: Google.AndroidCLI
+    installers:
+      linux:
+      - cmd: |
+          set -o pipefail
+          curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+    uninstallers:
+      linux:
+      - cmd: rm -f ~/.local/bin/android
+    probes:
+      linux:
+      - cmd: command -v android
   pycharm:
     description: JetBrains IDE for Python.
     homepage: https://www.jetbrains.com/pycharm/
@@ -768,6 +1115,28 @@ apps:
       snap:
       brew:
     installers:
+  artcraft-launcher:
+    description: Launcher for ArtCraft, an AI image and video creation studio.
+    homepage: https://getartcraft.com
+    candidate: artcraft-launcher
+    category: [media, graphics, ai]
+    tags: [gui, ai, art, creative]
+    # WinGet packages the ArtCraft apps but not the launcher.
+    managers:
+      yay:
+        candidate: artcraft-launcher-bin
+      brew:
+        candidate: --cask artcraft-launcher
+      gitnest:
+        candidate: github/storytold/craft-launcher
+        # Linux: the AppImage. Windows: the portable zip. macOS uses brew.
+        asset_name: ['^.deb', '^.rpm', '^tar', '^.flatpak', '^web']
+        links: [artcraft-launcher]
+        post_install:
+          # Without its portable.txt marker the portable build keeps its settings in
+          # %APPDATA%, not beside the executable, so they survive updates.
+          win:
+          - cmd: Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path {{install:destination}} 'portable.txt')
   brave:
     description: Privacy-focused web browser that blocks ads and trackers.
     homepage: https://brave.com

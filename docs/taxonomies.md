@@ -43,23 +43,29 @@ Recommended hierarchy:
 ```text
 development
   ai
+    agents
+    skills
     tools
   api
     clients
   containers
   editors
   ide
+    android
     java
     python
   javascript
     libraries
     runtimes
+  mobile
+    android
   python
     libraries
     runtimes
     tooling
   terminal
     multiplexers
+  reverse-engineering
   version-control
   web
     servers
@@ -85,6 +91,7 @@ internet
 
 media
   graphics
+    ai
     drawing
   music
   video
@@ -119,10 +126,10 @@ Recommended shared tag vocabulary:
 
 - Interface and style: `cli`, `gui`, `tui`.
 - Importance: `essential`, `recommended`, `popular`.
-- Ecosystems: `python`, `javascript`, `jetbrains`.
+- Ecosystems: `python`, `javascript`, `java`, `android`, `jetbrains`.
 - Usage: `editor`, `browser`, `terminal`, `container`, `devops`, `testing`, `coding`.
 - Platform and desktop: `desktop`, `wayland`, `tiling`, `cross-platform`, `sandboxed`.
-- Domain: `ai`, `http`, `yaml`, `html`, `scraping`, `markdown`, `sync`, `privacy`, `gaming`, `recording`, `streaming`, `art`, `creative`, `encryption`, `runtime`, `aur`.
+- Domain: `ai`, `mcp`, `design`, `http`, `yaml`, `html`, `scraping`, `markdown`, `sync`, `privacy`, `gaming`, `recording`, `streaming`, `art`, `creative`, `encryption`, `runtime`, `aur`.
 
 ## How To Choose Categories
 
