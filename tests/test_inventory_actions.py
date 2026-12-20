@@ -1,10 +1,7 @@
-import platform
-
 import pytest
 import yaml
 
-
-posix_only = pytest.mark.skipif(platform.system() == 'Windows', reason='runs real bash commands')
+from tests.conftest import posix_only
 
 
 def run_script(modules, actions, app_name='demo'):
@@ -85,10 +82,10 @@ class TestCmdScriptPreamble:
             ('Windows', "$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true"),
         ],
     )
-    def test_script_preamble_per_platform(self, modules, monkeypatch, system, preamble):
+    def test_script_preamble_per_platform(self, modules, monkeypatch, fake_platform, system, preamble):
         calls = []
         traces = []
-        monkeypatch.setattr(modules.runners.platform, 'system', lambda: system)
+        fake_platform(system)
         monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command: calls.append(command))
         monkeypatch.setattr(modules.runners.logger, 'trace', lambda message: traces.append(message))
 
@@ -309,12 +306,12 @@ class TestBundledInventories:
         ]
         assert all(isinstance(action.payload, dict) for action in patch_actions)
 
-    def test_bundled_nodejs_installs_node_versions_through_nvm(self, modules, monkeypatch):
+    def test_bundled_nodejs_installs_node_versions_through_nvm(self, modules, monkeypatch, fake_platform):
         path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
         inventory = modules.inventory.AppInventory().load(path, strict=True)
         nodejs = inventory.get_app('nodejs')
         commands = []
-        monkeypatch.setattr(modules.runners.platform, 'system', lambda: 'Linux')
+        fake_platform('Linux')
         monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: commands.append(command))
 
         nodejs.installers['macos_linux'].run(

@@ -95,8 +95,9 @@ class TestCLI:
     def test_unencodable_output_prints_question_marks_instead_of_failing(self, modules, monkeypatch):
         import io
 
-        legacy = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
-        utf = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        # newline='\n': compare the same bytes on every host (Windows text streams write \r\n).
+        legacy = io.TextIOWrapper(io.BytesIO(), encoding='cp1252', newline='\n')
+        utf = io.TextIOWrapper(io.BytesIO(), encoding='utf-8', newline='\n')
         monkeypatch.setattr(sys, 'stdout', legacy)
         monkeypatch.setattr(sys, 'stderr', utf)
 

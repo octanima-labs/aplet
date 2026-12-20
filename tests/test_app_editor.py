@@ -261,7 +261,7 @@ def system_config(modules):
 def user_config(modules, text):
     path = modules.utils.Config.FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding='utf-8')
     modules.utils.Config.load()
     return path
 
@@ -286,7 +286,7 @@ class TestIconOverrideKeys:
             'ICON_OVERRIDES.apps.my-tool': '🔧',
         })
 
-        text = path.read_text()
+        text = path.read_text(encoding='utf-8')
         assert '# mine\n' in text
         assert yaml.safe_load(text)['ICON_OVERRIDES']['apps'] == {'my-tool': '🔧'}
         assert modules.utils.Config.user_values()[0]['ICON_OVERRIDES.apps'] == {'my-tool': '🔧'}

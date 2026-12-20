@@ -6,11 +6,10 @@ from tests.conftest import completed
 
 
 @pytest.fixture
-def commands(modules, monkeypatch):
+def commands(modules, monkeypatch, fake_platform):
     captured = []
     monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: captured.append(cmd) or completed())
-    monkeypatch.setattr(modules.managers.ut.platform, 'system', lambda: 'Linux')
-    monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 0, raising=False)
+    fake_platform('Linux', euid=0)
     return captured
 
 

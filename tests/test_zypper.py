@@ -1,5 +1,10 @@
 from pathlib import Path
 
+import pytest
+
+
+pytestmark = pytest.mark.host('Linux')
+
 
 class TestZypper:
     def test_repo_dir_points_to_zypp_repos_directory(self, modules):

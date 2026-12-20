@@ -6,6 +6,9 @@ import yaml
 from tests.conftest import completed
 
 
+pytestmark = pytest.mark.host('Windows')
+
+
 NON_INTERACTIVE = '--silent --disable-interactivity --accept-package-agreements --accept-source-agreements'
 NO_APPLICATIONS_FOUND = 0x8A150014
 UPDATE_NOT_APPLICABLE = 0x8A15002B
@@ -90,7 +93,7 @@ class TestInstall:
     def test_install_uses_exact_id_from_the_entry(self, modules, shell):
         modules.managers.Winget.install_target({'candidate': 'Git.Git'}, 'git')
 
-        assert shell['commands'] == [f'winget install --id Git.Git --exact --source winget {NON_INTERACTIVE}']
+        assert shell['commands'] == [f"winget install --id 'Git.Git' --exact --source 'winget' {NON_INTERACTIVE}"]
 
     def test_install_with_source_scope_version_and_force(self, modules, shell):
         entry = {'candidate': 'Demo.App', 'source': 'msstore', 'scope': 'user'}
@@ -98,7 +101,7 @@ class TestInstall:
         modules.managers.Winget.install_target(entry, 'demo', force=True, version='1.2.3')
 
         assert shell['commands'] == [
-            f'winget install --id Demo.App --exact --source msstore {NON_INTERACTIVE} --scope user --version 1.2.3 --force'
+            f"winget install --id 'Demo.App' --exact --source 'msstore' {NON_INTERACTIVE} --scope user --version '1.2.3' --force"
         ]
 
     def test_prepare_runs_nothing(self, modules, shell):
@@ -154,8 +157,8 @@ class TestInstall:
 
         assert status == modules.runners.SCRIPT_OK
         assert shell['commands'] == [
-            f'winget install --id Git.Git --exact --source winget {NON_INTERACTIVE}',
-            f'winget install --id Microsoft.PowerShell --exact --source winget {NON_INTERACTIVE}',
+            f"winget install --id 'Git.Git' --exact --source 'winget' {NON_INTERACTIVE}",
+            f"winget install --id 'Microsoft.PowerShell' --exact --source 'winget' {NON_INTERACTIVE}",
         ]
 
 
@@ -165,7 +168,7 @@ class TestUninstallAndState:
         modules.managers.Winget.cleanup({'candidate': 'Mozilla.Firefox'}, remove_repo=True)
 
         assert shell['commands'] == [
-            'winget uninstall --id Mozilla.Firefox --exact --silent --disable-interactivity --accept-source-agreements'
+            "winget uninstall --id 'Mozilla.Firefox' --exact --silent --disable-interactivity --accept-source-agreements"
         ]
 
     def test_uninstall_failure_raises(self, modules, shell):
@@ -319,8 +322,8 @@ class TestUpdateAndUpgrade:
         modules.managers.Winget.upgrade('Git.Git', 'Mozilla.Firefox')
 
         assert shell['commands'] == [
-            f'winget upgrade --id Git.Git --exact {NON_INTERACTIVE}',
-            f'winget upgrade --id Mozilla.Firefox --exact {NON_INTERACTIVE}',
+            f"winget upgrade --id 'Git.Git' --exact {NON_INTERACTIVE}",
+            f"winget upgrade --id 'Mozilla.Firefox' --exact {NON_INTERACTIVE}",
         ]
 
     def test_upgrade_everything(self, modules, shell):

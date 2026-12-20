@@ -613,7 +613,7 @@ class InventoryFile:
         A new app is appended to the end of ``apps``. An existing app is
         replaced in its original position.
         """
-        source_text = Path(source_path).read_text()
+        source_text = Path(source_path).read_text(encoding='utf-8')
         # Load the item nested under `apps:` so its comments keep the right column.
         source = _round_trip_yaml().load('apps:\n' + textwrap.indent(source_text, '  '))
         source_apps = source['apps']
@@ -639,7 +639,7 @@ class InventoryFile:
         self._dump(document)
 
     def _load(self) -> CommentedMap:
-        document = _round_trip_yaml().load(self.path.read_text())
+        document = _round_trip_yaml().load(self.path.read_text(encoding='utf-8'))
         return document if document is not None else CommentedMap()
 
     @staticmethod

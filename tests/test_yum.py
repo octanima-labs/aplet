@@ -1,3 +1,9 @@
+import pytest
+
+
+pytestmark = pytest.mark.host('Linux')
+
+
 class TestYum:
     def test_commands_use_yum_cli(self, modules, monkeypatch):
         commands = []

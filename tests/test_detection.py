@@ -1,6 +1,7 @@
 """Install-state detection from installed-package lists read once per command."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -212,10 +213,11 @@ class TestPip:
         assert Pip.installed_in(packages, {}, 'typing-extensions>=4') is True
         assert Pip.installed_in(packages, {}, 'rich') is False
 
-    def test_each_virtual_environment_is_listed_once(self, modules, monkeypatch):
+    def test_each_virtual_environment_is_listed_once(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         calls = _shell(monkeypatch, modules, {
-            '/venvs/a/bin/activate': json.dumps([{'name': 'rich'}]),
-            '/venvs/b/bin/activate': json.dumps([{'name': 'httpx'}]),
+            str(Path('/venvs/a', 'bin', 'activate')): json.dumps([{'name': 'rich'}]),
+            str(Path('/venvs/b', 'bin', 'activate')): json.dumps([{'name': 'httpx'}]),
         })
         Pip = modules.managers.Pip
 

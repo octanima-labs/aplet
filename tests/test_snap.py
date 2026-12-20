@@ -1,4 +1,9 @@
+import pytest
+
 from tests.conftest import completed
+
+
+pytestmark = pytest.mark.host('Linux')
 
 
 class TestSnap:
@@ -25,7 +30,6 @@ class TestSnap:
     def test_install_supports_optional_channel_and_classic(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Snap.install('vlc')
         modules.managers.Snap.install('vlc', channel='edge')
@@ -42,7 +46,6 @@ class TestSnap:
     def test_uninstall_and_upgrade_commands(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Snap.uninstall('vlc')
         modules.managers.Snap.update()
@@ -74,7 +77,6 @@ class TestSnap:
     def test_install_target_uses_channel_and_classic_from_manager_config(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Snap.install_target({'candidate': 'code', 'channel': 'edge', 'classic': True}, 'code')
         modules.managers.Snap.uninstall_target({'candidate': 'code', 'channel': 'edge', 'classic': True}, 'code')

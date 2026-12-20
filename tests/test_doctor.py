@@ -51,10 +51,10 @@ def doctor(modules):
 
 
 @pytest.fixture
-def host(modules, monkeypatch):
+def host(modules, monkeypatch, fake_platform):
     """Linux host outside WSL and virtual environments with only ``pacman`` 7.1.0; returns the ``which`` map."""
     sysinfo = importlib.import_module('aplet.sysinfo')
-    monkeypatch.setattr(sysinfo.platform, 'system', lambda: 'Linux')
+    fake_platform('Linux')
     monkeypatch.setattr(sysinfo.platform, 'release', lambda: '6.18.65-1-lts')
     monkeypatch.delenv('WSL_DISTRO_NAME', raising=False)
     monkeypatch.setattr(sysinfo.sys, 'prefix', sysinfo.sys.base_prefix)

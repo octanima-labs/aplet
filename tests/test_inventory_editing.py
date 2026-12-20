@@ -124,6 +124,27 @@ class TestInventoryRemove:
         assert modules.inventory.AppInventory().load(modules.inventory_path).apps == []
 
 
+class TestNonAsciiText:
+    """Inventories are UTF-8 on every host, also where the locale encoding is a legacy code page (Windows)."""
+
+    INVENTORY = '### APLET INVENTORY ###\napps:\n  htop:\n    description: Visor de procesos ñ 🔧\n  git:\n    candidate: git\n'
+    SOURCE = 'demo:\n  description: Démo ✓\n  candidate: demo\n'
+
+    def test_add_and_remove_keep_non_ascii_text(self, modules, monkeypatch, tmp_path):
+        modules.inventory_path.write_bytes(self.INVENTORY.encode('utf-8'))
+        modules.main.INVENTORY = modules.inventory.AppInventory().load(modules.inventory_path)
+        source = tmp_path / 'demo.yml'
+        source.write_bytes(self.SOURCE.encode('utf-8'))
+
+        run_cli(modules, monkeypatch, 'add', '--source', str(source))
+        run_cli(modules, monkeypatch, 'rm', '-f', 'git')
+
+        data = yaml.safe_load(modules.inventory_path.read_bytes().decode('utf-8'))
+        assert data['apps']['htop']['description'] == 'Visor de procesos ñ 🔧'
+        assert data['apps']['demo']['description'] == 'Démo ✓'
+        assert 'git' not in data['apps']
+
+
 class TestBundledInventoryRoundTrip:
     def test_round_trip_preserves_comments_content_and_is_stable(self, modules, tmp_path):
         original = (modules.repo_root / 'aplet' / 'resources' / 'inventory.yml').read_text()
@@ -210,7 +231,8 @@ class TestRepeatedKeysRefused:
 
         assert modules.inventory_path.read_text() == REPEATED_APP_TEXT
         assert "App 'htop' is defined more than once, at lines 4, 19" in caplog.text
-        assert "aplet doctor --inventory ~/.config/aplet/inventory.yml" in caplog.text
+        user_inventory = modules.inventory_path.relative_to(modules.home).as_posix()  # .config/aplet/... on Linux
+        assert f"aplet doctor --inventory ~/{user_inventory}" in caplog.text
 
     def test_rm_refuses_a_target_with_a_repeated_app(self, modules, monkeypatch, caplog):
         write_inventory(modules, REPEATED_APP_TEXT)

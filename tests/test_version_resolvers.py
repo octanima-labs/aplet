@@ -171,10 +171,10 @@ class TestUrlAndCommand:
         with pytest.raises(modules.versions.ResolutionError, match='does not match'):
             resolver(modules, {'url': 'https://example.org', 'regex': 'v[0-9]+'}).resolve()
 
-    def test_command_value(self, modules, monkeypatch):
+    def test_command_value(self, modules, monkeypatch, fake_platform):
         commands = []
         monkeypatch.setattr(modules.versions.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed('v2.1.0\n'))
-        monkeypatch.setattr(modules.runners.platform, 'system', lambda: 'Linux')
+        fake_platform('Linux')
 
         assert resolver(modules, {'cmd': 'git ls-remote --tags r | tail -n1'}).resolve() == 'v2.1.0'
         assert commands == ['set -e\ngit ls-remote --tags r | tail -n1']

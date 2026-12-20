@@ -907,7 +907,7 @@ class TestAppInventory:
 
         assert commands == ['yay -S --noconfirm --needed visual-studio-code-bin']
 
-    def test_install_with_snap_uses_manager_candidate_channel_and_classic_without_update(self, modules, monkeypatch):
+    def test_install_with_snap_uses_manager_candidate_channel_and_classic_without_update(self, modules, monkeypatch, fake_platform):
         api = modules.inventory.AppInventory()
         app = modules.inventory.App('vscode', candidate='code')
         app.add_manager('snap', candidate='code', channel='edge', classic=True)
@@ -918,7 +918,7 @@ class TestAppInventory:
         monkeypatch.setattr(modules.managers.PackageManger, 'MANAGER', modules.managers.Snap)
         monkeypatch.setattr(modules.managers.ut.Platform, 'detect_package_managers', lambda: ['snap'])
         monkeypatch.setattr(modules.managers.Snap, 'is_installed_target', staticmethod(lambda target_mgr, candidate: False))
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
+        fake_platform('Linux')
         monkeypatch.setattr(
             modules.managers.ut.Shell,
             'run',

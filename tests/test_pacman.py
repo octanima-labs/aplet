@@ -1,4 +1,9 @@
+import pytest
+
 from tests.conftest import completed
+
+
+pytestmark = pytest.mark.host('Linux')
 
 
 class TestPacman:
@@ -163,7 +168,6 @@ fpr:::::::::2222222222222222222222222222222222222222:
         self._repo_files(modules, monkeypatch, tmp_path)
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd, **kwargs: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
         repo = '[demo]\nServer = https://example.com/$arch'
 
         modules.managers.Pacman.prepare({'candidate': 'demo'})

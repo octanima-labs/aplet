@@ -1,4 +1,9 @@
+import pytest
+
 from tests.conftest import completed
+
+
+pytestmark = pytest.mark.host('Windows')
 
 
 class TestChoco:

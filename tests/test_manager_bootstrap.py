@@ -313,8 +313,8 @@ class TestBootstrapPlan:
 
 
 class TestUserToolDirs:
-    def test_posix_defaults(self, modules, monkeypatch):
-        monkeypatch.setattr('platform.system', lambda: 'Linux')
+    def test_posix_defaults(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         monkeypatch.delenv('PYENV_ROOT', raising=False)
         home = modules.home
 
@@ -324,8 +324,8 @@ class TestUserToolDirs:
             home.joinpath('.pyenv', 'shims'),
         ]
 
-    def test_posix_pyenv_root(self, modules, monkeypatch, tmp_path):
-        monkeypatch.setattr('platform.system', lambda: 'Linux')
+    def test_posix_pyenv_root(self, modules, monkeypatch, tmp_path, fake_platform):
+        fake_platform('Linux')
         root = tmp_path.joinpath('pyenv-root')
         monkeypatch.setenv('PYENV_ROOT', str(root))
 
@@ -333,8 +333,8 @@ class TestUserToolDirs:
 
         assert dirs[1:] == [root.joinpath('bin'), root.joinpath('shims')]
 
-    def test_windows(self, modules, monkeypatch, tmp_path):
-        monkeypatch.setattr('platform.system', lambda: 'Windows')
+    def test_windows(self, modules, monkeypatch, tmp_path, fake_platform):
+        fake_platform('Windows')
         appdata = tmp_path.joinpath('Roaming')
         scripts = appdata.joinpath('Python', 'Python314', 'Scripts')
         scripts.mkdir(parents=True)

@@ -1,4 +1,9 @@
+import pytest
+
 from tests.conftest import completed
+
+
+pytestmark = pytest.mark.host('Linux')
 
 
 class TestFlatpak:
@@ -39,7 +44,6 @@ class TestFlatpak:
             return completed()
 
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', fake_run)
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Flatpak.prepare({'candidate': 'org.mozilla.firefox'})
 
@@ -77,7 +81,6 @@ class TestFlatpak:
     def test_update_refreshes_appstream_and_upgrade_updates_apps(self, modules, monkeypatch):
         commands = []
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd) or completed())
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Flatpak.update()
         modules.managers.Flatpak.update(user=True)
@@ -140,7 +143,6 @@ class TestFlatpak:
             return completed()
 
         monkeypatch.setattr(modules.managers.ut.Shell, 'run', fake_run)
-        monkeypatch.setattr(modules.managers.os, 'geteuid', lambda: 1000)
 
         modules.managers.Flatpak.cleanup(
             {

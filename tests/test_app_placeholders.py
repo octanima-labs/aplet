@@ -14,9 +14,9 @@ def script(modules, actions, name='linux'):
 
 
 @pytest.fixture
-def calls(modules, monkeypatch):
+def calls(modules, monkeypatch, fake_platform):
     captured = []
-    monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Linux')
+    fake_platform('Linux')
     monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: captured.append(('cmd', command)))
     monkeypatch.setattr(
         modules.runners.ut.Files,

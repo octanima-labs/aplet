@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from tests.conftest import posix_only
+
 
 START = datetime(2026, 12, 9, 10, 22, 31)
 
@@ -48,7 +50,7 @@ class TestFile:
             '2026-12-09T10-22-31_install-2.log', '2026-12-09T10-22-31_install.log',
         ]
 
-    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permissions')
+    @posix_only
     def test_only_the_owner_can_read_it(self, log, tmp_path):
         sink = log.SessionLogSink.create('uninstall', directory=tmp_path, now=START)
         sink.close()
@@ -68,9 +70,13 @@ class TestContent:
             session.emit(session.PlanAnswered(approved=True, answer='--yes'))
             session.emit(session.AppStarted(name='pyenv', label='pyenv', role='requested', method='arch'))
             with session.read_only():
-                modules.utils.Shell.run('true')
+                modules.utils.Shell.run_args([sys.executable, '-c', 'pass'], display='true')
             with pytest.raises(modules.utils.CommandError):
-                modules.utils.Shell.run('echo building; sleep 0.2; echo "\x1b[31mBUILD FAILED\x1b[0m" >&2; exit 1')
+                # The pause keeps standard output ahead of standard error in the log.
+                modules.utils.Shell.run_args([sys.executable, '-c', (
+                    "import sys, time; print('building', flush=True); time.sleep(0.2); "
+                    "print('\\x1b[31mBUILD FAILED\\x1b[0m', file=sys.stderr); sys.exit(1)"
+                )], display='make')
             session.emit(session.ActionApplied(action='patch_file', params={
                 'path': '~/.bashrc', 'id': 'pyenv-init', 'content': 'export PYENV_ROOT="$HOME/.pyenv"\neval "$(pyenv init -)"\n',
             }))

@@ -7,6 +7,8 @@ from collections import Counter
 import pytest
 import yaml
 
+from tests.conftest import posix_only
+
 
 HEADER = '### APLET INVENTORY ###\n'
 
@@ -288,7 +290,8 @@ class TestEditableLayers:
 
         assert f.editable_layers(inventory)['user'] is None
 
-    @pytest.mark.skipif(sys.platform == 'win32' or os.geteuid() == 0, reason='POSIX permissions as a regular user')
+    @posix_only
+    @pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root ignores file permissions')
     def test_write_protected_source(self, modules, f, tmp_path):
         alice = tmp_path.joinpath('alice.yml')
         alice.write_text(HEADER + 'apps: {}\n')

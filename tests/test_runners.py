@@ -1,3 +1,6 @@
+from pathlib import Path
+
+
 class TestRunners:
     def test_action_from_dict_normalizes_manager_action_string(self, modules):
         action = modules.runners.Action.from_dict(
@@ -159,8 +162,6 @@ class TestInstallPlaceholder:
         return modules.runners.Script.from_data('linux', actions, allowed_manager_actions=modules.managers.IMPLEMENTED)
 
     def context(self, modules, destination=DESTINATION, method='gitnest'):
-        from pathlib import Path
-
         return modules.runners.InstallContext(method=method, destination=Path(destination) if destination else None)
 
     def capture(self, modules, monkeypatch):
@@ -173,8 +174,8 @@ class TestInstallPlaceholder:
         )
         return calls
 
-    def test_cmd_steps_get_the_quoted_destination(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Linux')
+    def test_cmd_steps_get_the_quoted_destination(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         calls = self.capture(modules, monkeypatch)
         script = self.script(modules, [
             {'cmd': ['make -C {{install:destination}}', 'ls {{install:destination}}/bin']},
@@ -184,23 +185,24 @@ class TestInstallPlaceholder:
         status = script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules))
 
         assert status == modules.runners.SCRIPT_OK
+        destination = str(Path(self.DESTINATION))
         assert calls == [
-            ('cmd', f"make -C '{self.DESTINATION}'"),
-            ('cmd', f"ls '{self.DESTINATION}'/bin"),
-            ('patch_file', (f'export PATH="{self.DESTINATION}/bin:$PATH"',)),
+            ('cmd', f"make -C '{destination}'"),
+            ('cmd', f"ls '{destination}'/bin"),
+            ('patch_file', (f'export PATH="{destination}/bin:$PATH"',)),
         ]
 
-    def test_string_script_is_quoted_too(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Linux')
+    def test_string_script_is_quoted_too(self, modules, monkeypatch, fake_platform):
+        fake_platform('Linux')
         calls = self.capture(modules, monkeypatch)
         script = self.script(modules, [{'cmd': 'cd {{install:destination}}\nmake'}])
 
         script.run(app_name='tool', manager_map={}, label='post-install', context=self.context(modules))
 
-        assert calls[0][1].endswith(f"cd '{self.DESTINATION}'\nmake")
+        assert calls[0][1].endswith(f"cd '{Path(self.DESTINATION)}'\nmake")
 
-    def test_powershell_quoting_on_windows(self, modules, monkeypatch):
-        monkeypatch.setattr(modules.runners.ut.platform, 'system', lambda: 'Windows')
+    def test_powershell_quoting_on_windows(self, modules, monkeypatch, fake_platform):
+        fake_platform('Windows')
         calls = self.capture(modules, monkeypatch)
         script = self.script(modules, [{'cmd': ['dir {{install:destination}}']}])
 
