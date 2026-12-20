@@ -286,7 +286,7 @@ class TestIconOverrideKeys:
             'ICON_OVERRIDES.apps.my-tool': '🔧',
         })
 
-        text = path.read_text()
+        text = path.read_text(encoding='utf-8')
         assert '# mine\n' in text
         assert yaml.safe_load(text)['ICON_OVERRIDES']['apps'] == {'my-tool': '🔧'}
         assert modules.utils.Config.user_values()[0]['ICON_OVERRIDES.apps'] == {'my-tool': '🔧'}

@@ -110,7 +110,7 @@ class TestPackageManagers:
         assert managers['default'] == 'pacman'
         available = {name for name, entry in managers_by_name(report).items() if entry['available']}
         assert available == {'pacman', 'yay', 'flatpak'}
-        assert managers_by_name(report)['pacman']['path'] == '/usr/bin/pacman'
+        assert managers_by_name(report)['pacman']['path'] == str(Path('/usr/bin/pacman'))
         pacman_line = next(line for line in render(sysinfo, report).splitlines() if 'pacman' in line)
         assert pacman_line.rstrip().endswith('default')
 
