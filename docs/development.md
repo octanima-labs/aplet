@@ -30,7 +30,17 @@ hatch run pytest
 hatch run test -k inventory
 hatch run pytest -n auto           # in parallel (pytest-xdist)
 hatch run pytest -m 'not tui'      # without the slow Textual screen tests
+hatch run pytest -p no:randomly    # in file order
 ```
+
+Tests run in random order (pytest-randomly). The header prints the seed; rerun a failing order with `--randomly-seed=N`, or `--randomly-seed=last` for the previous run's seed.
+
+Aplet is imported once per test process. Before each test, the autouse `restore_aplet_bindings` fixture in `tests/conftest.py` gives every `aplet` module and class the attributes of a fresh import: it rebinds changed names, deletes added ones, and puts back the contents of module- and class-level dicts, lists, and sets. Tests may therefore assign Aplet state directly (`modules.main.INVENTORY = ...`), although `monkeypatch` remains clearer. Two limits:
+
+- The content restore is shallow: a list inside a recorded dict, or a mutable object of another type, keeps its changes. Clear such state in the test.
+- Import-time code must not read the environment, the home directory, or the platform, since the single import happens before any test isolates them.
+
+To check that a module is not imported as a side effect, use a subprocess (`python -c 'import aplet.utils, sys; ...'`); in the test process every `aplet` module is already loaded.
 
 The suite passes on Linux, macOS, and Windows, and CI runs it on all three. To keep it portable:
 
