@@ -1,9 +1,10 @@
 name: Tests
 
+# Pull requests gate merges into `main` (branch protection requires these jobs);
+# the Release workflow calls this one again before publishing. A push to `main`
+# runs nothing: a merged PR was already tested on an up-to-date branch, and a
+# direct push is checked locally and, at the latest, by the next release.
 on:
-  push:
-    branches:
-      - main
   pull_request:
   workflow_call:
 

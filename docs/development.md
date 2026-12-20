@@ -68,11 +68,15 @@ Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, and `pac
 
 ## Continuous Integration
 
-`.github/workflows/tests.yml` runs on every push to `main` and every pull request:
+`.github/workflows/tests.yml` runs on every pull request and, through `workflow_call`, in every release:
 
 - the test suite on Linux, macOS, and Windows with Python 3.11 and 3.14;
 - `scripts/lock-standalone --check`, which fails when `requirements/standalone.txt` no longer matches `pyproject.toml`;
 - ShellCheck and PSScriptAnalyzer on the installers, and the `tests/installers` behavior tests.
+
+Branch protection on `main` requires every one of these jobs to pass on a branch that is up to date with `main` before a pull request merges, so the merge commit holds exactly the tree that was tested and a push to `main` runs nothing. Admins may still push to `main` directly; run the relevant tests locally first. The release runs the whole suite again on the tagged commit before publishing anything.
+
+The required checks are listed by job name. After renaming a job or changing the test matrix, update them in the repository settings (**Branches → main**), or a pull request waits forever for a check that no longer exists.
 
 ## Dependency Lock
 
