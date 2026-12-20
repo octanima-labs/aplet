@@ -997,12 +997,20 @@ class Files:
 
     @staticmethod
     def _run_privileged_helper(payload: dict) -> None:
+        """Run the file operation ``payload`` through ``python -m aplet.file_helper`` with administrator rights.
+
+        The helper runs through the elevation tool (``sudo`` or ``doas``, see
+        :func:`aplet.elevation.prefix_args`), and directly as root.
+
+        Raises:
+            PermissionError: On Windows, where Aplet cannot elevate by itself.
+        """
+        from . import elevation
+
         if platform.system() == 'Windows':
             raise PermissionError('[!] Automatic elevated file operations are not supported on Windows; run Aplet from an elevated PowerShell')
 
-        helper_cmd = [sys.executable, '-m', 'aplet.file_helper']
-        if not hasattr(os, 'geteuid') or os.geteuid() != 0:
-            helper_cmd.insert(0, 'sudo')
+        helper_cmd = elevation.prefix_args([sys.executable, '-m', 'aplet.file_helper'])
         Shell.run_args(helper_cmd, input=json.dumps(payload), display=f"{shlex.join(helper_cmd)} ({payload['action']} {payload.get('path', '')})")
 
     @staticmethod
@@ -1204,7 +1212,7 @@ class ConfigPreview:
         origins: Where each editable value comes from: ``default``,
             ``system``, or ``user``. Keys are ``HIDDEN_APPS``,
             ``USER_INVENTORY.exclude``, ``PREFERENCE``,
-            ``DEFAULT_PACKAGE_MANAGER``, ``VERSIONS.<app>``,
+            ``DEFAULT_PACKAGE_MANAGER``, ``ELEVATION_TOOL``, ``VERSIONS.<app>``,
             ``INVENTORY_SOURCES.<name>`` (the lowest place that declares the
             source), and ``INVENTORY_SOURCES.<name>.<field>``.
     """
@@ -1270,9 +1278,12 @@ class Config:
     APP_ICONS_KEY = 'ICON_OVERRIDES.apps'
     PREFERENCE_KEY = 'PREFERENCE'
     DEFAULT_MANAGER_KEY = 'DEFAULT_PACKAGE_MANAGER'
+    ELEVATION_KEY = 'ELEVATION_TOOL'
+    #: Values of ``ELEVATION_TOOL``; see :mod:`aplet.elevation`.
+    ELEVATION_TOOLS = ('auto', 'sudo', 'doas')
     #: Settings the TUI edits; see :meth:`user_values` and :meth:`save_changes`.
     EDITABLE_KEYS = (
-        SOURCES_KEY, HIDDEN_KEY, USER_EXCLUDE_KEY, VERSIONS_KEY, PREFERENCE_KEY, DEFAULT_MANAGER_KEY,
+        SOURCES_KEY, HIDDEN_KEY, USER_EXCLUDE_KEY, VERSIONS_KEY, PREFERENCE_KEY, DEFAULT_MANAGER_KEY, ELEVATION_KEY,
     )
     DELETE = _Delete()
     _user_file_stamp: tuple[int, int] | None = None
@@ -1326,12 +1337,16 @@ class Config:
         definitions in the file. ``HIDDEN_APPS`` lists app patterns that
         listings and searches leave out without changing the catalog. Patterns
         follow :mod:`aplet.patterns` (names, ``tag:`` and ``category:``).
+        ``ELEVATION_TOOL`` chooses how privileged steps elevate on POSIX
+        hosts: ``auto`` (``sudo`` when installed, otherwise ``doas``),
+        ``sudo``, or ``doas`` (see :mod:`aplet.elevation`).
         """
         return {
             'INVENTORY_SOURCES': [{'name': cls.BUILTIN_SOURCE, 'path': cls.BUILTIN_SOURCE}],
             'USER_INVENTORY': {'exclude': []},
             'HIDDEN_APPS': [],
             'DEFAULT_PACKAGE_MANAGER': None,
+            'ELEVATION_TOOL': 'auto',
             'PREFERENCE': list(cls.DEFAULT_PREFERENCE),
             'VERSIONS': {},
             'ICON_OVERRIDES': {section: {} for section in ('defaults', 'apps', 'categories', 'tags', 'keywords')},
@@ -1531,6 +1546,7 @@ class Config:
         conf['HIDDEN_APPS'] = [] if hidden is None else list(cls._normalize_patterns(hidden, "'HIDDEN_APPS'"))
         if conf.get('DEFAULT_PACKAGE_MANAGER'):
             conf['DEFAULT_PACKAGE_MANAGER'] = str(conf['DEFAULT_PACKAGE_MANAGER']).lower()
+        conf[cls.ELEVATION_KEY] = cls._normalize_elevation_tool(conf.get(cls.ELEVATION_KEY))
         preference = conf.get('PREFERENCE')
         if preference is None:
             conf['PREFERENCE'] = list(cls.DEFAULT_PREFERENCE)
@@ -1554,6 +1570,16 @@ class Config:
         )
         conf['OUTPUT_LINES'] = cls._normalize_output_lines(conf.get('OUTPUT_LINES', cls.DEFAULT_OUTPUT_LINES))
         return conf
+
+    @classmethod
+    def _normalize_elevation_tool(cls, value: object) -> str:
+        """Validate ``ELEVATION_TOOL``: ``auto``, ``sudo``, or ``doas``, in any case (``null`` means ``auto``)."""
+        if value is None:
+            return 'auto'
+        text = str(value).strip().lower() if isinstance(value, str) else None
+        if text not in cls.ELEVATION_TOOLS:
+            raise ValueError(f"[-] {cls.ELEVATION_KEY} accepts auto, sudo, or doas (got {value!r})")
+        return text
 
     @classmethod
     def _normalize_output_lines(cls, value: object) -> int:
@@ -2101,7 +2127,7 @@ class Config:
             for field_name, origin in fields.items():
                 key = f"{cls.SOURCES_KEY}.{name}" if field_name == 'name' else f"{cls.SOURCES_KEY}.{name}.{field_name}"
                 origins[key] = label(origin)
-        keys = [cls.HIDDEN_KEY, cls.USER_EXCLUDE_KEY, cls.PREFERENCE_KEY, cls.DEFAULT_MANAGER_KEY]
+        keys = [cls.HIDDEN_KEY, cls.USER_EXCLUDE_KEY, cls.PREFERENCE_KEY, cls.DEFAULT_MANAGER_KEY, cls.ELEVATION_KEY]
         keys += [f"{cls.VERSIONS_KEY}.{app}" for app in settings.get(cls.VERSIONS_KEY) or {}]
         for key in keys:
             item = conf.get_item(key)

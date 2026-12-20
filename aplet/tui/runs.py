@@ -478,26 +478,27 @@ class RunScreen(Screen):
             )
         app.call_from_thread(self._finished, result)
 
-    def _prepare_factory(self, sudo: elevation.SudoSession):
-        """Return the ``prepare`` hook: obtain sudo with the TUI suspended, so sudo can ask on the terminal."""
+    def _prepare_factory(self, credential: elevation.ElevationSession):
+        """Return the ``prepare`` hook: obtain the credential with the TUI suspended, so sudo or doas can ask on the terminal."""
         inventory = self.app.inventory
 
         def prepare(plan) -> None:
-            if not (elevation.applies() and elevation.plan_needs_sudo(plan, inventory)):
+            if not (elevation.applies() and elevation.plan_needs_elevation(plan, inventory)):
                 return
-            if not self.app.call_from_thread(self._suspended_sudo, sudo):
-                raise RunAborted(elevation.NOT_GRANTED)
+            if not self.app.call_from_thread(self._suspended_elevation, credential):
+                raise RunAborted(credential.reason or elevation.NOT_GRANTED)
 
         return prepare
 
-    def _suspended_sudo(self, sudo: elevation.SudoSession) -> bool:
+    def _suspended_elevation(self, credential: elevation.ElevationSession) -> bool:
+        """Suspend the TUI, say which tool needs the password, and start ``credential``; return whether it was granted."""
         try:
             with self.app.suspend():
-                print('Aplet needs administrator rights for this run.', flush=True)
-                return sudo.start()
+                print(f"Aplet needs administrator rights for this run ({credential.tool}).", flush=True)
+                return credential.start()
         except Exception:
-            logger.debug('Unable to suspend the TUI for sudo', exc_info=True)
-            return sudo.start()
+            logger.debug(f"Unable to suspend the TUI for {credential.tool}", exc_info=True)
+            return credential.start()
 
     # Events from the run
 

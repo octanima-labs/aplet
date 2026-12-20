@@ -54,13 +54,13 @@ class TestSystemAndPlatform:
         assert system['kernel'] == '6.18.65-1-lts'
         assert system['architecture'] == 'x86_64'
         assert system['wsl'] is False
-        assert system['privileges'] == {'admin': False, 'sudo': True}
+        assert system['privileges'] == {'admin': False, 'sudo': True, 'elevation': 'sudo'}
         assert report['platform'] == {
             'install_tokens': ['arch', 'linux'],
             'os_release': {'id': 'endeavouros', 'id_like': ['arch'], 'unrecognized': ['endeavouros']},
         }
         text = render(sysinfo, report)
-        assert 'user, sudo available' in text
+        assert 'user, elevates with sudo' in text
         assert 'endeavouros (not recognized), arch' in text
 
     def test_root(self, sysinfo, linux_host, monkeypatch, fake_platform):
@@ -70,6 +70,42 @@ class TestSystemAndPlatform:
 
         assert report['system']['privileges']['admin'] is True
         assert 'root, sudo available' in render(sysinfo, report)
+
+    def test_root_uses_no_elevation(self, sysinfo, linux_host, fake_platform, elevation_tools):
+        fake_platform('Linux', euid=0)
+        elevation_tools('sudo')
+
+        assert sysinfo.collect_info()['system']['privileges']['elevation'] is None
+
+    def test_doas_without_sudo(self, sysinfo, linux_host, monkeypatch, elevation_tools):
+        linux_host.clear()
+        linux_host['doas'] = '/usr/bin/doas'
+        elevation_tools('doas')
+
+        report = sysinfo.collect_info()
+
+        assert report['system']['privileges'] == {'admin': False, 'sudo': False, 'elevation': 'doas'}
+        assert 'user, elevates with doas' in render(sysinfo, report)
+        payload = json.loads(json.dumps(report))
+        assert payload['system']['privileges']['elevation'] == 'doas'
+
+    def test_no_elevation_tool(self, sysinfo, linux_host, elevation_tools):
+        linux_host.clear()
+        elevation_tools()
+
+        report = sysinfo.collect_info()
+
+        assert report['system']['privileges'] == {'admin': False, 'sudo': False, 'elevation': None}
+        assert 'user, no sudo or doas' in render(sysinfo, report)
+
+    def test_windows_privileges(self, sysinfo, linux_host, monkeypatch, fake_platform):
+        fake_platform('Windows')
+        monkeypatch.setattr(sysinfo, '_is_admin', lambda: False)
+
+        report = sysinfo.collect_info()
+
+        assert report['system']['privileges'] == {'admin': False, 'sudo': None, 'elevation': None}
+        assert 'Privileges      user\n' in render(sysinfo, report)
 
     def test_wsl_from_kernel_release(self, sysinfo, linux_host, monkeypatch):
         monkeypatch.setattr(sysinfo.platform, 'release', lambda: '5.15.167.4-microsoft-standard-WSL2')

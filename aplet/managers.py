@@ -13,6 +13,7 @@ import os
 
 import yaml
 
+from . import elevation
 from . import session
 from . import utils as ut
 import re
@@ -214,8 +215,14 @@ class _PackageManager:
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
-        if cls.REQUIRES_ELEVATION and os.name != 'nt' and (not hasattr(os, 'geteuid') or os.geteuid() != 0):
-            return f"sudo {cmd}"
+        """Return ``cmd`` as it runs: through the elevation tool for managers that need administrator rights.
+
+        For :attr:`REQUIRES_ELEVATION` managers ``cmd`` goes through
+        :func:`aplet.elevation.prefix` (``sudo`` or ``doas``, as
+        ``ELEVATION_TOOL`` chooses; nothing as root or on Windows).
+        """
+        if cls.REQUIRES_ELEVATION:
+            return elevation.prefix(cmd)
         return cmd
 
     @classmethod
@@ -1434,8 +1441,9 @@ class Apk(_PackageManager):
     - :meth:`upgrade`: ``apk --no-interactive --no-progress upgrade [PKG...]``.
 
     Installs run no separate refresh: apk refreshes a missing or expired index
-    by itself. Commands that change the system run through ``sudo`` when
-    Aplet does not run as root. apk installs only ``latest``: ``apk add
+    by itself. Commands that change the system run through the elevation
+    tool (``sudo`` or ``doas``, see :mod:`aplet.elevation`) when Aplet does
+    not run as root. apk installs only ``latest``: ``apk add
     PKG=VERSION`` would pin the package in the world file for good.
 
     The manager is usable only where apk manages the system (an apk world
@@ -2422,8 +2430,13 @@ class Flatpak(_PackageManager):
 
     @classmethod
     def _run_flatpak_cmd(cls, cmd: str, *, user: bool = False, mutate: bool = False, trace=None):
-        if mutate and not user and os.name != 'nt' and (not hasattr(os, 'geteuid') or os.geteuid() != 0):
-            cmd = f"sudo {cmd}"
+        """Run a flatpak command; system-wide changes (``mutate`` without ``user``) go through the elevation tool.
+
+        See :func:`aplet.elevation.prefix`: ``sudo`` or ``doas``, nothing as
+        root or on Windows.
+        """
+        if mutate and not user:
+            cmd = elevation.prefix(cmd)
         cls._trace_cmd(cmd, trace=trace)
         return ut.Shell.run(cmd)
 

@@ -72,6 +72,13 @@ class TestCommands:
 
         assert commands == ['sudo apk --no-interactive --no-progress add tree']
 
+    def test_install_as_a_regular_user_with_doas_only(self, modules, commands, elevation_tools):
+        elevation_tools('doas')
+
+        modules.managers.Apk.install_target({}, 'tree')
+
+        assert commands == ['doas apk --no-interactive --no-progress add tree']
+
     @pytest.mark.host('Linux', euid=0)
     def test_several_packages_install_in_one_transaction(self, modules, commands):
         modules.managers.Apk.install_target({'candidate': 'docker docker-cli-compose'}, 'docker docker-cli-compose')
@@ -420,7 +427,7 @@ class TestBundledInventory:
         'flameshot': None, 'flatpak': None, 'fzf': None, 'gdu': None, 'git': None, 'github-cli': 'github-cli',
         'httpie': None, 'keepassxc': None, 'krita': None, 'lazygit': None, 'lynx': None, 'ncdu': None,
         'neovim': None, 'niri': 'niri xwayland-satellite', 'obs': None, 'pipx': None, 'ripgrep': None,
-        'telegram': None, 'tmux': None, 'tree': None, 'uv': None, 'w3m': None,
+        'tmux': None, 'tree': None, 'uv': None, 'w3m': None,
     }
 
     @pytest.fixture

@@ -377,6 +377,37 @@ class TestManagerChecks:
         assert "'pacman' instead" in finding.message
         assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
+    def test_configured_elevation_tool_missing(self, doctor, modules, host, elevation_tools, caplog):
+        elevation_tools('sudo')
+        write_config(modules, NO_BUILTIN + 'ELEVATION_TOOL: doas\n')
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert (finding.severity, finding.subject) == ('warning', 'doas')
+        assert 'doas is not installed; Aplet uses sudo instead' in finding.message
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    def test_configured_elevation_tool_missing_without_any_tool(self, doctor, modules, host, elevation_tools):
+        elevation_tools()
+        write_config(modules, NO_BUILTIN + 'ELEVATION_TOOL: sudo\n')
+
+        [finding] = findings(doctor.run(), 'managers')
+
+        assert finding.subject == 'sudo'
+        assert finding.message.endswith('no sudo or doas is available')
+
+    @pytest.mark.parametrize('installed', [(), ('doas',), ('sudo', 'doas')])
+    def test_automatic_elevation_has_no_finding(self, doctor, modules, host, elevation_tools, installed):
+        elevation_tools(*installed)
+
+        assert findings(doctor.run(), 'managers') == []
+
+    def test_installed_elevation_tool_has_no_finding(self, doctor, modules, host, elevation_tools):
+        elevation_tools('sudo', 'doas')
+        write_config(modules, NO_BUILTIN + 'ELEVATION_TOOL: doas\n')
+
+        assert findings(doctor.run(), 'managers') == []
+
     def test_unusable_gitnest(self, doctor, modules, host):
         host['gitnest'] = '/usr/bin/gitnest'
         modules.managers.Gitnest._status = modules.managers.GitnestStatus(

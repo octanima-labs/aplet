@@ -56,6 +56,7 @@ ACTION_SECTIONS = {
     'preference_down': d.PREFERENCE_SECTION,
     'reset_preference': d.PREFERENCE_SECTION,
     'reset_manager': d.PREFERENCE_SECTION,
+    'reset_elevation': d.PREFERENCE_SECTION,
     'rerun_doctor': 'doctor',
     'rerun_info': 'info',
     'info_versions': 'info',
@@ -117,6 +118,7 @@ class SettingsScreen(Screen):
         Binding('shift+down', 'preference_down', 'Move the method down'),
         Binding('r', 'reset_preference', 'Reset the method order'),
         Binding('t', 'reset_manager', 'Reset the default manager'),
+        Binding('e', 'reset_elevation', 'Reset the elevation tool'),
         Binding('r', 'rerun_doctor', 'Run doctor again'),
         Binding('r', 'rerun_info', 'Collect system info again'),
         Binding('v', 'info_versions', 'Include manager versions'),
@@ -415,6 +417,9 @@ class SettingsScreen(Screen):
 
     def action_reset_manager(self) -> None:
         self.pane().reset_manager()
+
+    def action_reset_elevation(self) -> None:
+        self.pane().reset_elevation()
 
     def action_rerun_doctor(self) -> None:
         self.pane().run_report()

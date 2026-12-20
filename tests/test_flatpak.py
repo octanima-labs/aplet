@@ -94,6 +94,19 @@ class TestFlatpak:
             'flatpak update --assumeyes --noninteractive --user org.mozilla.firefox',
         ]
 
+    def test_system_wide_changes_use_doas_where_aplet_elevates_with_it(self, modules, monkeypatch, elevation_tools):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd) or completed())
+        elevation_tools('doas')
+
+        modules.managers.Flatpak.upgrade()
+        modules.managers.Flatpak.upgrade(user=True)
+
+        assert commands == [
+            'doas flatpak update --assumeyes --noninteractive --system',
+            'flatpak update --assumeyes --noninteractive --user',
+        ]
+
     def test_prepare_rejects_custom_repo_without_remote_name(self, modules):
         try:
             modules.managers.Flatpak.prepare(

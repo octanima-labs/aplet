@@ -69,6 +69,30 @@ def fake_platform(monkeypatch):
     return pin
 
 
+DEFAULT_ELEVATION_TOOLS = {'sudo': '/usr/bin/sudo'}
+"""Elevation tools the ``modules`` fixture makes Aplet see: ``sudo`` only, whatever the real host has."""
+
+
+@pytest.fixture
+def elevation_tools(modules, monkeypatch):
+    """Return ``pin(*names, **paths)``, which sets the elevation tools Aplet finds on the host.
+
+    ``names`` are installed under ``/usr/bin``; ``paths`` map a tool to its
+    path (for a fake ``doas`` written by the test). Tools not given are
+    absent. ``pin()`` means neither ``sudo`` nor ``doas``. The remembered
+    tool choice is forgotten.
+    """
+    elevation = importlib.import_module('aplet.elevation')
+
+    def pin(*names: str, **paths: str) -> None:
+        found = {name: f"/usr/bin/{name}" for name in names}
+        found.update(paths)
+        monkeypatch.setattr(elevation, '_which', lambda name, path=None: found.get(name))
+        elevation.forget()
+
+    return pin
+
+
 def _missing_killpg(pid, sig):
     raise AssertionError('os.killpg reached on a host that has no process groups; patch it in the test')
 
@@ -253,6 +277,9 @@ def modules(restore_aplet_bindings, monkeypatch, tmp_path):
     managers.Gitnest._status = managers.GitnestStatus(path=None, reason='gitnest is not installed')
     # Nor a real apk (Arch and openSUSE package apk-tools): tests that need it replace the cached status.
     managers.Apk._status = managers.ApkStatus(path=None, reason='apk is not installed')
+    # Elevation tools come from a fixed host, not the real one: sudo only (see `elevation_tools`).
+    elevation = importlib.import_module('aplet.elevation')
+    monkeypatch.setattr(elevation, '_which', lambda name, path=None: DEFAULT_ELEVATION_TOOLS.get(name))
     main = importlib.import_module('aplet.cli')
     main.INVENTORY = inventory.AppInventory().load(temp_inventory)
 

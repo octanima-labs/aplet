@@ -921,13 +921,19 @@ class TestMoreScenarios:
 
         run(scenario())
 
-    def test_sudo_not_granted_installs_nothing(self, modules, host, api, monkeypatch):
+    @pytest.mark.parametrize('reason', ['administrator rights were not granted', 'doas must remember the password'])
+    def test_elevation_not_granted_installs_nothing(self, modules, host, api, monkeypatch, reason):
         from contextlib import contextmanager
 
         elevation = importlib.import_module('aplet.elevation')
         monkeypatch.setattr(elevation, 'applies', lambda: True)
-        monkeypatch.setattr(elevation, 'plan_needs_sudo', lambda plan, inventory: True)
-        monkeypatch.setattr(elevation.SudoSession, 'start', lambda self: False)
+        monkeypatch.setattr(elevation, 'plan_needs_elevation', lambda plan, inventory: True)
+
+        def refuse(self):
+            self.reason = reason
+            return False
+
+        monkeypatch.setattr(elevation.ElevationSession, 'start', refuse)
         suspended = []
 
         async def scenario():
@@ -949,7 +955,7 @@ class TestMoreScenarios:
                 result = app.screen.result
                 assert suspended == [True]
                 assert result.status == 'failed'
-                assert result.failure == elevation.NOT_GRANTED
+                assert result.failure == reason
                 assert host.installs == []
 
         run(scenario())

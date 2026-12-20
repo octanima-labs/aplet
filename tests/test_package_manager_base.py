@@ -133,6 +133,27 @@ class TestPackageManagerBase:
 
         assert commands == ['sudo apt-get update', 'brew update']
 
+    def test_run_cmd_prefixes_doas_where_aplet_elevates_with_it(self, modules, monkeypatch, fake_platform, elevation_tools):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd))
+        fake_platform('Linux')
+        elevation_tools('doas')
+
+        modules.managers.Apt._run_cmd('apt-get update')
+        modules.managers.Brew._run_cmd('brew update')
+
+        assert commands == ['doas apt-get update', 'brew update']
+
+    def test_run_cmd_adds_nothing_as_root(self, modules, monkeypatch, fake_platform, elevation_tools):
+        commands = []
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run', lambda cmd: commands.append(cmd))
+        fake_platform('Linux', euid=0)
+        elevation_tools('sudo', 'doas')
+
+        modules.managers.Apt._run_cmd('apt-get update')
+
+        assert commands == ['apt-get update']
+
     def _available(self, modules, monkeypatch, manager, available=True):
         monkeypatch.setattr(manager, 'available_on_host', classmethod(lambda cls: available))
 

@@ -269,7 +269,7 @@ The section lists the [pins](configuration.md#version-pins) in effect with where
 
 ### Preference
 
-The section starts with `DEFAULT_PACKAGE_MANAGER`: choose among the package managers available on this host, or automatic detection; `t` (`Reset`) removes your choice. Below it, the `Method order` panel shows [`PREFERENCE`](configuration.md#preference-order) in order. `shift+up` and `shift+down` move the highlighted method, and `r` (`Reset order`) removes your order.
+The section starts with `DEFAULT_PACKAGE_MANAGER`: choose among the package managers available on this host, or automatic detection; `t` (`Reset`) removes your choice. On Linux and macOS, [`ELEVATION_TOOL`](configuration.md#elevation) follows: `auto` shows the tool it resolves to on this host (such as `auto (uses doas)`), and `sudo` or `doas` is marked `unavailable` when it is not installed; `e` (`Reset`) removes your choice. Below them, the `Method order` panel shows [`PREFERENCE`](configuration.md#preference-order) in order. `shift+up` and `shift+down` move the highlighted method, and `r` (`Reset order`) removes your order.
 
 ### Doctor, system info, and session logs
 

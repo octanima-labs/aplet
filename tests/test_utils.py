@@ -531,6 +531,33 @@ def _app(name, category=(), tags=()):
     return type('App', (), {'name': name, 'candidate': '', 'category': list(category), 'tags': list(tags)})()
 
 
+class TestPrivilegedHelper:
+    @pytest.mark.parametrize('installed, euid, expected', [
+        (('sudo',), 1000, ['sudo']),
+        (('doas',), 1000, ['doas']),
+        (('sudo', 'doas'), 0, []),
+    ])
+    def test_helper_runs_through_the_elevation_tool(
+        self, modules, monkeypatch, fake_platform, elevation_tools, installed, euid, expected
+    ):
+        calls = []
+        monkeypatch.setattr(modules.utils.Shell, 'run_args', lambda args, **kwargs: calls.append((args, kwargs)))
+        fake_platform('Linux', euid=euid)
+        elevation_tools(*installed)
+
+        modules.utils.Files._run_privileged_helper({'action': 'remove_path', 'path': '/etc/demo'})
+
+        args, kwargs = calls[0]
+        assert args == [*expected, sys.executable, '-m', 'aplet.file_helper']
+        assert '"action": "remove_path"' in kwargs['input']
+
+    def test_windows_refuses(self, modules, fake_platform):
+        fake_platform('Windows')
+
+        with pytest.raises(PermissionError, match='elevated PowerShell'):
+            modules.utils.Files._run_privileged_helper({'action': 'remove_path', 'path': 'C:/x'})
+
+
 class TestBundledIcons:
     @pytest.fixture
     def groups(self, modules):

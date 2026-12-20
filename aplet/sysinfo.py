@@ -18,6 +18,7 @@ import sys
 from rich.console import Console
 from rich.markup import escape
 
+from . import elevation
 from . import state
 from . import utils as ut
 
@@ -69,6 +70,13 @@ def _sudo_available() -> bool | None:
     return shutil.which('sudo') is not None
 
 
+def _elevation_tool() -> str | None:
+    """Return the tool Aplet elevates with: ``sudo``, ``doas``, or ``None`` (root, Windows, no tool)."""
+    if os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0):
+        return None
+    return elevation.tool()
+
+
 def _distribution(system: str) -> tuple[str | None, str | None]:
     if system == 'Linux':
         release = ut.Platform.os_release()
@@ -97,7 +105,7 @@ def _system_section() -> dict:
             'virtualenv': not bundled and _in_virtualenv(),
             'bundled': bundled,
         },
-        'privileges': {'admin': _is_admin(), 'sudo': _sudo_available()},
+        'privileges': {'admin': _is_admin(), 'sudo': _sudo_available(), 'elevation': _elevation_tool()},
     }
 
 
@@ -264,7 +272,11 @@ def collect_info(include_versions: bool = False) -> dict:
         executable runs Aplet (``aplet.executable`` is then its location and
         ``system.python.bundled`` is true; a bundled interpreter is never
         reported as a virtual environment) and ``python`` otherwise, with
-        ``aplet.executable`` ``None``.
+        ``aplet.executable`` ``None``. ``system.privileges.elevation`` is the
+        tool Aplet elevates with (``sudo`` or ``doas``, see
+        :func:`aplet.elevation.tool`), ``None`` as root, on Windows, or when
+        neither is available; ``system.privileges.sudo`` says whether ``sudo``
+        is installed.
     """
     config_status = _safe('config', lambda: {'status': _config_status()}, {'status': 'invalid'})['status']
     return {
@@ -272,7 +284,7 @@ def collect_info(include_versions: bool = False) -> dict:
             'os': None, 'distribution': None, 'version': None, 'kernel': None,
             'architecture': None, 'wsl': None,
             'python': {'version': None, 'executable': None, 'virtualenv': None, 'bundled': None},
-            'privileges': {'admin': None, 'sudo': None},
+            'privileges': {'admin': None, 'sudo': None, 'elevation': None},
         }),
         'platform': _safe('platform', _platform_section, {'install_tokens': [], 'os_release': None}),
         'package_managers': _safe(
@@ -299,6 +311,13 @@ def _value(value) -> str:
 
 
 def _privileges_label(system: dict) -> str:
+    """Return the privileges row of the text report.
+
+    A regular user on POSIX gets the elevation tool (``user, elevates with
+    doas``, or ``user, no sudo or doas``); root gets whether ``sudo`` is
+    installed (``root, sudo available``); Windows gets ``user`` or
+    ``administrator`` alone.
+    """
     privileges = system['privileges']
     admin = privileges['admin']
     if admin is None:
@@ -308,6 +327,9 @@ def _privileges_label(system: dict) -> str:
     else:
         label = 'user'
     sudo = privileges['sudo']
+    if admin is False and sudo is not None:
+        tool = privileges.get('elevation')
+        return f"{label}, elevates with {tool}" if tool else f"{label}, no sudo or doas"
     if sudo is True:
         label += ', sudo available'
     elif sudo is False:

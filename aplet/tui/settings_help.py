@@ -43,11 +43,14 @@ VERSIONS:
         'configuration.html#version-pins',
     ),
     d.PREFERENCE_SECTION: SectionHelp(
-        'The order Aplet tries installation methods in (PREFERENCE), and the package manager to prefer '
-        '(DEFAULT_PACKAGE_MANAGER); automatic detection picks the system one.',
+        'The order Aplet tries installation methods in (PREFERENCE), the package manager to prefer '
+        '(DEFAULT_PACKAGE_MANAGER; automatic detection picks the system one), and, on Linux and macOS, '
+        'the tool that runs privileged steps (ELEVATION_TOOL): auto uses sudo when it is installed, '
+        'otherwise doas.',
         """\
 PREFERENCE: [pacman, yay, flatpak, custom_installers]
 DEFAULT_PACKAGE_MANAGER: pacman
+ELEVATION_TOOL: doas
 """,
         'configuration.html#preference-order',
     ),

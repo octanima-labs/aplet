@@ -72,13 +72,14 @@ Nested settings use dotted keys. Each field of each inventory source has its own
 | `USER_INVENTORY` | `{exclude: []}` | App patterns your user inventory leaves out; see [Excluding Your Own Apps](#excluding-your-own-apps). |
 | `HIDDEN_APPS` | `[]` | App patterns that listings and searches leave out, without changing the catalog; see [Hiding Apps](#hiding-apps). |
 | `DEFAULT_PACKAGE_MANAGER` | `null` | Package manager to prefer; `null` detects it. |
+| `ELEVATION_TOOL` | `auto` | Tool that runs privileged steps on Linux and macOS: `auto`, `sudo`, or `doas`; see [Elevation](#elevation). |
 | `PREFERENCE` | see [Preference Order](#preference-order) | Installation method order. |
 | `VERSIONS` | empty | App versions to install when none is requested; see [Version Pins](#version-pins). |
 | `ICON_OVERRIDES` | empty sections | Icons for the `ICON` column of `aplet inv list --icons`; see [Icons](#icons). |
 | `OUTPUT_LINES` | `10` | Output lines of the running app shown above the install [progress](cli.md#progress) line. |
 | `LOG_RETENTION_DAYS` | `30` | Days a [session log](cli.md#session-logs) is kept; older ones are deleted when a new install or uninstall starts. `null` keeps every log. |
 
-The TUI's [Settings](tui.md#settings) edit `INVENTORY_SOURCES`, `USER_INVENTORY`, `HIDDEN_APPS`, `VERSIONS`, `PREFERENCE`, and `DEFAULT_PACKAGE_MANAGER`, showing where each value comes from. Use `aplet conf` for the other settings.
+The TUI's [Settings](tui.md#settings) edit `INVENTORY_SOURCES`, `USER_INVENTORY`, `HIDDEN_APPS`, `VERSIONS`, `PREFERENCE`, `DEFAULT_PACKAGE_MANAGER`, and `ELEVATION_TOOL`, showing where each value comes from. Use `aplet conf` for the other settings.
 
 ## Version Pins
 
@@ -322,6 +323,51 @@ Rules:
 - Only methods available on the current host are considered.
 - If no methods are available, `aplet inv list` shows `none` in the `METHOD` column.
 - `aplet install -f ...` skips already-installed checks and runs the selected install command anyway. This is not guaranteed to be a true reinstall for every manager or custom installer.
+
+## Elevation
+
+Some steps need administrator rights: package managers such as apt, pacman, or apk, flatpak's system-wide changes, a `patch_file` on a file you cannot write, and script commands written with `sudo`. On Linux and macOS, Aplet runs them through one elevation tool, chosen by `ELEVATION_TOOL`:
+
+| Value | Tool |
+|---|---|
+| `auto` (default) | `sudo` when it is installed, otherwise `doas`, otherwise none. |
+| `sudo` | `sudo`. |
+| `doas` | `doas` (OpenDoas on Alpine and most Linux distributions). |
+
+When the chosen tool is not installed, Aplet warns, names the tool it uses instead, and elevates as `auto` would; [`aplet doctor`](cli.md#doctor) reports it too. As root, Aplet runs privileged steps directly, and on Windows the setting has no effect. [`aplet info`](cli.md#info) shows the tool in use.
+
+```yaml
+ELEVATION_TOOL: doas
+```
+
+### Asking Once
+
+When an install or uninstall needs administrator rights, Aplet asks for your password once, right after you confirm the plan, and keeps it valid until the run ends, so no prompt interrupts the run's display. This applies to a regular user with an interactive terminal; as root, without a terminal (CI needs passwordless elevation), or without `sudo` or `doas`, nothing is asked in advance.
+
+With `doas`, the password is remembered only by a `persist` rule. Right after the password, Aplet checks that doas would not ask again; when it would, Aplet installs nothing and the run fails with a reason naming the rule to add. On Alpine, allow the `wheel` group in `/etc/doas.conf` or in a file of `/etc/doas.d/`, and add your user to `wheel`:
+
+```text
+permit persist :wheel
+```
+
+A `nopass` rule (`permit nopass :wheel`) also works: then nothing is asked. doas remembers the password for 5 minutes, and Aplet renews it while the run goes on.
+
+### `sudo` In Scripts
+
+Inventory scripts keep writing `sudo` (custom installers, uninstallers, and post-install hooks). During a run on a host where Aplet elevates through `doas`, or where Aplet runs as root and `sudo` is not installed, a private `sudo` comes first on `PATH` for the run's script steps and the programs they start, such as upstream install scripts:
+
+- With `doas`, the command runs through `doas`, without asking for the password again, also inside compound commands and upstream scripts. A private `doas` does the same for scripts that call `doas` directly. doas remembers a password only for the program that asked for it, so Aplet starts these `doas` commands itself on the scripts' behalf, with their input and output.
+- As root without `sudo`, the command runs directly; `-u USER` with another user runs it as that user through `su`.
+
+| `sudo` option | Behavior |
+|---|---|
+| `-u USER` | Runs the command as `USER`. |
+| `-s` | Runs a shell, or the command through `sh -c`. |
+| `-v` | Checks the credential, running nothing. |
+| `-n`, `-E`, `--preserve-env`, `-H`, `-k`, `--` | Accepted, with no further effect. |
+| anything else | The step fails with a message naming the option, such as `aplet: sudo option -i is not supported with doas`. |
+
+Outside install and uninstall runs, and on hosts where Aplet elevates through `sudo`, `sudo` is the host's own. A script step that calls `doas` directly also counts as a step that needs administrator rights.
 
 ## Icons
 

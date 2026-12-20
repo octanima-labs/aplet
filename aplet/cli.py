@@ -167,9 +167,9 @@ def _run_apps(args, command: str, runner) -> int:
     """Run an install or uninstall inside a session and show it; with ``--json``, print its result.
 
     The session log records the run; the renderer chosen by
-    :func:`aplet.render.choose` shows it and ends with the summary. The sudo
-    credential obtained for the run (see :mod:`aplet.elevation`) is released
-    when it ends.
+    :func:`aplet.render.choose` shows it and ends with the summary. The
+    elevation credential obtained for the run (``sudo`` or ``doas``, see
+    :mod:`aplet.elevation`) is released when it ends.
 
     Args:
         command: ``install`` or ``uninstall``.

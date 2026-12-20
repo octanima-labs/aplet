@@ -1281,7 +1281,7 @@ apps:
       apt:
       pacman:
       zypper:
-      apk:
+      # No apk: Alpine 3.24's telegram-desktop needs so:libada.so.3, which no package provides.
       flatpak:
         candidate: org.telegram.desktop
       snap:

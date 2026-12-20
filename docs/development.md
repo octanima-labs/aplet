@@ -84,7 +84,7 @@ scripts/docker-integration apt
 scripts/docker-integration dnf pacman
 ```
 
-Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, `pacman`, `apk` (`alpine:latest`), and `apk-edge` (`alpine:edge`). The tests call the manager classes directly and verify real package install, installed-state query, uninstall, repo listing, and GPG listing against disposable containers. The apk targets also check that every apk package the bundled inventory names still resolves (`apk --simulate add`, failures named by app), and that detection works as a regular user.
+Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, `pacman`, `apk` (`alpine:latest`), `apk-edge` (`alpine:edge`), and `doas` (`alpine:latest` with OpenDoas and no `sudo`). The tests call the manager classes directly and verify real package install, installed-state query, uninstall, repo listing, and GPG listing against disposable containers. The apk targets also check that every apk package the bundled inventory names still resolves (`apk --simulate add`, failures named by app), and that detection works as a regular user. The `doas` target also runs the apk tests, then (`APLET_TEST_ELEVATION=doas`) drives a regular user through a pseudo-terminal with a `persist`, a `nopass`, and a plain `permit` rule in `/etc/doas.conf`: the password is asked once for an apk install and removal and a script step with `sudo true`, never with `nopass`, and without `persist` nothing is installed and the run names the rule to add.
 
 ### apk drift
 

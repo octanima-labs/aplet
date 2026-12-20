@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 DOCKER_BIN="${DOCKER:-docker}"
 
-DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge)
+DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge doas)
 
 declare -A TARGET_MANAGERS=(
   [apt-debian]=apt
@@ -16,6 +16,12 @@ declare -A TARGET_MANAGERS=(
   [pacman]=pacman
   [apk]=apk
   [apk-edge]=apk
+  [doas]=apk
+)
+
+# Extra environment per target: `doas` also runs the doas elevation tests.
+declare -A TARGET_ENV=(
+  [doas]=APLET_TEST_ELEVATION=doas
 )
 
 expand_targets() {
@@ -60,6 +66,11 @@ for target in "${TARGETS[@]}"; do
   printf '\n==> Building %s\n' "$image"
   "$DOCKER_BIN" build -f "$dockerfile" -t "$image" "$REPO_ROOT"
 
+  extra_env=()
+  if [[ -n "${TARGET_ENV[$target]:-}" ]]; then
+    extra_env=(-e "${TARGET_ENV[$target]}")
+  fi
+
   printf '\n==> Testing %s with %s\n' "$target" "$manager"
   "$DOCKER_BIN" run --rm \
     --mount "type=bind,src=$REPO_ROOT,dst=/src,readonly" \
@@ -67,6 +78,7 @@ for target in "${TARGETS[@]}"; do
     -e PYTHONDONTWRITEBYTECODE=1 \
     -e APLET_REAL_INSTALL_TESTS=1 \
     -e APLET_TEST_MANAGER="$manager" \
+    "${extra_env[@]}" \
     "$image" \
     bash -lc 'python3 -m venv /tmp/venv && source /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration -o cache_dir=/tmp/pytest-cache'
 done

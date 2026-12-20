@@ -31,6 +31,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.markup import escape
 
+from . import elevation
 from . import sysinfo
 from . import utils as ut
 from .inventory import AppInventory, format_locations, inventory_file_problem
@@ -601,6 +602,21 @@ def check_managers(ctx: DoctorContext) -> Iterable[Finding]:
                 f"is a Windows binary reached through WSL interop: '{path}'",
                 f"Install '{name}' inside WSL, or remove the Windows directories from PATH",
             )
+
+
+@register('managers')
+def check_elevation(ctx: DoctorContext) -> Iterable[Finding]:
+    """Report an ``ELEVATION_TOOL`` that names a tool that is not installed, and what Aplet uses instead.
+
+    POSIX only (the setting has no effect on Windows); runs no elevation tool
+    and asks for no password (see :func:`aplet.elevation.resolve`).
+    """
+    chosen, missing = elevation.resolve()
+    if missing is not None:
+        yield Finding(
+            'managers', WARNING, missing, elevation.missing_message(missing, chosen),
+            f"Install {missing}, or set ELEVATION_TOOL to auto with 'aplet conf'",
+        )
 
 
 # Text output

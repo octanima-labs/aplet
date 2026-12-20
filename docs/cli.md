@@ -67,11 +67,11 @@ Aplet then lists the plan and asks once, with yes as the default answer:
 - `--yes` approves the plan without asking.
 - Without an interactive terminal (CI, redirected input) or with `--json`, nobody can answer: without `--yes`, Aplet installs nothing, says that `--yes` is needed, and exits with status 1.
 - The approved plan is followed as shown: each app installs with the method listed, even if another one becomes available during the run.
-- When the plan needs `sudo` (a package manager such as apt or pacman, a script that runs `sudo`, or a `patch_file` on a file you cannot write), Aplet asks for your password once, right after the confirmation, and keeps it valid until the run ends, so no password prompt interrupts the display. If sudo refuses, nothing is installed and the run fails. This applies to a regular user on Linux or macOS with an interactive terminal; as root, on Windows, or in CI (which needs passwordless `sudo`) nothing is asked in advance. A step that elevates another way, such as `pkexec`, still asks during the run.
+- When the plan needs administrator rights (a package manager such as apt, pacman, or apk, a script that runs `sudo` or `doas`, or a `patch_file` on a file you cannot write), Aplet asks for your password once, through `sudo` or `doas` (see [Elevation](configuration.md#elevation)), right after the confirmation, and keeps it valid until the run ends, so no password prompt interrupts the display. If the password is refused, or `doas` would ask again because `doas.conf` has no `persist` rule, nothing is installed and the run fails. This applies to a regular user on Linux or macOS with an interactive terminal; as root, on Windows, or in CI (which needs passwordless elevation) nothing is asked in advance. A step that elevates another way, such as `pkexec`, still asks during the run.
 
 ### Progress
 
-In an interactive terminal, Aplet shows a progress line and, above it, the latest lines (10 by default, see [`OUTPUT_LINES`](configuration.md#settings)) of the app being installed, dimmed. Each command appears as `$` followed by the exact command, `sudo` included, then its output; a `patch_file` appears with its `path`, `id`, and `content`:
+In an interactive terminal, Aplet shows a progress line and, above it, the latest lines (10 by default, see [`OUTPUT_LINES`](configuration.md#settings)) of the app being installed, dimmed. Each command appears as `$` followed by the exact command, `sudo` or `doas` included, then its output; a `patch_file` appears with its `path`, `id`, and `content`:
 
 ```text
 ✓ pyenv (00:41)
@@ -135,7 +135,7 @@ Apps install in plan order. Each one ends with one outcome:
 - Ctrl+C stops the running command; that app fails as interrupted and the rest is not run.
 - The command exits with status 0 when every app succeeded or was skipped, 130 when the plan was declined or the run interrupted, and 1 otherwise.
 
-Commands that Aplet runs never read your keyboard: a command that asks a question gets no answer and fails at once instead of waiting. `sudo` still asks for your password on the terminal.
+Commands that Aplet runs never read your keyboard: a command that asks a question gets no answer and fails at once instead of waiting. `sudo` and `doas` still ask for your password on the terminal.
 
 ### Session logs
 
@@ -404,7 +404,7 @@ aplet info --json
 
 `aplet info` reports how Aplet sees the host, so you can predict what `aplet install` will pick:
 
-- **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet (marked `bundled` when it is the standalone executable's own Python, which is never reported as a virtual environment), and whether you run as root/administrator and have `sudo`.
+- **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet (marked `bundled` when it is the standalone executable's own Python, which is never reported as a virtual environment), whether you run as root/administrator and have `sudo`, and, for a regular user on Linux or macOS, the [elevation tool](configuration.md#elevation) Aplet uses (`elevates with sudo`, `elevates with doas`, or `no sudo or doas`).
 - **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot.
 - **Package managers**: every supported manager in your `PREFERENCE` order, whether it is available and where it was found, and the one Aplet uses by default. Managers found inside a virtual environment, or Windows binaries reached through WSL interop, are flagged.
 - **Aplet**: version, how Aplet was installed (`standalone` for the [standalone executable](getting-started.md#install), with its location, or `python` for a Python package), the config, user inventory, install state, and log locations, and the number of registered inventory sources.
@@ -419,7 +419,7 @@ System
   Architecture    x86_64
   WSL             no
   Python          3.13.1 (~/.venv/bin/python3, virtualenv)
-  Privileges      user, sudo available
+  Privileges      user, elevates with sudo
 
 Platform matching
   Install tokens  arch, linux
@@ -443,7 +443,7 @@ Aplet
 
 `--versions` adds each available manager's version. It is off by default because it runs one command per manager.
 
-`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; `system.python.bundled` tells whether the standalone executable's own Python runs Aplet, and `aplet.installation` is `standalone` or `python`, with `aplet.executable` the standalone executable's location (`null` for a Python package). Unknown values are `null`, and manager `version` keys appear only with `--versions`.
+`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; `system.python.bundled` tells whether the standalone executable's own Python runs Aplet, `system.privileges.sudo` whether `sudo` is installed, `system.privileges.elevation` the elevation tool Aplet uses (`"sudo"`, `"doas"`, or `null` as root, on Windows, or without either), and `aplet.installation` is `standalone` or `python`, with `aplet.executable` the standalone executable's location (`null` for a Python package). Unknown values are `null`, and manager `version` keys appear only with `--versions`.
 
 ```json
 {
@@ -478,7 +478,7 @@ Findings are grouped, and each one is an **error** (a configured part of Aplet i
 | `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
 | `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries, including apps defined more than once in a file and entries that repeat a key (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
 | `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
-| `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
+| `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; `ELEVATION_TOOL` names a tool that is not installed; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
 
 A missing user inventory is not a problem. The managers group also lists the available managers in preference order with their versions, marking the default one; it runs one command per manager, like `aplet info --versions`.
 

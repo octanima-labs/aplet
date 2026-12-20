@@ -37,7 +37,7 @@ Package-manager actions accept either a space-separated string or a list of pack
   - openssl
 ```
 
-Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, `zypper`, and `apk` are automatically executed with `sudo` when Aplet does not run as root. `brew`, `scoop`, `choco`, and `winget` are not auto-elevated.
+Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, `zypper`, and `apk` are automatically executed with the elevation tool (`sudo`, or `doas` where Aplet elevates with it; see [Elevation](configuration.md#elevation)) when Aplet does not run as root. `brew`, `scoop`, `choco`, and `winget` are not auto-elevated. Write `sudo` in `cmd` steps: on hosts that elevate with `doas`, and as root without `sudo`, it works unchanged (see [`sudo` In Scripts](configuration.md#sudo-in-scripts)).
 
 Actions run in order, and an installer stops at the first action that fails. The failure is reported in one line naming the script, the app, and the step, for example `Installer 'ubuntu' for 'docker' failed at step 6/7 (apt): ...`. Run with `-v` to also log the traceback.
 

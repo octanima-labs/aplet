@@ -366,6 +366,28 @@ class TestDraft:
         draft.set_default_manager(None)
         assert draft.changes() == {'DEFAULT_PACKAGE_MANAGER': delete}
 
+    def test_elevation_tool(self, modules):
+        delete = draft_module().DELETE
+        draft = load_draft(modules)
+
+        draft.set_elevation_tool('doas')
+        assert draft.changes() == {'ELEVATION_TOOL': 'doas'}
+        assert draft.pending_sections() == {'preference'}
+        draft.set_elevation_tool('auto')
+        assert draft.changes() == {}
+        with pytest.raises(draft_module().DraftError, match='accepts auto, sudo, or doas'):
+            draft.set_elevation_tool('pkexec')
+
+        system_config(modules).write_text('ELEVATION_TOOL: doas\n')
+        draft = load_draft(modules, user='ELEVATION_TOOL: sudo\n')
+        assert draft.lower.elevation_tool == 'doas'
+        draft.set_elevation_tool('auto')
+        assert draft.changes() == {'ELEVATION_TOOL': 'auto'}
+        draft.reset('ELEVATION_TOOL')
+        assert draft.changes() == {'ELEVATION_TOOL': delete}
+        assert draft.preview().settings['ELEVATION_TOOL'] == 'doas'
+        assert draft.preview().origin('ELEVATION_TOOL') == 'system'
+
     def test_pins(self, modules):
         draft = load_draft(modules, SYSTEM, "VERSIONS: {nodejs: '20'}\n")
         delete = draft_module().DELETE
@@ -826,6 +848,57 @@ class TestSettingsScreens:
                 await settle(pilot, app)
                 assert saved(modules)['DEFAULT_PACKAGE_MANAGER'] == 'flatpak'
                 assert saved(modules)['PREFERENCE'].index('flatpak') < saved(modules)['PREFERENCE'].index('pacman')
+
+        run(scenario())
+
+    def test_elevation_tool(self, modules, quiet_host, fake_platform, elevation_tools):
+        fake_platform('Linux')
+        elevation_tools('sudo', 'doas')
+        api = setup_catalog(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                screen = await open_settings(pilot, app)
+                pane = await show(pilot, screen, 'preference')
+                assert pane.query_one('#elevation-row').display
+                assert pane.query_one('#reset-elevation').disabled
+                assert 'default' in str(pane.query_one('#elevation-origin').render())
+                pane.query_one('#elevation-tool').value = 'doas'
+                await settle(pilot, app)
+                assert 'preference' in screen.draft.pending_sections()
+                await pilot.press('ctrl+s')
+                await settle(pilot, app)
+                assert saved(modules)['ELEVATION_TOOL'] == 'doas'
+                assert not pane.query_one('#reset-elevation').disabled
+                assert 'user' in str(pane.query_one('#elevation-origin').render())
+                await pilot.press('e')
+                await settle(pilot, app)
+                assert screen.draft.changes() == {'ELEVATION_TOOL': draft_module().DELETE}
+
+        run(scenario())
+
+    def test_elevation_choices_show_the_host(self, modules, fake_platform, elevation_tools):
+        fake_platform('Linux')
+        elevation_tools('doas')
+        panes = importlib.import_module('aplet.tui.settings_panes')
+
+        assert panes.PreferencePane.elevation_options() == [
+            ('auto (uses doas)', 'auto'), ('sudo (unavailable)', 'sudo'), ('doas', 'doas'),
+        ]
+        elevation_tools()
+        assert panes.PreferencePane.elevation_options()[0] == ('auto (no sudo or doas)', 'auto')
+
+    def test_elevation_tool_hidden_on_windows(self, modules, quiet_host, fake_platform):
+        fake_platform('Windows')
+        api = setup_catalog(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                screen = await open_settings(pilot, app)
+                pane = await show(pilot, screen, 'preference')
+                assert not pane.query_one('#elevation-row').display
 
         run(scenario())
 

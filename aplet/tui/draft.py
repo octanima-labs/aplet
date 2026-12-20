@@ -24,6 +24,7 @@ USER_EXCLUDE = ut.Config.USER_EXCLUDE_KEY
 VERSIONS = ut.Config.VERSIONS_KEY
 PREFERENCE = ut.Config.PREFERENCE_KEY
 DEFAULT_MANAGER = ut.Config.DEFAULT_MANAGER_KEY
+ELEVATION = ut.Config.ELEVATION_KEY
 DELETE = ut.Config.DELETE
 
 #: Settings sections, by the setting they hold.
@@ -38,6 +39,7 @@ KEY_SECTIONS = {
     VERSIONS: PINS_SECTION,
     PREFERENCE: PREFERENCE_SECTION,
     DEFAULT_MANAGER: PREFERENCE_SECTION,
+    ELEVATION: PREFERENCE_SECTION,
 }
 #: Fields that may be omitted, ``include`` excepted (an empty ``include`` is invalid).
 _MISSING = object()
@@ -56,22 +58,25 @@ class LowerValues:
             default, by name, combined.
         default_manager: Their ``DEFAULT_PACKAGE_MANAGER``, or ``None``.
         pins: Their ``VERSIONS`` pins.
+        elevation_tool: Their ``ELEVATION_TOOL``: ``auto``, ``sudo``, or ``doas``.
     """
 
     sources: dict[str, ut.InventorySource] = field(default_factory=dict)
     default_manager: str | None = None
     pins: dict[str, str] = field(default_factory=dict)
+    elevation_tool: str = 'auto'
 
     @classmethod
     def load(cls) -> 'LowerValues':
         """Return the values of the system config file and the built-in default."""
         settings = ut.Config.preview({
-            SOURCES: DELETE, DEFAULT_MANAGER: DELETE, VERSIONS: DELETE,
+            SOURCES: DELETE, DEFAULT_MANAGER: DELETE, VERSIONS: DELETE, ELEVATION: DELETE,
         }).settings
         return cls(
             sources={source.name: source for source in settings[SOURCES]},
             default_manager=settings.get(DEFAULT_MANAGER) or None,
             pins=dict(settings.get(VERSIONS) or {}),
+            elevation_tool=settings.get(ELEVATION) or 'auto',
         )
 
 
@@ -335,6 +340,22 @@ class ConfigDraft:
             self.values.pop(DEFAULT_MANAGER, None)
         else:
             self.values[DEFAULT_MANAGER] = name
+
+    def set_elevation_tool(self, tool: str) -> None:
+        """Set ``ELEVATION_TOOL`` (``auto``, ``sudo``, or ``doas``).
+
+        ``auto`` removes the user's value when the system file and the
+        built-in default say ``auto`` too, and writes ``auto`` otherwise.
+
+        Raises:
+            DraftError: ``tool`` is not one of the accepted values.
+        """
+        if tool not in ut.Config.ELEVATION_TOOLS:
+            raise DraftError(f"{ELEVATION} accepts auto, sudo, or doas")
+        if tool == 'auto' and self.lower.elevation_tool == 'auto':
+            self.values.pop(ELEVATION, None)
+        else:
+            self.values[ELEVATION] = tool
 
     # Pins
 

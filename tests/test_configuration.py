@@ -375,3 +375,58 @@ class TestEffectiveView:
         assert modules.main.main(['conf', '-r']) == 1
 
         assert 'Invalid config file' in caplog.text
+
+
+class TestElevationTool:
+    def test_default_is_auto_with_default_origin(self, modules, capsys):
+        assert modules.utils.Config.load()['ELEVATION_TOOL'] == 'auto'
+
+        assert modules.main.main(['conf', '-r']) == 0
+
+        line = setting_line(capsys.readouterr().out, 'ELEVATION_TOOL')
+        assert 'auto' in line
+        assert line.endswith('(default)')
+
+    def test_value_is_case_insensitive(self, modules):
+        user_config(modules).write_text('ELEVATION_TOOL: DoAs\n')
+
+        assert modules.utils.Config.load()['ELEVATION_TOOL'] == 'doas'
+
+    def test_system_value_shows_its_origin(self, modules, capsys):
+        system_config(modules).write_text('ELEVATION_TOOL: doas\n')
+
+        assert modules.main.main(['conf', '-r']) == 0
+
+        line = setting_line(capsys.readouterr().out, 'ELEVATION_TOOL')
+        assert 'doas' in line
+        assert line.endswith('(system)')
+
+    @pytest.mark.parametrize('value', ['pkexec', 3, ['sudo']])
+    def test_invalid_value_names_the_accepted_values(self, modules, value):
+        with pytest.raises(ValueError, match='ELEVATION_TOOL accepts auto, sudo, or doas'):
+            modules.utils.Config._normalize({'ELEVATION_TOOL': value})
+
+    def test_invalid_value_is_reported_in_the_editor(self, modules, editor):
+        import edital
+
+        messages = []
+
+        def reject(text, validator):
+            messages.append(validator('ELEVATION_TOOL: pkexec\n'))
+            return edital.EditResult('cancelled')
+
+        editor.script = reject
+
+        modules.main.main(['conf'])
+
+        assert 'ELEVATION_TOOL accepts auto, sudo, or doas' in messages[0]
+        assert not modules.utils.Config.FILE.exists()
+
+    def test_preview_reports_the_origin(self, modules):
+        config = modules.utils.Config
+
+        preview = config.preview({'ELEVATION_TOOL': 'doas'})
+
+        assert preview.settings['ELEVATION_TOOL'] == 'doas'
+        assert preview.origin('ELEVATION_TOOL') == 'user'
+        assert config.preview({}).origin('ELEVATION_TOOL') == 'default'

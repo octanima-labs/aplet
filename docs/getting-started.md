@@ -176,6 +176,13 @@ The `apk` manager serves Alpine Linux and the distributions built on its package
   ```
 
 - **The community repository** for most bundled apps (`pipx` included). Alpine containers enable it; on an installed system, uncomment its line in `/etc/apk/repositories` and run `apk update`.
-- **`sudo` for a regular user**: Aplet runs apk through `sudo` unless it runs as root. Alpine does not install `sudo` by default (`apk add sudo`, then allow your user in `/etc/sudoers.d/`). As root, for example in a container, no `sudo` is needed.
+- **`doas` or `sudo` for a regular user**: Aplet runs apk through `sudo` when it is installed, otherwise through `doas`, unless it runs as root (see [Elevation](configuration.md#elevation)). With `doas` (`apk add doas`), allow the `wheel` group with a `persist` rule, so the password is asked once per run, and add your user to `wheel`. As root, replacing `alice` with your user name:
+
+  ```bash
+  echo 'permit persist :wheel' > /etc/doas.d/wheel.conf
+  adduser alice wheel
+  ```
+
+  Inventory scripts written with `sudo` work unchanged. As root, for example in a container, neither tool is needed.
 
 apk installs only the `latest` version of an app, and an `apk` inventory entry cannot declare `repo` or `gpg`; see [](package-managers.md).

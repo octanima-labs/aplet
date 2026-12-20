@@ -7,6 +7,7 @@ methods; buttons call the same methods.
 """
 
 import io
+import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from textual.binding import Binding
 from textual.widgets import Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from .. import elevation
 from .. import utils as ut
 from ..inventory import InventoryLayer, LoadIssue
 from . import draft as d
@@ -791,7 +793,12 @@ class PinVersionScreen(ModalScreen[str | None]):
 
 
 class PreferencePane(Pane):
-    """``PREFERENCE`` order and ``DEFAULT_PACKAGE_MANAGER``."""
+    """``PREFERENCE`` order, ``DEFAULT_PACKAGE_MANAGER``, and ``ELEVATION_TOOL`` (not on Windows).
+
+    The elevation tool offers ``auto``, labeled with the tool it resolves to
+    on this host, and ``sudo`` and ``doas``, marked unavailable when they are
+    not installed.
+    """
 
     SECTION = d.PREFERENCE_SECTION
 
@@ -799,6 +806,7 @@ class PreferencePane(Pane):
         super().__init__(**kwargs)
         self.managers: list[dict] | None = None
         self._options: list[tuple[str, str]] = []
+        self._elevation_options: list[tuple[str, str]] = []
         self._active = False
 
     def compose(self) -> ComposeResult:
@@ -807,6 +815,12 @@ class PreferencePane(Pane):
             yield Select([('Automatic detection', AUTOMATIC)], id='default-manager', allow_blank=False, value=AUTOMATIC)
             yield Button('Reset', id='reset-manager', tooltip='Remove your choice (t)')
             yield Label('', id='manager-origin', classes='pane-origin')
+        with Horizontal(classes='pane-toolbar', id='elevation-row') as row:
+            row.display = platform.system() != 'Windows'
+            yield Label('Elevation tool', classes='pane-label')
+            yield Select([('auto', 'auto')], id='elevation-tool', allow_blank=False, value='auto')
+            yield Button('Reset', id='reset-elevation', tooltip='Remove your choice (e)')
+            yield Label('', id='elevation-origin', classes='pane-origin')
         with Horizontal(classes='pane-toolbar'):
             yield Button('Reset order', id='reset-preference', tooltip='Remove your order (r)')
             yield Label('', id='preference-origin', classes='pane-origin')
@@ -874,6 +888,40 @@ class PreferencePane(Pane):
                 select.set_options(options)
             if select.value != (configured or AUTOMATIC):
                 select.value = configured or AUTOMATIC
+        self._refresh_elevation(preview, draft, changes)
+
+    @staticmethod
+    def elevation_options() -> list[tuple[str, str]]:
+        """Return the elevation tool choices: ``auto`` with what it resolves to, then each tool, marked when missing."""
+        resolved, _missing = elevation.resolve('auto')
+        auto = f"auto (uses {resolved})" if resolved else 'auto (no sudo or doas)'
+        tools = [(name if elevation.installed(name) else f"{name} (unavailable)", name) for name in elevation.TOOLS]
+        return [(auto, 'auto'), *tools]
+
+    def _refresh_elevation(self, preview, draft, changes) -> None:
+        key = ut.Config.ELEVATION_KEY
+        self.query_one('#elevation-origin', Label).update(
+            _origin_label(self.app, preview.origin(key), key in changes)
+        )
+        self.query_one('#reset-elevation', Button).disabled = key not in draft.values
+        configured = preview.settings.get(key) or 'auto'
+        options = self.elevation_options()
+        select = self.query_one('#elevation-tool', Select)
+        with select.prevent(Select.Changed):
+            if options != self._elevation_options:
+                self._elevation_options = options
+                select.set_options(options)
+            if select.value != configured:
+                select.value = configured
+
+    @on(Select.Changed, '#elevation-tool')
+    def _elevation_tool(self, event: Select.Changed) -> None:
+        if not self._active or event.value is Select.BLANK:
+            return
+        current = self.settings.preview.settings.get(ut.Config.ELEVATION_KEY) or 'auto'
+        if event.value != current:
+            self.settings.draft.set_elevation_tool(event.value)
+            self.settings.draft_changed()
 
     @on(Select.Changed, '#default-manager')
     def _manager(self, event: Select.Changed) -> None:
@@ -892,6 +940,9 @@ class PreferencePane(Pane):
         elif event.button.id == 'reset-manager':
             event.stop()
             self.reset_manager()
+        elif event.button.id == 'reset-elevation':
+            event.stop()
+            self.reset_elevation()
 
     def move(self, delta: int) -> None:
         """Move the highlighted method ``delta`` places down the list (negative: up)."""
@@ -914,6 +965,10 @@ class PreferencePane(Pane):
 
     def reset_manager(self) -> None:
         self.settings.draft.reset(ut.Config.DEFAULT_MANAGER_KEY)
+        self.settings.draft_changed()
+
+    def reset_elevation(self) -> None:
+        self.settings.draft.reset(ut.Config.ELEVATION_KEY)
         self.settings.draft_changed()
 
 
