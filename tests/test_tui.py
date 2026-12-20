@@ -13,6 +13,9 @@ import yaml
 
 from tests.test_manager_bootstrap import LINUX_INSTALLER, host, load_inventory  # noqa: F401  (fixture and helpers)
 
+# Slow Pilot-driven screens; the pre-push hook skips them unless the push touches the TUI.
+pytestmark = pytest.mark.tui
+
 
 SIZE = (140, 40)
 

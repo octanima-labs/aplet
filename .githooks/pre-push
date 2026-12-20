@@ -1,0 +1,44 @@
+#!/bin/sh
+# Run the test suite before a push to `main`, which CI does not test (pull
+# requests and releases are tested there). Other branches and tags pass through.
+# The slow TUI screen tests (marker `tui`) run only when the push changes the
+# TUI, its tests, conftest.py, or pyproject.toml; the release runs them anyway.
+# Enable once per clone: git config core.hooksPath .githooks
+# Skip once: git push --no-verify
+set -eu
+
+zero=0000000000000000000000000000000000000000
+pushed=
+base=
+while read -r local_ref local_sha remote_ref remote_sha; do
+    if [ "$remote_ref" = refs/heads/main ] && [ "$local_sha" != "$zero" ]; then
+        pushed=$local_sha
+        base=$remote_sha
+    fi
+done
+
+[ -n "$pushed" ] || exit 0
+
+# The tests run on the working tree, so it must be exactly what is pushed.
+if [ "$pushed" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD --; then
+    echo "pre-push: the push to main is not the clean HEAD; commit or stash first, or push with --no-verify." >&2
+    exit 1
+fi
+
+# Without a known base (new remote branch, unfetched remote commit), run everything.
+# The hook's own arguments (remote name and URL) are not needed: reuse "$@" for pytest's.
+if [ "$base" = "$zero" ] || ! changed=$(git diff --name-only "$base" "$pushed" 2>/dev/null) \
+    || printf '%s\n' "$changed" | grep -qE '^(aplet/tui/|tests/test_tui|tests/conftest\.py$|pyproject\.toml$)'; then
+    set -- && scope=
+else
+    set -- -m 'not tui' && scope=' without the TUI screens'
+fi
+
+# Git exports these to hooks; keep them away from the tests.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+echo "pre-push: running the test suite$scope before pushing to main..." >&2
+if ! hatch run pytest -q -x -n auto "$@"; then
+    echo "pre-push: tests failed; push aborted (git push --no-verify to override)." >&2
+    exit 1
+fi

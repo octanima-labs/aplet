@@ -2,6 +2,7 @@ import io
 import pytest
 from pathlib import Path
 import importlib
+import subprocess
 import sys
 
 
@@ -43,7 +44,11 @@ class TestUtils:
         assert modules.utils.Config.data['PREFERENCE'] == modules.utils.Config.DEFAULT_PREFERENCE
 
     def test_utils_does_not_import_file_helper_at_module_load(self, modules):
-        assert 'aplet.file_helper' not in sys.modules
+        # Tests import every Aplet module up front, so only a fresh interpreter can tell.
+        code = 'import sys, aplet.utils; print("aplet.file_helper" in sys.modules)'
+        out = subprocess.run(python(code), capture_output=True, text=True, cwd=modules.repo_root)
+
+        assert out.stdout.strip() == 'False'
 
     def test_inventory_icon_resolver_loads_icons_from_icons_file(self, modules, monkeypatch, tmp_path):
         icons_file = tmp_path / 'icons.yml'

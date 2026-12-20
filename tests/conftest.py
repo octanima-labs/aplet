@@ -1,5 +1,7 @@
+import copy
 import importlib
 import os
+import pkgutil
 import sys
 import types
 from pathlib import Path
@@ -71,6 +73,97 @@ def _missing_killpg(pid, sig):
     raise AssertionError('os.killpg reached on a host that has no process groups; patch it in the test')
 
 
+class BindingSnapshot:
+    """The attribute bindings of some modules and classes, recorded so they can be put back.
+
+    A binding is a name in the owner's ``__dict__`` and the object it refers
+    to. :meth:`restore` rebinds every recorded name that now refers to a
+    different object and deletes the names added since the snapshot, which
+    undoes ``global x = ...``, ``cls.x = ...``, and direct test assignments.
+    It also puts back the contents of the ``dict``, ``list``, and ``set``
+    objects bound at snapshot time (caches such as ``DetectionCache._entries``),
+    in place, so modules that imported them by name keep sharing them. That
+    restore is shallow: a list inside a recorded dict is not copied.
+    Dunder names are left alone.
+    """
+
+    def __init__(self, owners) -> None:
+        self._records = [(owner, dict(vars(owner))) for owner in owners]
+        self._contents = [
+            (value, copy.copy(value))
+            for _, recorded in self._records
+            for name, value in recorded.items()
+            if isinstance(value, (dict, list, set)) and not _is_dunder(name)
+        ]
+
+    def restore(self) -> None:
+        for owner, recorded in self._records:
+            current = vars(owner)
+            for name in [name for name in current if name not in recorded and not _is_dunder(name)]:
+                delattr(owner, name)
+            for name, value in recorded.items():
+                if not _is_dunder(name) and current.get(name, _MISSING) is not value:
+                    setattr(owner, name, value)
+        for container, contents in self._contents:
+            if container != contents:
+                if isinstance(container, list):
+                    container[:] = contents
+                else:
+                    container.clear()
+                    container.update(contents)
+
+
+_MISSING = object()
+
+
+def _is_dunder(name: str) -> bool:
+    return name.startswith('__') and name.endswith('__')
+
+
+def package_namespaces(package: str):
+    """Import ``package`` with every submodule and return the modules and the classes defined in them.
+
+    Classes nested in those classes are included. ``__main__`` modules are
+    skipped, since importing one runs the program.
+    """
+    root = importlib.import_module(package)
+    modules = [root]
+    for info in pkgutil.walk_packages(root.__path__, f'{package}.'):
+        if info.name.rsplit('.', 1)[-1] != '__main__':
+            modules.append(importlib.import_module(info.name))
+
+    def owned(value) -> bool:
+        return isinstance(value, type) and (value.__module__ == package or value.__module__.startswith(f'{package}.'))
+
+    classes = []
+    pending = [value for module in modules for value in vars(module).values() if owned(value)]
+    while pending:
+        cls = pending.pop()
+        if cls not in classes:
+            classes.append(cls)
+            pending.extend(value for value in vars(cls).values() if owned(value))
+    return modules + classes
+
+
+@pytest.fixture(scope='session')
+def aplet_bindings() -> BindingSnapshot:
+    """Import Aplet once per test process and record the bindings of its modules and classes."""
+    return BindingSnapshot(package_namespaces('aplet'))
+
+
+@pytest.fixture(autouse=True)
+def restore_aplet_bindings(aplet_bindings):
+    """Give each test the Aplet module and class bindings of a fresh import.
+
+    Aplet is imported once per process (:func:`aplet_bindings`); this undoes
+    whatever the previous test rebound without ``monkeypatch``, such as
+    ``cli.INVENTORY``, ``Gitnest._status``, or ``Config._conf``. It runs
+    before the test, so it also cleans up after code that ``monkeypatch``
+    does not track.
+    """
+    aplet_bindings.restore()
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         'markers',
@@ -118,9 +211,17 @@ def system_config_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def modules(monkeypatch, tmp_path):
+def modules(restore_aplet_bindings, monkeypatch, tmp_path):
+    """Return Aplet's modules set up for one test, isolated in ``tmp_path``.
+
+    The modules are imported once per process, and :func:`restore_aplet_bindings`
+    gives them the bindings of a fresh import first. Then ``HOME`` and the
+    config directories point inside ``tmp_path``, the configuration is
+    reloaded, the state file moves to ``tmp_path``, the user inventory is the
+    only (empty) layer, gitnest counts as absent, and ``cli.INVENTORY`` holds
+    that inventory.
+    """
     repo_root = Path(__file__).resolve().parents[1]
-    monkeypatch.syspath_prepend(str(repo_root))
     monkeypatch.setenv('HOME', str(tmp_path))
     # On Windows, `~` expands through USERPROFILE (read before HOMEDRIVE/HOMEPATH), not HOME.
     monkeypatch.setenv('USERPROFILE', str(tmp_path))
@@ -128,12 +229,6 @@ def modules(monkeypatch, tmp_path):
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path.joinpath('.config')))
     monkeypatch.setenv('APPDATA', str(tmp_path.joinpath('AppData', 'Roaming')))
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path.joinpath('AppData', 'Local')))
-
-    for name in tuple(sys.modules):
-        if name == 'aplet' or name.startswith('aplet.'):
-            sys.modules.pop(name, None)
-    for name in ('main', 'managers', 'utils', 'runners', 'inventory'):
-        sys.modules.pop(name, None)
 
     utils = importlib.import_module('aplet.utils')
     utils.Config.load()
