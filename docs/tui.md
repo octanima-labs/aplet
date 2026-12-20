@@ -20,8 +20,8 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ╭─ Apps · 12/36 ───────────╮
 │ ▼ development            │  development › editors
 │   ▼ editors              │  ↗ https://neovim.io
-│     ● neovim    ↺ ✕ ✎    │  cli   tui   editor
-│    ✔○ helix       ↓ ✎    │
+│     ● neovim             │  cli   tui   editor
+│    ✔○ helix              │
 │ ▶ internet               │  Status                    Definition
 │                          │  ───────────────────────   ──────────────────────────
 │                          │  installed  yes            managers  apt, pacman
@@ -36,7 +36,7 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 
 ## Catalog
 
-Each row shows whether the app is selected (`✔`), its state, its icon, its name, and the actions that apply to it. Installed apps have a green marker, hidden apps a yellow one, and orphans a red one, in the colors of the theme. Click an action symbol, use the detail panel's buttons, or use the shortcuts.
+Each row shows whether the app is selected (`✔`), its state, its icon, and its name. Installed apps have a green marker, hidden apps a yellow one, and orphans a red one, in the colors of the theme. The name takes the rest of the row; a name too long for it is shortened in the middle, keeping its start and end (`understa…nything`), and the detail panel shows it whole.
 
 | Marker | State |
 |---|---|
@@ -46,16 +46,18 @@ Each row shows whether the app is selected (`✔`), its state, its icon, its nam
 | `◐` | Hidden by `HIDDEN_APPS` (shown only with the hidden filter) |
 | `…` | Still being detected |
 
-| Action | Shown when |
-|---|---|
-| `↓` install | The app is not installed and a method is usable on this host |
-| `↺` switch version | The app is installed and another version can be installed |
-| `✕` uninstall | The app is installed, or is an orphan Aplet can uninstall |
-| `✎` edit | Any app an inventory defines (see [Editing apps](#editing-apps)) |
+The detail panel's buttons and the shortcuts act on the highlighted app; Install and Uninstall act on the selected apps when there are any:
+
+| Action | Key | Offered when |
+|---|---|---|
+| Install | `i` | The app is not installed and a method is usable on this host |
+| Switch version | `s` | The app is installed and another version can be installed |
+| Uninstall | `u` | The app is installed, or is an orphan Aplet can uninstall |
+| `✎ Edit` | `e` | Any app an inventory defines (see [Editing apps](#editing-apps)) |
 
 A `Δ` after the name marks an [override whose upstream definition changed](#reviewing-overrides).
 
-The TUI opens as soon as the inventories are loaded and detects which apps are installed in the background; rows show `…` until their state is known, and their actions appear then.
+The TUI opens as soon as the inventories are loaded and detects which apps are installed in the background; rows show `…` until their state is known, and the detail panel offers the app's actions then.
 
 ### App details
 
@@ -112,7 +114,7 @@ When the run needs administrator rights, the TUI steps aside: the terminal shows
 
 ### Switching versions
 
-`s` (or `↺`) on an installed app opens the version picker. It lists `latest` and the declared versions that a usable method can install, each with the value its method receives, the method, and the direction compared with the installed version; the installed, default, and pinned versions are marked. A value computed by a [resolver](custom-installers.md#version-resolvers) shows as "resolved at install", and the plan shows its direction. When a usable package manager accepts any version, you can also type one.
+`s` (or **Switch version**) on an installed app opens the version picker. It lists `latest` and the declared versions that a usable method can install, each with the value its method receives, the method, and the direction compared with the installed version; the installed, default, and pinned versions are marked. A value computed by a [resolver](custom-installers.md#version-resolvers) shows as "resolved at install", and the plan shows its direction. When a usable package manager accepts any version, you can also type one.
 
 The [switching rules](cli.md#switching-versions) apply: an upgrade continues to the plan, a downgrade or a switch whose direction is unknown needs Force, and the installed version is nothing to do without Force.
 
@@ -128,7 +130,7 @@ You can edit your user inventory, even before its file exists, and the sources t
 
 ### Editing an app
 
-`e`, `✎ Edit`, or the row's `✎` opens the editor on the highlighted app.
+`e` or `✎ Edit` opens the editor on the highlighted app.
 
 - For an app of an editable inventory, the editor changes its entry in place.
 - For an app of a read-only inventory, the editor works on a copy of the whole definition, comments included. Saving adds the copy to your user inventory, where it [overrides](inventory.md#inventory-layers) the original, and the original file is unchanged. When `USER_INVENTORY.exclude` leaves the app out of your user inventory, the editor says so: the copy is used only after you remove that pattern. If your user inventory already defines the app but excludes it (while you [try upstream](#reviewing-overrides)), the editor opens your entry instead.

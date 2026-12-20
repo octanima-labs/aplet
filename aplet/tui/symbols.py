@@ -12,9 +12,6 @@ import sys
 VARIATION_SELECTOR = '️'
 
 UNICODE = {
-    'install': '↓',
-    'uninstall': '✕',
-    'switch': '↺',
     'filter': '≡',
     'views': '⇄',
     'warning': '⚠',
@@ -45,9 +42,6 @@ UNICODE = {
 }
 
 ASCII = {
-    'install': 'i',
-    'uninstall': 'x',
-    'switch': '@',
     'filter': '=',
     'views': '<>',
     'warning': '!',

@@ -1,9 +1,9 @@
 """The catalog screen: browsing, searching, filtering, selecting, and acting on apps.
 
 The navigation column shows the catalog as a tree of categories or a flat
-list, in the same :class:`CatalogTree` widget. Each app row carries
-clickable action glyphs; the same actions have keyboard shortcuts and
-buttons in the detail panel.
+list, in the same :class:`CatalogTree` widget. Each app row shows its
+selection, state, icon, and name; the actions on the highlighted app are
+the detail panel's buttons and the keyboard shortcuts.
 """
 
 from rich.cells import cell_len
@@ -39,6 +39,20 @@ STATE_COLORS = {
 """Theme variable (and fallback color) of each state marker; the other states are dimmed."""
 NARROW_BAR = 72
 """Width, in cells, under which the detail bar shortens its buttons: ``✎`` and ``Switch``."""
+
+
+def _truncate_middle(text: str, width: int) -> str:
+    """Return ``text`` shortened to ``width`` characters with ``…`` in the middle.
+
+    The start keeps the extra character when the kept ones do not split
+    evenly: ``understand-anything`` at 16 becomes ``understa…nything``. A
+    ``text`` that fits comes back unchanged.
+    """
+    if len(text) <= width:
+        return text
+    kept = max(width - 1, 0)
+    tail = kept // 2
+    return text[: kept - tail] + '…' + (text[-tail:] if tail else '')
 
 
 def _arg(value: str) -> str:
@@ -333,30 +347,24 @@ class CatalogScreen(Screen):
         return self._palette_cache
 
     def _row(self, entry: m.CatalogEntry, *, depth: int) -> Text:
+        """Return the label of ``entry``'s row at ``depth``: selection, state, icon, and name.
+
+        The name takes the rest of the row, less one cell for the upstream-change
+        marker, and is shortened in the middle when it does not fit.
+        """
         symbols = self.symbols
         palette = self._palette()
         selected = symbols['selected'] if entry.name in self.model.selected else symbols['unselected']
         state = m.HIDDEN if entry.hidden_by else entry.state
         icon = symbols.icon(entry.icon)
-        row_actions = [*entry.actions(), *((m.EDIT,) if not entry.is_orphan else ())]
-        glyphs = ' '.join(symbols[action] for action in row_actions)
-        # Dim the action glyphs so the names stand out; they stay clickable.
-        actions = ' '.join(
-            f"[dim][@click=screen.act({_arg(action)},{_arg(entry.name)})]{escape(symbols[action])}[/][/]"
-            for action in row_actions
-        )
-        # Right-align the action glyphs in a slot as wide as the widest set, so the
-        # edit glyph ends every row in the same column.
-        slot = cell_len(' '.join(symbols[action] for action in (m.SWITCH, m.UNINSTALL, m.EDIT)))
         prefix = f"{selected}{symbols[state]} {icon + ' ' if icon else ''}"
-        width = max(8, self._row_width(depth) - cell_len(prefix) - 2 - slot)  # marker and space before the slot
-        name = entry.name if len(entry.name) <= width else entry.name[: width - 1] + '…'
-        marker = symbols['upstream'] if entry.upstream_changed else ' '
+        width = max(8, self._row_width(depth) - cell_len(prefix) - 1)  # one cell for the upstream marker
+        name = _truncate_middle(entry.name, width)
+        marker = symbols['upstream'] if entry.upstream_changed else ''
         state_style = palette.get(state, 'dim')
         label = (
             f"[{palette['selected']}]{escape(selected)}[/][{state_style}]{escape(symbols[state])}[/]"
-            f" {escape(icon + ' ' if icon else '')}{escape(name.ljust(width))}"
-            f"{escape(marker)} {' ' * (slot - cell_len(glyphs))}{actions}"
+            f" {escape(icon + ' ' if icon else '')}{escape(name)}{escape(marker)}"
         )
         text = Text.from_markup(label)
         if entry.hidden_by:
@@ -580,16 +588,6 @@ class CatalogScreen(Screen):
         self.refresh_catalog()
 
     # Actions
-
-    def action_act(self, action: str, name: str) -> None:
-        """Run a row action (from a clicked glyph) on ``name``."""
-        self.highlighted = name
-        self._restore_cursor(self.query_one(CatalogTree))
-        self.show_details()
-        {
-            m.INSTALL: self.action_install, m.UNINSTALL: self.action_uninstall, m.SWITCH: self.action_switch,
-            m.EDIT: self.action_edit,
-        }[action]()
 
     def _highlighted_app(self) -> str | None:
         entry = self.model.get(self.highlighted) if self.highlighted else None

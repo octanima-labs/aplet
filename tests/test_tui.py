@@ -213,6 +213,17 @@ class TestSymbols:
         assert tui('symbols').Symbols(unicode=True).icon('⚙️') == '⚙'
 
 
+class TestRowNames:
+    def test_long_names_are_shortened_in_the_middle(self, modules):
+        truncate = tui('catalog')._truncate_middle
+
+        assert truncate('understand-anything', 16) == 'understa…nything'
+        assert truncate('understand-anything', 15) == 'underst…nything'
+        assert truncate('hermes-agent', 12) == 'hermes-agent'
+        assert truncate('tmux', 8) == 'tmux'
+        assert len(truncate('understand-anything', 9)) == 9
+
+
 class TestLinks:
     def test_only_web_links_open_on_click(self, modules):
         from rich.style import Style
@@ -565,6 +576,51 @@ class TestCatalog:
                 assert shown < total
                 assert (tree.border_title, tree.border_subtitle) == (f'Apps · {shown}/{total}', '1 selected')
                 assert str(screen.query_one('#filters').label) == '≡ 1'
+
+        run(scenario())
+
+    def test_rows_show_no_action_symbols(self, modules, api):
+        action_symbols = set('↓↺✕✎')
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                screen = catalog(app)
+                tree = screen.query_one('CatalogTree')
+                rows = [
+                    screen._row(entry(modules, 'htop', method='pacman'), depth=0),
+                    screen._row(entry(modules, 'nodejs', installed=True, switchable=True), depth=0),
+                ]
+                for mode in ('tree', 'list'):
+                    if screen.view_mode != mode:
+                        await pilot.press('v')
+                        await pilot.pause()
+                    rows += [node.label for node in screen._walk(tree.root) if node.data[0] == 'app']
+                assert len(rows) > 2
+                for row in rows:
+                    assert not action_symbols & set(str(row)), str(row)
+                    assert not any('@click' in getattr(span.style, 'meta', {}) for span in row.spans), row.spans
+
+        run(scenario())
+
+    def test_long_names_fit_their_row(self, modules, host):
+        name = 'understand-anything-with-a-long-name'
+        api = load_inventory(modules, {name: {'category': ['development', 'ai', 'skills'], 'managers': {'pacman': None}}})
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, name)
+                screen = catalog(app)
+                tree = screen.query_one('CatalogTree')
+                node = next(node for node in screen._walk(tree.root) if node.data == ('app', name))
+                label = str(node.label)
+                shown = label.split()[-1]
+                assert '…' in shown and shown.startswith('under') and shown.endswith('name')
+                assert len(label) <= screen._row_width(3)
+                assert name in str(screen.query_one('#detail-title').render())
 
         run(scenario())
 
