@@ -19,11 +19,17 @@ def test_real_native_manager_lists_gpg_and_repos(real_manager):
 
 
 def test_real_native_manager_installs_queries_and_uninstalls_package(real_manager, real_test_package):
+    from aplet.managers import DetectionCache
+
+    # Aplet forgets the installed-package lists after every install and uninstall; so does this test.
     if real_manager.is_installed_target({}, real_test_package) is True:
         real_manager.uninstall(real_test_package)
+        DetectionCache.clear()
 
     real_manager.install(real_test_package)
+    DetectionCache.clear()
     assert real_manager.is_installed_target({}, real_test_package) is True
 
     real_manager.uninstall(real_test_package)
+    DetectionCache.clear()
     assert real_manager.is_installed_target({}, real_test_package) is False

@@ -10,6 +10,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       choco:
       winget:
@@ -179,6 +180,7 @@ apps:
     dependencies:
     - pyenv
     managers:
+      apk:
     installers:
       macos_linux:
       - cmd: |
@@ -215,7 +217,7 @@ apps:
     category: [development, javascript, runtimes]
     tags: [javascript, cli, runtime]
     # Node.js versions, as nvm names them. Only the nvm installer honours
-    # them; the Windows installer installs the default version only.
+    # them; the Alpine and Windows installers install the default version only.
     default_version: lts
     versions:
       latest: node
@@ -225,6 +227,9 @@ apps:
       '20':
     managers:
     installers:
+      # Alpine's nodejs package is the LTS line; nvm's builds need glibc.
+      alpine:
+        - apk: nodejs npm
       macos_linux:
         - cmd: |
             export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -265,6 +270,7 @@ apps:
     managers:
       pacman:
       apt:
+      apk:
     installers:
       ubuntu_debian:
         - apt: flatpak gnome-software-plugin-flatpak
@@ -326,6 +332,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       scoop:
       winget:
@@ -375,6 +382,8 @@ apps:
     managers:
       pacman:
         candidate: docker docker-compose
+      apk:
+        candidate: docker docker-cli-compose
     installers:
       ubuntu:
         - cmd:
@@ -423,7 +432,12 @@ apps:
         - cmd:
           - sudo apt-get update
         - apt: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-    post_install: # Runs after pacman or any installer
+    post_install: # Runs after any manager or installer
+      alpine: # OpenRC instead of systemd; containers run no OpenRC, so start only when it runs.
+        - cmd:
+          - sudo rc-update add docker default
+          - if [ -e /run/openrc/softlevel ]; then sudo rc-service docker start; fi
+          - sudo addgroup "$(whoami)" docker
       linux:
         - cmd:
           - sudo systemctl enable --now docker.socket
@@ -438,6 +452,7 @@ apps:
     preference:
       - pipx
     managers:
+      apk:
       pipx:
         candidate: httpie
     dependencies: ['pipx']
@@ -472,6 +487,9 @@ apps:
     candidate: niri
     category: [system, desktop, compositors]
     tags: [wayland, tiling, gui]
+    managers:
+      apk:
+        candidate: niri xwayland-satellite
     installers:
       fedora:
       - cmd:
@@ -485,8 +503,8 @@ apps:
           - 'sudo add-apt-repository ppa:avengemedia/danklinux'
           - 'sudo add-apt-repository ppa:avengemedia/dms'
         - apt: niri dms
-    post_install: # Runs after any installer
-      linux:
+    post_install: # The distributions whose installers install DankMaterialShell
+      arch_fedora_ubuntu:
       - cmd:
         - 'systemctl --user add-wants niri.service dms'
   steam:
@@ -513,6 +531,7 @@ apps:
       yum:
       dnf:
       zypper:
+      apk:
       brew:
   # Release-asset CLIs: native managers first; gitnest installs the upstream
   # build where no native package exists (see the gitnest manager docs).
@@ -528,6 +547,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       winget:
         candidate: BurntSushi.ripgrep.MSVC
@@ -548,6 +568,7 @@ apps:
       dnf:
         candidate: fd-find
       zypper:
+      apk:
       brew:
       winget:
         candidate: sharkdp.fd
@@ -566,6 +587,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       winget:
         candidate: sharkdp.bat
@@ -583,6 +605,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       winget:
         candidate: JesseDuffield.lazygit
@@ -600,6 +623,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       winget:
         candidate: junegunn.fzf
@@ -622,6 +646,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
       winget:
         candidate: Neovim.Neovim
@@ -634,6 +659,7 @@ apps:
     category: [development, python, tooling]
     tags: [python, cli, package-management]
     managers:
+      apk:
       pipx:
       brew:
       winget:
@@ -1092,6 +1118,7 @@ apps:
       apt:
       dnf:
       pacman:
+      apk:
       snap:
       flatpak:
         candidate: org.keepassxc.KeePassXC
@@ -1110,6 +1137,7 @@ apps:
       apt:
       pacman:
       dnf:
+      apk:
       flatpak:
         candidate: org.kde.krita
       snap:
@@ -1170,6 +1198,7 @@ apps:
       apt:
       pacman:
       dnf:
+      apk:
       flatpak:
         candidate: org.mozilla.firefox
       brew:
@@ -1188,6 +1217,7 @@ apps:
       apt:
       pacman:
       dnf:
+      apk:
       choco:
       winget:
         candidate: OBSProject.OBSStudio
@@ -1207,6 +1237,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
   w3m:
     description: Terminal web browser that renders tables and frames.
@@ -1219,6 +1250,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
   google-chrome:
     description: Google's web browser.
@@ -1249,6 +1281,7 @@ apps:
       apt:
       pacman:
       zypper:
+      apk:
       flatpak:
         candidate: org.telegram.desktop
       snap:
@@ -1305,6 +1338,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
   dsearch:
     description: Indexed filesystem search service with fuzzy matching, used by DankMaterialShell's launcher.
@@ -1370,6 +1404,8 @@ apps:
         candidate: github-cli
       dnf:
       zypper:
+      apk:
+        candidate: github-cli
       brew:
       choco:
       winget:
@@ -1387,6 +1423,7 @@ apps:
     managers:
       pacman:
       dnf:
+      apk:
       brew:
       scoop:
       choco:
@@ -1488,6 +1525,7 @@ apps:
       pacman:
       dnf:
       zypper:
+      apk:
       brew:
   gdu:
     description: Fast disk usage analyzer with a terminal interface, tuned for SSDs.
@@ -1500,6 +1538,7 @@ apps:
       apt:
       pacman:
       dnf:
+      apk:
       brew:
       scoop:
       winget:

@@ -122,10 +122,12 @@ def _platform_section() -> dict:
 
 
 def _effective_default(configured: str | None, quiet: bool = False) -> str | None:
-    from .managers import _select_installed_manager
+    from .managers import _select_installed_manager, usable_managers
 
     try:
-        return _select_installed_manager(ut.Platform.detect_package_managers(announce=False), configured, quiet=quiet)
+        return _select_installed_manager(
+            usable_managers(ut.Platform.detect_package_managers(announce=False)), configured, quiet=quiet
+        )
     except RuntimeError:
         return None
 

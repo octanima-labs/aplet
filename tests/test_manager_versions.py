@@ -59,7 +59,7 @@ def test_gitnest_version_is_the_release_tag(modules, monkeypatch):
     assert targets == ['github/o/r/-/v1.2.0/.zip']
 
 
-@pytest.mark.parametrize('manager', ['pacman', 'yay', 'brew', 'scoop', 'flatpak', 'snap'])
+@pytest.mark.parametrize('manager', ['pacman', 'yay', 'apk', 'brew', 'scoop', 'flatpak', 'snap'])
 def test_managers_without_version_support_refuse_a_version(modules, commands, manager):
     adapter = modules.managers.MANAGERS[manager]
 

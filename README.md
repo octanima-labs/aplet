@@ -66,6 +66,7 @@ Important local pages:
 - `yum`
 - `dnf`
 - `zypper`
+- `apk` (Alpine Linux 3.23 or later)
 - `brew`
 - `choco`
 - `scoop`
@@ -77,7 +78,7 @@ Important local pages:
 - `pip`
 - `pipx`
 
-`apk` is not implemented yet.
+On Alpine, install Aplet with pipx, enable the community repository, and give regular users `sudo`; see [Alpine Linux](https://octanima-labs.github.io/aplet/getting-started.html#alpine-linux).
 
 ## Quick Start
 

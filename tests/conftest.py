@@ -218,7 +218,7 @@ def modules(restore_aplet_bindings, monkeypatch, tmp_path):
     gives them the bindings of a fresh import first. Then ``HOME`` and the
     config directories point inside ``tmp_path``, the configuration is
     reloaded, the state file moves to ``tmp_path``, the user inventory is the
-    only (empty) layer, gitnest counts as absent, and ``cli.INVENTORY`` holds
+    only (empty) layer, gitnest and apk count as absent, and ``cli.INVENTORY`` holds
     that inventory.
     """
     repo_root = Path(__file__).resolve().parents[1]
@@ -251,6 +251,8 @@ def modules(restore_aplet_bindings, monkeypatch, tmp_path):
     managers = importlib.import_module('aplet.managers')
     # Never reach a real gitnest: tests that need it reset or replace the cached status.
     managers.Gitnest._status = managers.GitnestStatus(path=None, reason='gitnest is not installed')
+    # Nor a real apk (Arch and openSUSE package apk-tools): tests that need it replace the cached status.
+    managers.Apk._status = managers.ApkStatus(path=None, reason='apk is not installed')
     main = importlib.import_module('aplet.cli')
     main.INVENTORY = inventory.AppInventory().load(temp_inventory)
 

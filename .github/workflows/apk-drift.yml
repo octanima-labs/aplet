@@ -1,0 +1,69 @@
+name: apk drift
+
+# Runs the apk integration targets every week against alpine:latest and
+# alpine:edge, so upstream changes in apk-tools output or renamed and dropped
+# Alpine packages are reported without anyone running them by hand. A failure
+# opens an issue labeled `apk-drift`, or comments on the open one, so a failure
+# streak stays in one issue.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: apk-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: apk integration (alpine:latest, alpine:edge)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: alpine:latest
+        id: apk
+        continue-on-error: true
+        run: scripts/docker-integration apk
+
+      - name: alpine:edge
+        id: apk_edge
+        continue-on-error: true
+        run: scripts/docker-integration apk-edge
+
+      - name: Report drift
+        if: steps.apk.outcome == 'failure' || steps.apk_edge.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APK_OUTCOME: ${{ steps.apk.outcome }}
+          APK_EDGE_OUTCOME: ${{ steps.apk_edge.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failed=()
+          [[ "$APK_OUTCOME" == failure ]] && failed+=('`apk` (alpine:latest)')
+          [[ "$APK_EDGE_OUTCOME" == failure ]] && failed+=('`apk-edge` (alpine:edge)')
+          targets="$(IFS=,; echo "${failed[*]}" | sed 's/,/, /g')"
+          body="The apk integration tests failed for ${targets}.
+
+          Run: ${RUN_URL}
+
+          Reproduce with \`scripts/docker-integration apk apk-edge\`. A failure in
+          \`test_every_bundled_apk_candidate_resolves\` names the bundled apps whose
+          Alpine packages no longer resolve; other failures usually mean apk-tools
+          changed its output."
+
+          gh label create apk-drift --color D93F0B \
+            --description 'apk integration tests fail against current Alpine' 2>/dev/null || true
+          issue="$(gh issue list --label apk-drift --state open --limit 1 --json number --jq '.[0].number // empty')"
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title 'apk integration tests fail against current Alpine' --label apk-drift --body "$body"
+          fi
+          exit 1

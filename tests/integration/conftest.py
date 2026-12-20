@@ -14,6 +14,7 @@ NATIVE_MANAGER_PACKAGES = {
     'yum': 'tree',
     'zypper': 'tree',
     'pacman': 'tree',
+    'apk': 'tree',
 }
 
 

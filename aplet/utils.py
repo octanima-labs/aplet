@@ -757,6 +757,7 @@ class Platform:
         'pacman': 'Arch/Manjaro',
         'yay': 'Arch/Manjaro (AUR)',
         'zypper': 'openSUSE',
+        'apk': 'Alpine/postmarketOS/Wolfi',
         'brew': 'macOS (Homebrew)',
         'choco': 'Windows (Chocolatey)',
         'scoop': 'Windows (Scoop)',
@@ -782,6 +783,7 @@ class Platform:
         'rhel',
         'opensuse',
         'kali',
+        'alpine',
         'macos',
         'win',
     }
@@ -795,6 +797,7 @@ class Platform:
         'rhel',
         'opensuse',
         'kali',
+        'alpine',
     }
 
     @classmethod
@@ -1285,6 +1288,7 @@ class Config:
         'yum',
         'dnf',
         'zypper',
+        'apk',
         'brew',
         'choco',
         'scoop',

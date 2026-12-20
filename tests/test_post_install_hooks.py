@@ -244,10 +244,12 @@ class TestBundledInventories:
 
         assert docker.managers['pacman'] == {'candidate': 'docker docker-compose'}
         assert 'arch' not in docker.installers
-        assert list(docker.post_install) == ['linux']
-        assert list(niri.post_install) == ['linux']
+        assert list(docker.post_install) == ['alpine', 'linux']
+        assert list(niri.post_install) == ['arch_fedora_ubuntu']
         for app in (docker, niri):
-            hook_steps = {step for action in app.post_install['linux'].actions for step in action.payload}
+            hook_steps = {
+                step for hook in app.post_install.values() for action in hook.actions for step in action.payload
+            }
             for installer in app.installers.values():
                 for action in installer.actions:
                     if action.type == 'cmd':

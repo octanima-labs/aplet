@@ -125,7 +125,7 @@ Which methods can install a version:
 | Custom installer using `{{app:version}}` | yes | yes | no |
 | Custom installer without `{{app:version}}` | only when it is the default | only when it is the default | no |
 | apt, dnf, yum, zypper, choco, winget, npm, pip, pipx, gitnest | yes | yes | yes, passed unchanged |
-| pacman, yay, brew, scoop, flatpak, snap | yes | no | no |
+| pacman, yay, apk, brew, scoop, flatpak, snap | yes | no | no |
 
 An installer that never uses `{{app:version}}` installs the same thing whatever you ask for, so Aplet uses it only for the default version. Aplet picks the first method in preference order that can install the requested version, skipping the others. When none can, it installs nothing for that app and reports the declared versions and why each method was skipped. `managers.<manager>.versions` on a manager that cannot install versions accepts only `latest`.
 

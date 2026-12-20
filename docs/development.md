@@ -84,7 +84,11 @@ scripts/docker-integration apt
 scripts/docker-integration dnf pacman
 ```
 
-Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, and `pacman`. The tests call the manager classes directly and verify real package install, installed-state query, uninstall, repo listing, and GPG listing against disposable containers.
+Current targets are `apt-debian`, `apt-ubuntu`, `dnf`, `yum`, `zypper`, `pacman`, `apk` (`alpine:latest`), and `apk-edge` (`alpine:edge`). The tests call the manager classes directly and verify real package install, installed-state query, uninstall, repo listing, and GPG listing against disposable containers. The apk targets also check that every apk package the bundled inventory names still resolves (`apk --simulate add`, failures named by app), and that detection works as a regular user.
+
+### apk drift
+
+`.github/workflows/apk-drift.yml` runs `scripts/docker-integration apk apk-edge` every Monday and on manual dispatch, so changes in apk-tools output or renamed and dropped Alpine packages surface without anyone running the targets by hand. When a target fails, the workflow opens an issue labeled `apk-drift` with the failing targets and a link to the run, or comments on the `apk-drift` issue already open, so a failure streak stays in one issue. Close the issue once the targets pass again. A failure only on `apk-edge` gives warning before the change reaches a stable Alpine release.
 
 ## Continuous Integration
 

@@ -8,7 +8,7 @@ Installing an app never upgrades other installed software or the package manager
 
 - **apt** refreshes its sources (`apt-get update`) before every install.
 - **pacman** syncs its databases (`pacman -Sy`) only when the install has just added a repo or changed an existing one; otherwise it installs against the databases already on the host. Syncing without upgrading is a partial upgrade, which Arch does not support, so the sync is limited to the case where a repo has no usable local database yet; packages from that repo may still pull newer dependencies. When the local databases are stale and a mirror no longer serves a package, the install fails with pacman's error and the host is left as it was: run `pacman -Syu` yourself when you are ready to upgrade.
-- **Every other manager** runs no separate refresh: dnf, yum, zypper, and winget refresh expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
+- **Every other manager** runs no separate refresh: dnf, yum, zypper, apk, and winget refresh missing or expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
 
 In the library API (`aplet.managers`), every adapter separates two operations:
 
@@ -23,6 +23,7 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | yum | `yum makecache` | `yum update -y` |
 | dnf | `dnf makecache` | `dnf upgrade --refresh -y` |
 | zypper | `zypper refresh` | `zypper update` |
+| apk | `apk update` | `apk upgrade [TARGETS]` |
 | brew | `brew update` | not supported |
 | scoop | `scoop update` | not supported |
 | flatpak | `flatpak update --appstream` | `flatpak update [TARGETS]` |
@@ -48,7 +49,7 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | pip, pipx | `pip install PKG==V`, `pipx install PKG==V` |
 | gitnest | the release tagged `V` |
 
-pacman, yay, brew, scoop, flatpak, and snap install only `latest`, so Aplet skips them when another version is requested. An exact version needs a `candidate` that names one package. The distribution managers can install only versions their repositories still carry; when the version is gone, the install fails with the manager's error and nothing is recorded.
+pacman, yay, apk, brew, scoop, flatpak, and snap install only `latest`, so Aplet skips them when another version is requested. An exact version needs a `candidate` that names one package. The distribution managers can install only versions their repositories still carry; when the version is gone, the install fails with the manager's error and nothing is recorded.
 
 ## Manager bootstrap
 
@@ -96,6 +97,27 @@ Flatpak defaults:
 - `user`: `false`
 
 If a custom Flatpak repo is used, `remote_name` must be set explicitly.
+
+## apk
+
+```yaml
+apps:
+  docker:
+    managers:
+      apk:
+        candidate: docker docker-cli-compose
+  ripgrep-by-command:
+    managers:
+      apk:
+        candidate: cmd:rg
+```
+
+An `apk` entry is empty or sets `candidate`: one or more whitespace-separated Alpine package names, or names a package provides, such as `cmd:rg`. All of them install in one apk transaction, and the app counts as installed when every one is installed, whoever installed it.
+
+- **Unattended**: Aplet runs `apk --no-interactive --no-progress add PKG…` and `… del PKG…`, so apk asks nothing even when `/etc/apk/interactive` exists. Uninstalling also removes the dependencies no other package needs. Both run through `sudo` unless Aplet runs as root.
+- **Where it is usable**: on hosts whose system apk manages (it has `/etc/apk/world`) with apk-tools 3 or later (Alpine 3.23 on). Elsewhere `aplet info` and `aplet doctor` list `apk` as found but unusable, with the reason, and Aplet never chooses it. See [Alpine Linux](getting-started.md#alpine-linux) for the prerequisites.
+- **Only `latest`**: `apk add PKG=VERSION` would pin the package in the system's world file for good, and an Alpine branch keeps one version of each package.
+- **No repositories or keys**: an entry that declares `repo` or `gpg` is invalid; adding or removing apk repositories and signing keys is not supported yet. In the library API, `Apk.list_repos()` and `Apk.list_gpg()` read the configured ones.
 
 ## gitnest
 

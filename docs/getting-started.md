@@ -150,6 +150,7 @@ Aplet currently has adapters for:
 - `yum`
 - `dnf`
 - `zypper`
+- `apk` (Alpine Linux and distributions built on it; see [Alpine Linux](#alpine-linux))
 - `brew`
 - `choco`
 - `scoop`
@@ -161,4 +162,20 @@ Aplet currently has adapters for:
 - `pip`
 - `pipx`
 
-`apk` is not implemented yet.
+## Alpine Linux
+
+The `apk` manager serves Alpine Linux and the distributions built on its package manager, such as postmarketOS. It needs:
+
+- **apk-tools 3 or later**, which Alpine ships from 3.23 on. On older releases, and wherever an `apk` does not manage the system (Arch and openSUSE package `apk-tools` to build Alpine images), `aplet info` and `aplet doctor` list `apk` as found but unusable, with the reason.
+- **Aplet from PyPI**: the standalone executable needs glibc, so install Aplet with pipx:
+
+  ```bash
+  apk add pipx
+  pipx install aplet
+  pipx ensurepath
+  ```
+
+- **The community repository** for most bundled apps (`pipx` included). Alpine containers enable it; on an installed system, uncomment its line in `/etc/apk/repositories` and run `apk update`.
+- **`sudo` for a regular user**: Aplet runs apk through `sudo` unless it runs as root. Alpine does not install `sudo` by default (`apk add sudo`, then allow your user in `/etc/sudoers.d/`). As root, for example in a container, no `sudo` is needed.
+
+apk installs only the `latest` version of an app, and an `apk` inventory entry cannot declare `repo` or `gpg`; see [](package-managers.md).

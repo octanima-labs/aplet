@@ -279,6 +279,7 @@ PREFERENCE:
 - yum
 - dnf
 - zypper
+- apk
 - brew
 - choco
 - scoop

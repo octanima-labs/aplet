@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 DOCKER_BIN="${DOCKER:-docker}"
 
-DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman)
+DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge)
 
 declare -A TARGET_MANAGERS=(
   [apt-debian]=apt
@@ -14,6 +14,8 @@ declare -A TARGET_MANAGERS=(
   [yum]=yum
   [zypper]=zypper
   [pacman]=pacman
+  [apk]=apk
+  [apk-edge]=apk
 )
 
 expand_targets() {
@@ -66,5 +68,5 @@ for target in "${TARGETS[@]}"; do
     -e APLET_REAL_INSTALL_TESTS=1 \
     -e APLET_TEST_MANAGER="$manager" \
     "$image" \
-    bash -lc 'python3 -m venv /tmp/venv && source /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration --cache-dir=/tmp/pytest-cache'
+    bash -lc 'python3 -m venv /tmp/venv && source /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration -o cache_dir=/tmp/pytest-cache'
 done

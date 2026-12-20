@@ -28,6 +28,7 @@ IMPLEMENTED = {
     'yum',
     'dnf',
     'zypper',
+    'apk',
     'brew',
     'choco',
     'scoop',
@@ -75,11 +76,26 @@ def _select_installed_manager(
 INSTALLED_MGR: str | None = None
 
 
+def usable_managers(detected: list[str] | None) -> list[str] | None:
+    """Return the managers of ``detected`` that can be used, or ``None`` when none can.
+
+    A manager found on ``PATH`` whose ``unavailable_reason()`` is set (an
+    ``apk`` that does not manage the system, an outdated gitnest) is dropped.
+    """
+    usable = []
+    for name in detected or []:
+        reason_for = getattr(MANAGERS.get(name), 'unavailable_reason', None)
+        if reason_for is None or reason_for() is None:
+            usable.append(name)
+    return usable or None
+
+
 def get_installed_manager() -> str:
+    """Return the manager Aplet uses by default, chosen once per process among the usable ones on ``PATH``."""
     global INSTALLED_MGR
     if INSTALLED_MGR is None:
         INSTALLED_MGR = _select_installed_manager(
-            ut.Platform.detect_package_managers(),
+            usable_managers(ut.Platform.detect_package_managers()),
             ut.Config.get('DEFAULT_PACKAGE_MANAGER'),
         )
     return INSTALLED_MGR
@@ -1383,6 +1399,246 @@ class Zypper(_RpmRepoManager):
     def uninstall(*targets) -> None:
         """Runs the package manager command to uninstall target app(s)"""
         Zypper._run_cmd(f"zypper --non-interactive remove {' '.join(targets)}", trace=Zypper._uninstall_trace(targets))
+
+
+@dataclass(frozen=True)
+class ApkStatus:
+    """Whether the apk on this host is usable by Aplet.
+
+    Attributes:
+        path: Resolved ``apk`` executable, or ``None`` when it is not on ``PATH``.
+        version: Version reported by ``apk --version``, when known.
+        reason: Why the manager is unavailable, or ``None`` when it is usable.
+    """
+
+    path: str | None
+    version: str | None = None
+    reason: str | None = None
+
+
+class Apk(_PackageManager):
+    """Install system packages through apk, the package manager of Alpine Linux and its derivatives.
+
+    An inventory entry names one or more whitespace-separated apk packages as
+    ``candidate``, or names a package provides, such as ``cmd:rg``. Every
+    command passes ``--no-interactive`` (apk asks nothing, even with
+    ``/etc/apk/interactive``) and ``--no-progress`` (no progress bars in the
+    install display), before the applet, as apk-tools 3 expects:
+
+    - install: ``apk --no-interactive --no-progress add PKG...``; already
+      installed packages succeed, and only the requested packages and the
+      dependencies apk needs for them change.
+    - uninstall: ``apk --no-interactive --no-progress del PKG...``, which also
+      removes the dependencies no other package needs.
+    - :meth:`update`: ``apk update`` refreshes the package indexes.
+    - :meth:`upgrade`: ``apk --no-interactive --no-progress upgrade [PKG...]``.
+
+    Installs run no separate refresh: apk refreshes a missing or expired index
+    by itself. Commands that change the system run through ``sudo`` when
+    Aplet does not run as root. apk installs only ``latest``: ``apk add
+    PKG=VERSION`` would pin the package in the world file for good.
+
+    The manager is usable only where apk manages the system (an apk world
+    file at :attr:`WORLD_FILE`) and apk reports apk-tools :attr:`MIN_VERSION`
+    or later; an ``apk`` elsewhere (Arch and openSUSE package ``apk-tools``
+    to build Alpine images) or an apk-tools 2 is found but unusable, with the
+    reason (:meth:`status`). Entries declaring ``repo`` or ``gpg`` are
+    invalid: adding or removing apk repositories and signing keys is not
+    supported yet, while :meth:`list_repos` and :meth:`list_gpg` read the
+    configured ones.
+    """
+
+    TARGET_PLARFORMS: list[str] = ['Alpine']
+    NAME: str = 'apk'
+    REQUIRES_ELEVATION: bool = True
+    UPDATE_BEFORE_INSTALL = 'never'
+    SUPPORTS_VERSION = False
+    SWITCH_IN_PLACE = False
+    MIN_VERSION = (3, 0)
+    OPTIONS = '--no-interactive --no-progress'
+    WORLD_FILE: Path = Path('/etc/apk/world')
+    REPOSITORIES_FILE: Path = Path('/etc/apk/repositories')
+    REPOSITORIES_DIR: Path = Path('/etc/apk/repositories.d')
+    KEYS_DIR: Path = Path('/etc/apk/keys')
+    QUERY_ARGS = ('apk', 'query', '--installed', '--fields', 'name,provides', '--format', 'json', '*')
+    _status: ApkStatus | None = None
+
+    @classmethod
+    def validate_entry(cls, entry: dict) -> None:
+        """Check an ``apk`` inventory entry.
+
+        Raises:
+            ValueError: The entry declares ``repo`` or ``gpg``.
+        """
+        declared = [key for key in ('repo', 'gpg') if key in entry]
+        if declared:
+            fields = ', '.join(f"'{key}'" for key in declared)
+            raise ValueError(f"[-] {fields}: apk repositories and signing keys are not supported yet")
+
+    # Usability
+
+    @classmethod
+    def status(cls) -> ApkStatus:
+        """Return, once per process, whether apk is on ``PATH``, manages this system, and is apk-tools 3 or later."""
+        if cls._status is not None:
+            return cls._status
+        path = shutil.which(cls.NAME)
+        if path is None:
+            cls._status = ApkStatus(path=None, reason='apk is not installed')
+            return cls._status
+        if not cls.WORLD_FILE.is_file():
+            cls._status = ApkStatus(path=path, reason=f"apk does not manage this system (no {cls.WORLD_FILE.as_posix()})")
+            return cls._status
+        version = cls._query_version()
+        required = '.'.join(map(str, cls.MIN_VERSION))
+        if version is None:
+            reason = f"apk does not report its version; apk-tools {required} or later is required"
+        elif cls._version_tuple(version) < cls.MIN_VERSION:
+            reason = f"apk-tools {version} is too old; apk-tools {required} or later is required"
+        else:
+            reason = None
+        cls._status = ApkStatus(path=path, version=version, reason=reason)
+        return cls._status
+
+    @classmethod
+    def _query_version(cls) -> str | None:
+        """Run ``apk --version`` and return the version it reports, or ``None`` when unreadable."""
+        try:
+            result = cls._run_read_cmd(
+                f"{cls.NAME} --version", check=False, timeout=cls.VERSION_TIMEOUT, stdin=subprocess.DEVNULL
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug(f"Unable to query apk version: {exc}")
+            return None
+        if result.returncode != 0:
+            return None
+        return cls.parse_version(f"{result.stdout or ''}\n{result.stderr or ''}")
+
+    @staticmethod
+    def _version_tuple(version: str) -> tuple[int, ...]:
+        numbers = re.findall(r'\d+', version.split('-', 1)[0])
+        return tuple(int(number) for number in numbers[:3]) if numbers else (0,)
+
+    @classmethod
+    def available_on_host(cls) -> bool:
+        return cls.status().reason is None
+
+    @classmethod
+    def unavailable_reason(cls) -> str | None:
+        """Return why the manager cannot be used, or ``None`` when it can."""
+        return cls.status().reason
+
+    @classmethod
+    def version(cls) -> str | None:
+        """Return the apk-tools version (``3.0.8-r0``), also for an apk found but unusable."""
+        return cls.status().version
+
+    @classmethod
+    def refresh(cls) -> None:
+        """Forget the cached status, so apk is looked up and queried again."""
+        cls._status = None
+
+    # Repositories and keys (read-only)
+
+    @classmethod
+    def list_repos(cls) -> list[str]:
+        """Return the repository lines of :attr:`REPOSITORIES_FILE` and ``REPOSITORIES_DIR/*.list``.
+
+        Comments and blank lines are skipped.
+        """
+        files = [cls.REPOSITORIES_FILE]
+        if cls.REPOSITORIES_DIR.is_dir():
+            files += sorted(path for path in cls.REPOSITORIES_DIR.glob('*.list') if path.is_file())
+        repos: list[str] = []
+        for path in files:
+            try:
+                text = path.read_text(encoding='utf-8')
+            except OSError:
+                continue
+            repos += [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+        ut.Display.print_list(*([repos] if repos else []))
+        return repos
+
+    @classmethod
+    def list_gpg(cls) -> list[str]:
+        """Return the names of the signing key files in :attr:`KEYS_DIR`."""
+        keys = sorted(path.name for path in cls.KEYS_DIR.glob('*') if path.is_file()) if cls.KEYS_DIR.is_dir() else []
+        ut.Display.print_list(*([keys] if keys else []))
+        return keys
+
+    # Operations
+
+    @classmethod
+    def update(cls) -> None:
+        """Refresh apk's package indexes (``apk update``); installed packages keep their versions."""
+        cls._run_cmd(f"{cls.NAME} update", trace=cls._update_trace)
+
+    @classmethod
+    def upgrade(cls, *targets) -> None:
+        """Upgrade every installed package, or only ``targets`` (``apk upgrade [PKG...]``)."""
+        cmd = f"{cls.NAME} {cls.OPTIONS} upgrade"
+        if targets:
+            cmd += f" {' '.join(targets)}"
+        cls._run_cmd(cmd, trace=cls._upgrade_trace)
+
+    @classmethod
+    def install(cls, *targets) -> None:
+        """Add ``targets`` to the system without prompts (``apk add``)."""
+        cls._run_cmd(f"{cls.NAME} {cls.OPTIONS} add {' '.join(targets)}", trace=cls._install_trace(targets))
+
+    @classmethod
+    def uninstall(cls, *targets) -> None:
+        """Remove ``targets`` and the dependencies no other package needs (``apk del``)."""
+        cls._run_cmd(f"{cls.NAME} {cls.OPTIONS} del {' '.join(targets)}", trace=cls._uninstall_trace(targets))
+
+    # Installed-state detection
+
+    @classmethod
+    def _query_installed_target(cls, target_mgr: dict[str, str], candidate: str) -> bool | None:
+        """Ask ``apk info -e`` whether every package of ``candidate`` is installed (exit status 0)."""
+        return cls._run_read_cmd(f"{cls.NAME} info -e {candidate}", check=False).returncode == 0
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the installed package names plus the names they provide (``apk query``)."""
+        result = cls._run_read_args(list(cls.QUERY_ARGS), check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"apk query exited with {result.returncode}")
+        return cls.parse_query_json(result.stdout)
+
+    @staticmethod
+    def parse_query_json(output: str) -> set[str]:
+        """Return the ``name`` and ``provides`` names in ``apk query --format json`` output.
+
+        Provided names lose their version constraint (``cmd:apk=3.0.8-r0``
+        becomes ``cmd:apk``), split at the first of ``=<>~``.
+
+        Raises:
+            ValueError: The output is not a JSON list of packages, or lists none.
+        """
+        try:
+            document = json.loads(output or '')
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"apk query printed no JSON: {exc}") from exc
+        if not isinstance(document, list) or not all(isinstance(item, dict) for item in document):
+            raise ValueError('apk query printed no list of packages')
+        names: set[str] = set()
+        for item in document:
+            name = item.get('name')
+            if isinstance(name, str) and name:
+                names.add(name)
+            for provided in item.get('provides') or []:
+                if isinstance(provided, str):
+                    bare = re.split(r'[=<>~]', provided, maxsplit=1)[0]
+                    if bare:
+                        names.add(bare)
+        if not names:
+            raise ValueError('apk query listed no package')
+        return names
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
 
 
 class Brew(_PackageManager):
@@ -3830,6 +4086,7 @@ MANAGERS = {
     'yum': Yum,
     'dnf': Dnf,
     'zypper': Zypper,
+    'apk': Apk,
     'brew': Brew,
     'choco': Choco,
     'scoop': Scoop,

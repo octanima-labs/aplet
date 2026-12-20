@@ -4,9 +4,12 @@ Custom installers are named YAML scripts for install flows that cannot be repres
 
 Package-manager wrappers remain the default install path. A custom installer can be forced explicitly with `aplet install --installer <name> <app>`, but otherwise installer selection is preference-driven.
 
-Custom installer names should follow platform-token conventions such as `linux`, `ubuntu_debian`, `macos`, `win`, or combined forms like `macos_linux`.
+Custom installer names are platform tokens joined with `_`, such as `linux`, `ubuntu_debian`, `macos`, `win`, or `macos_linux`. Uninstallers, post-install hooks, and probes use the same keys. The tokens are:
 
-On Linux, distro-specific installer matching is based primarily on distribution family compatibility from `ID_LIKE`, and only secondarily on exact distro `ID`. Downstream distros like EndeavourOS can therefore match `arch` installers.
+- `linux`, `macos`, and `win` (alias `windows`).
+- Linux distributions: `ubuntu`, `debian`, `kali`, `arch` (alias `archlinux`), `manjaro`, `fedora`, `rhel`, `centos`, `opensuse`, and `alpine`. Distribution tokens combine with each other (`alpine_arch`), but a key that mixes one with `linux` (`linux_alpine`) is invalid.
+
+On Linux, distro-specific installer matching is based primarily on distribution family compatibility from `ID_LIKE`, and only secondarily on exact distro `ID`. Downstream distros like EndeavourOS can therefore match `arch` installers, and postmarketOS (`ID_LIKE=alpine`) matches `alpine` ones. `aplet info` shows the tokens the host matches.
 
 ## Choosing a Hook
 
@@ -23,7 +26,7 @@ Custom installer actions currently support:
 
 - `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
 - `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
-- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `brew`, `choco`, `scoop`, `winget`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `winget` action takes exact WinGet package IDs and installs each from the `winget` source. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
+- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `apk`, `brew`, `choco`, `scoop`, `winget`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `winget` action takes exact WinGet package IDs and installs each from the `winget` source. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
 
 Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
 
@@ -34,7 +37,7 @@ Package-manager actions accept either a space-separated string or a list of pack
   - openssl
 ```
 
-Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, and `zypper` are automatically executed with `sudo`. `brew`, `scoop`, `choco`, and `winget` are not auto-elevated.
+Linux distro package-manager actions such as `apt`, `pacman`, `yum`, `dnf`, `zypper`, and `apk` are automatically executed with `sudo` when Aplet does not run as root. `brew`, `scoop`, `choco`, and `winget` are not auto-elevated.
 
 Actions run in order, and an installer stops at the first action that fails. The failure is reported in one line naming the script, the app, and the step, for example `Installer 'ubuntu' for 'docker' failed at step 6/7 (apt): ...`. Run with `-v` to also log the traceback.
 

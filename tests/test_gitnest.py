@@ -675,7 +675,7 @@ class TestBundledInventory:
         assert {'apt', 'pacman', 'dnf', 'zypper', 'brew', 'winget'} <= set(api.get_app('neovim').managers)
 
         assert {'brew', 'gitnest'} <= set(api.get_app('joplin').managers)
-        assert list(api.get_app('uv').managers) == ['pipx', 'brew', 'winget']
+        assert list(api.get_app('uv').managers) == ['apk', 'pipx', 'brew', 'winget']
         assert 'apt' not in api.get_app('lazygit').managers
         assert {'pacman', 'dnf', 'zypper', 'brew', 'winget', 'gitnest'} <= set(api.get_app('lazygit').managers)
 
