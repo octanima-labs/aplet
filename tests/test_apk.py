@@ -1,5 +1,7 @@
 """The apk adapter (Alpine Linux). Commands are captured, never run."""
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -265,7 +267,7 @@ class TestUsability:
         apk = next(entry for entry in report['managers'] if entry['name'] == 'apk')
 
         assert apk['available'] is False
-        assert apk['path'] == '/sbin/apk'
+        assert apk['path'] == str(Path('/sbin/apk'))
         assert 'apk does not manage this system' in apk['unavailable_reason']
         assert report['default'] == 'pacman'
 

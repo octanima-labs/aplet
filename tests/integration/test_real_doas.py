@@ -14,7 +14,6 @@ prompt instead of being answered.
 """
 
 import os
-import pty
 import select
 import subprocess
 import sys
@@ -28,6 +27,8 @@ pytestmark = pytest.mark.integration
 
 if os.environ.get('APLET_REAL_INSTALL_TESTS') != '1' or os.environ.get('APLET_TEST_ELEVATION') != 'doas':
     pytest.skip('real doas tests run only in the doas integration target', allow_module_level=True)
+
+import pty  # noqa: E402 - POSIX only: importing it on Windows fails before the skip above
 
 USER = 'aplet'
 PASSWORD = 'aplet-it-password'
