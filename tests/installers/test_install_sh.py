@@ -1,7 +1,7 @@
 """Behavior of ``docs/_extra/install.sh`` against a local server laid out like GitHub Releases.
 
-The host is stubbed as x86_64 Linux (glibc) through fake ``uname`` and ``ldd``
-commands, and each release asset is a small shell script that answers
+The host is stubbed as x86_64 Linux (glibc, or musl with a fake ``ldd``) through
+fake ``uname`` and ``ldd`` commands, and each release asset is a small shell script that answers
 ``--version``, ``info --json``, and ``self remove`` like the standalone
 executable. ``APLET_DOWNLOAD_URL`` points the installer at the local server.
 """
@@ -21,7 +21,8 @@ from pathlib import Path
 import pytest
 
 INSTALLER = Path(__file__).resolve().parents[2].joinpath('docs', '_extra', 'install.sh')
-TARGET = 'x86_64-unknown-linux-musl'
+TARGET = 'x86_64-unknown-linux-gnu'
+MUSL_TARGET = 'x86_64-unknown-linux-musl'
 
 pytestmark = pytest.mark.skipif(
     sys.platform == 'win32' or shutil.which('sh') is None or shutil.which('curl') is None,
@@ -43,14 +44,23 @@ class Releases:
     def __init__(self, root: Path):
         self.root = root
 
-    def publish(self, version: str, *, latest: bool = True, corrupt: bool = False) -> None:
+    def publish(self, version: str, *, latest: bool = True, corrupt: bool = False, legacy: bool = False) -> None:
+        """Publish ``version`` with Linux executables for glibc and musl hosts.
+
+        ``legacy`` lays it out like v0.1.0, before the Linux executables were
+        named after their C library: one glibc-based Linux executable, named
+        ``-linux-musl``.
+        """
         directory = self.root.joinpath('download', f'v{version}')
         directory.mkdir(parents=True, exist_ok=True)
-        asset = f'aplet-{version}-{TARGET}'
         content = FAKE_EXECUTABLE.format(version=version).encode()
-        directory.joinpath(asset).write_bytes(content)
         digest = hashlib.sha256(b'tampered' if corrupt else content).hexdigest()
-        sums = f'{digest}  {asset}\n{"0" * 64}  aplet-{version}-aarch64-apple-darwin\n'
+        lines = []
+        for target in [MUSL_TARGET] if legacy else [TARGET, MUSL_TARGET]:
+            asset = f'aplet-{version}-{target}'
+            directory.joinpath(asset).write_bytes(content)
+            lines.append(f'{digest}  {asset}\n')
+        sums = ''.join(lines) + f'{"0" * 64}  aplet-{version}-aarch64-apple-darwin\n'
         directory.joinpath('SHA256SUMS').write_text(sums)
         if latest:
             latest_dir = self.root.joinpath('latest', 'download')
@@ -210,15 +220,63 @@ def test_failed_download_explains_and_installs_nothing(releases, host):
     assert not host.dest.exists()
 
 
-def test_musl_host_is_refused_with_a_pipx_hint(releases, host):
+def musl_host(host) -> None:
+    _stub(host.stubs, 'ldd', 'echo "musl libc (x86_64)"; exit 1\n')
+
+
+def test_glibc_host_installs_the_glibc_executable(releases, host):
     server, url = releases
     server.publish('0.3.0')
-    _stub(host.stubs, 'ldd', 'echo "musl libc (x86_64)"; exit 1\n')
+
+    result = succeeded(host(url))
+
+    assert f'Downloading Aplet 0.3.0 for {TARGET}' in result.stdout
+    assert installed_version(host.dest) == '0.3.0'
+
+
+def test_musl_host_installs_the_musl_executable(releases, host):
+    server, url = releases
+    server.publish('0.3.0')
+    musl_host(host)
+
+    result = succeeded(host(url))
+
+    assert f'Downloading Aplet 0.3.0 for {MUSL_TARGET}' in result.stdout
+    assert installed_version(host.dest) == '0.3.0'
+
+
+def test_glibc_host_installs_the_launcher_named_executable_of_an_older_release(releases, host):
+    server, url = releases
+    server.publish('0.1.0', legacy=True)
+
+    result = succeeded(host(url, APLET_VERSION='0.1.0'))
+
+    assert f'Downloading Aplet 0.1.0 for {MUSL_TARGET}' in result.stdout
+    assert installed_version(host.dest) == '0.1.0'
+
+
+def test_musl_host_is_refused_for_an_older_release_with_a_pipx_hint(releases, host):
+    server, url = releases
+    server.publish('0.1.0', legacy=True)
+    musl_host(host)
+
+    result = host(url, APLET_VERSION='0.1.0')
+
+    assert result.returncode != 0
+    assert 'musl-based Linux (x86_64)' in result.stderr
+    assert 'pipx install aplet' in result.stderr
+    assert not host.dest.exists()
+
+
+def test_32_bit_linux_is_refused_with_a_pipx_hint(releases, host):
+    server, url = releases
+    server.publish('0.3.0')
+    _stub(host.stubs, 'uname', 'case "$1" in -s) echo Linux ;; -m) echo i686 ;; *) echo Linux ;; esac\n')
 
     result = host(url)
 
     assert result.returncode != 0
-    assert 'musl-based Linux (x86_64)' in result.stderr
+    assert 'Linux i686' in result.stderr
     assert 'pipx install aplet' in result.stderr
     assert not host.dest.exists()
 

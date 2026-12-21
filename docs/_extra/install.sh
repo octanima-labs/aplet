@@ -55,7 +55,12 @@ unsupported() {
     exit 1
 }
 
+# is_musl: whether the system C library is musl. glibc hosts can have a musl
+# loader too (Debian's musl-tools), so glibc is ruled out first.
 is_musl() {
+    if ldd --version 2>&1 | grep -qiE 'glibc|gnu libc'; then
+        return 1
+    fi
     for loader in /lib/ld-musl-*; do
         [ -e "$loader" ] && return 0
     done
@@ -63,19 +68,22 @@ is_musl() {
 }
 
 # detect_target: print the release target for this host, or stop when there is none.
+# Linux targets name the C library: <arch>-unknown-linux-gnu or -musl.
 detect_target() {
     os="$(uname -s)"
     arch="$(uname -m)"
     case "$os" in
         Linux)
-            if is_musl; then
-                unsupported "musl-based Linux ($arch)"
-            fi
             case "$arch" in
-                x86_64 | amd64) echo "x86_64-unknown-linux-musl" ;;
-                aarch64 | arm64) echo "aarch64-unknown-linux-musl" ;;
+                x86_64 | amd64) arch="x86_64" ;;
+                aarch64 | arm64) arch="aarch64" ;;
                 *) unsupported "Linux $arch" ;;
             esac
+            if is_musl; then
+                echo "$arch-unknown-linux-musl"
+            else
+                echo "$arch-unknown-linux-gnu"
+            fi
             ;;
         Darwin)
             # A shell running under Rosetta reports x86_64 on Apple silicon.
@@ -108,6 +116,17 @@ main() {
         sums_url="$APLET_RELEASES/latest/download/SHA256SUMS"
     fi
     fetch "$sums_url" "$tmp/SHA256SUMS" || fail "could not download $sums_url"
+
+    # Releases published before the Linux executables were named after their
+    # C library (such as v0.1.0) list no -linux-gnu: their glibc-based
+    # executables are named -linux-musl, after the launcher, and they have no
+    # executable for musl hosts.
+    if ! grep -Eq '[ *]aplet-[^ ]+-unknown-linux-gnu$' "$tmp/SHA256SUMS"; then
+        case "$target" in
+            *-unknown-linux-gnu) target="${target%-gnu}-musl" ;;
+            *-unknown-linux-musl) unsupported "musl-based Linux (${target%%-*}) in this release" ;;
+        esac
+    fi
 
     # Lines look like "<sha256>  aplet-<version>-<target>".
     line="$(grep -E "[ *]aplet-[^ ]+-$target\$" "$tmp/SHA256SUMS" | head -n 1 || true)"

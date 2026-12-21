@@ -4,14 +4,18 @@
 
 Aplet ships as a standalone executable that bundles its own Python, so it runs on a machine without Python and can bootstrap everything else. Its first run unpacks the bundled runtime once, without network access; later runs start directly. On Windows, that first run can take up to a minute: Microsoft Defender checks a new executable and scans the files it unpacks. The Windows installer runs it for you.
 
-| Host | Executable |
-|---|---|
-| Linux x86_64 (glibc 2.17 or later, any x86-64-v2 CPU) | `aplet-VERSION-x86_64-unknown-linux-musl` |
-| Linux aarch64 (glibc 2.17 or later) | `aplet-VERSION-aarch64-unknown-linux-musl` |
-| macOS on Apple silicon | `aplet-VERSION-aarch64-apple-darwin` |
-| Windows x86_64, and Windows on ARM through x64 emulation | `aplet-VERSION-x86_64-pc-windows-msvc.exe` |
+| Host | C library | Executable |
+|---|---|---|
+| Linux x86_64 (any x86-64-v2 CPU) | glibc 2.17 or later | `aplet-VERSION-x86_64-unknown-linux-gnu` |
+| Linux aarch64 | glibc 2.17 or later | `aplet-VERSION-aarch64-unknown-linux-gnu` |
+| Linux x86_64 (any x86-64-v2 CPU), such as Alpine | musl 1.2.3 or later (Alpine 3.17 or later) | `aplet-VERSION-x86_64-unknown-linux-musl` |
+| Linux aarch64, such as Alpine | musl 1.2.3 or later (Alpine 3.17 or later) | `aplet-VERSION-aarch64-unknown-linux-musl` |
+| macOS on Apple silicon | | `aplet-VERSION-aarch64-apple-darwin` |
+| Windows x86_64, and Windows on ARM through x64 emulation | | `aplet-VERSION-x86_64-pc-windows-msvc.exe` |
 
-The Linux launchers are static binaries; the Python they unpack needs glibc, so musl-based distributions such as Alpine, macOS on Intel, and 32-bit systems use the [Python package](#from-pypi) instead.
+macOS on Intel and 32-bit systems use the [Python package](#from-pypi) instead.
+
+The Linux names say which C library the executable needs. Releases up to v0.1.0 had only the glibc executables and named them `-linux-musl`; scripts that download a Linux executable by name take the `-linux-gnu` one from later releases. The one-line installer handles both.
 
 ### One-line installer
 
@@ -167,14 +171,7 @@ Aplet currently has adapters for:
 The `apk` manager serves Alpine Linux and the distributions built on its package manager, such as postmarketOS. It needs:
 
 - **apk-tools 3 or later**, which Alpine ships from 3.23 on. On older releases, and wherever an `apk` does not manage the system (Arch and openSUSE package `apk-tools` to build Alpine images), `aplet info` and `aplet doctor` list `apk` as found but unusable, with the reason.
-- **Aplet from PyPI**: the standalone executable needs glibc, so install Aplet with pipx:
-
-  ```bash
-  apk add pipx
-  pipx install aplet
-  pipx ensurepath
-  ```
-
+- **Aplet**: the [one-line installer](#one-line-installer) installs the musl executable (Alpine 3.17 or later). The Python package works too: `apk add pipx`, then `pipx install aplet`.
 - **No `bash`**: Aplet runs its commands and inventory scripts through BusyBox `sh` where `bash` is missing. Only apps whose upstream installer pipes into `bash` need it.
 - **The community repository** for most bundled apps (`pipx` included). Alpine containers enable it; on an installed system, uncomment its line in `/etc/apk/repositories` and run `apk update`.
 - **`doas` or `sudo` for a regular user**: Aplet runs apk through `sudo` when it is installed, otherwise through `doas`, unless it runs as root (see [Elevation](configuration.md#elevation)). With `doas` (`apk add doas`), allow the `wheel` group with a `persist` rule, so the password is asked once per run, and add your user to `wheel`. As root, replacing `alice` with your user name:

@@ -91,18 +91,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `target` names the asset; `rust` is the launcher's Rust triple (every
+        # Linux launcher is a static musl binary); `libc` is the C library the
+        # embedded CPython needs.
         include:
+          - target: x86_64-unknown-linux-gnu
+            rust: x86_64-unknown-linux-musl
+            libc: gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            rust: aarch64-unknown-linux-musl
+            libc: gnu
+            runner: ubuntu-24.04-arm
           - target: x86_64-unknown-linux-musl
+            rust: x86_64-unknown-linux-musl
+            libc: musl
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
+            rust: aarch64-unknown-linux-musl
+            libc: musl
             runner: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
+            rust: aarch64-apple-darwin
+            libc: ''
             runner: macos-15
           - target: x86_64-pc-windows-msvc
+            rust: x86_64-pc-windows-msvc
+            libc: ''
             runner: windows-2025
     env:
       VERSION: ${{ needs.check.outputs.version }}
       SUFFIX: ${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+      # musl Python 3.14 that runs the runtime stage of the musl targets (multi-arch index).
+      ALPINE_PYTHON_IMAGE: python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
     defaults:
       run:
         shell: bash
@@ -118,10 +139,10 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust }}
 
       - name: Install musl tools
-        if: contains(matrix.target, 'linux-musl')
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
 
       - name: Download the wheel
@@ -131,16 +152,50 @@ jobs:
           path: dist/
 
       - name: Build
+        if: matrix.libc != 'musl'
         run: python scripts/build-standalone --target "${{ matrix.target }}" --wheel dist/aplet-*.whl --out standalone
 
-      - name: Smoke test (Linux, offline, Rocky Linux 8)
-        if: runner.os == 'Linux'
+      # The musl CPython runs only on a musl host: pack the runtime in Alpine,
+      # then build the launcher around it here. build-base compiles the
+      # packages without musllinux wheels (aarch64); installing it needs root,
+      # so the container hands build/ back to the runner's user when it ends.
+      - name: Build the runtime (musl, Alpine)
+        if: matrix.libc == 'musl'
+        run: |
+          docker run --rm --env HOME=/tmp/home --env OWNER="$(id -u):$(id -g)" \
+            --volume "$PWD:/src" --workdir /src "$ALPINE_PYTHON_IMAGE" \
+            sh -euc 'trap "chown -R \"\$OWNER\" build" EXIT
+              apk add --no-cache build-base > /dev/null
+              python scripts/build-standalone --stage runtime --target "$1" --wheel "$2"' \
+            sh "${{ matrix.target }}" dist/aplet-*.whl
+
+      - name: Build the launcher (musl)
+        if: matrix.libc == 'musl'
+        run: |
+          python scripts/build-standalone --stage launcher --target "${{ matrix.target }}" --wheel dist/aplet-*.whl \
+            --runtime "build/standalone/runtime-${{ matrix.target }}.tar.gz" --out standalone
+
+      - name: Smoke test (glibc, offline, Rocky Linux 8)
+        if: matrix.libc == 'gnu'
         run: |
           docker run --rm --network none \
             --volume "$PWD/standalone:/opt/aplet:ro" \
             --env HOME=/tmp/home --env EXE="/opt/aplet/aplet-$VERSION-${{ matrix.target }}" --env VERSION \
             --volume "$PWD/scripts/smoke-standalone:/smoke:ro" \
             rockylinux:8 sh /smoke
+
+      - name: Smoke test (musl, offline, oldest and current Alpine)
+        if: matrix.libc == 'musl'
+        run: |
+          for image in alpine:3.17 alpine:latest; do
+            echo "::group::$image"
+            docker run --rm --network none \
+              --volume "$PWD/standalone:/opt/aplet:ro" \
+              --env HOME=/tmp/home --env EXE="/opt/aplet/aplet-$VERSION-${{ matrix.target }}" --env VERSION \
+              --volume "$PWD/scripts/smoke-standalone:/smoke:ro" \
+              "$image" sh /smoke
+            echo "::endgroup::"
+          done
 
       - name: Smoke test (offline through a dead proxy)
         if: runner.os != 'Linux'

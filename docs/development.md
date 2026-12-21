@@ -114,15 +114,32 @@ scripts/lock-standalone --upgrade                  # move every pin
 
 ## Standalone Executables
 
-`scripts/build-standalone` builds the executable for one target on a machine of that target's OS and architecture. It downloads a pinned python-build-standalone CPython, installs the lock and the Aplet wheel into it, removes the parts Aplet never uses (C headers, Tcl/Tk and tkinter, IDLE, turtle demos; see `UNUSED_RUNTIME_PARTS`), and embeds the result in a pinned [PyApp](https://ofek.dev/pyapp/) launcher. It needs a Rust toolchain with the target added and, for the Linux musl targets, `musl-gcc` (`musl-tools`):
+Each release builds six targets: `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (glibc), `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (musl, such as Alpine), `aarch64-apple-darwin`, and `x86_64-pc-windows-msvc`. The target name is the asset name; it says which host the executable needs, not how the launcher is built (every Linux launcher is a static musl binary).
+
+`scripts/build-standalone` builds the executable for one target on a machine of that target's OS and architecture, in two stages:
+
+- `runtime`: download a pinned python-build-standalone CPython, install the lock and the Aplet wheel into it, remove the parts Aplet never uses (C headers, Tcl/Tk and tkinter, IDLE, turtle demos; see `UNUSED_RUNTIME_PARTS`), check the imports, and pack it as `build/standalone/runtime-TARGET.tar.gz`. It runs that CPython, so it needs a host with the target's C library.
+- `launcher`: embed the packed runtime in a pinned [PyApp](https://ofek.dev/pyapp/) launcher. It needs a Rust toolchain with the launcher's Rust triple added and, on Linux, `musl-gcc` (`musl-tools`).
+
+`--stage all` (the default) runs both and refuses a target whose C library differs from the host's. On a glibc host, build a musl target with the runtime stage in Alpine and the launcher stage on the host.
+
+Some locked packages publish no musllinux wheel for aarch64, so the `aarch64-unknown-linux-musl` runtime stage compiles them with `gcc` (`apk add build-base` in Alpine): `tree-sitter` from its hashed sdist in the lock, and the grammars in `GRAMMAR_ARCHIVES` from pinned GitHub release archives, because their PyPI sdists lack the C headers. When a lock update moves one of those grammars, the build stops until its entry in `GRAMMAR_ARCHIVES` (version and SHA-256) moves too.
 
 ```bash
 python -m build --wheel
 python scripts/build-standalone --wheel dist/aplet-*.whl             # this machine's target
+
+# musl target from a glibc host (aarch64 also needs: apk add build-base, as root)
+docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp/home --volume "$PWD:/src" --workdir /src \
+    python:3.14-alpine python scripts/build-standalone --stage runtime \
+    --target x86_64-unknown-linux-musl --wheel dist/aplet-*.whl
+python scripts/build-standalone --stage launcher --target x86_64-unknown-linux-musl --wheel dist/aplet-*.whl \
+    --runtime build/standalone/runtime-x86_64-unknown-linux-musl.tar.gz
+
 EXE=dist/standalone/aplet-X.Y.Z-TARGET VERSION=X.Y.Z sh scripts/smoke-standalone
 ```
 
-The pinned CPython and PyApp versions and their SHA-256 digests live at the top of `scripts/build-standalone`; bump them there.
+The pinned CPython, PyApp, and grammar archive versions and their SHA-256 digests live at the top of `scripts/build-standalone`; bump them there. The Alpine image of the release's runtime stage is pinned by digest in `.github/workflows/release.yml` (`ALPINE_PYTHON_IMAGE`).
 
 ## Releasing
 
@@ -133,7 +150,7 @@ The pinned CPython and PyApp versions and their SHA-256 digests live at the top 
 The tag runs `.github/workflows/release.yml`:
 
 1. It checks that the tag matches the `pyproject.toml` version and runs the test suite.
-2. It builds the wheel and sdist, then one executable per target on native runners, each smoke-tested offline: Linux in a Rocky Linux 8 container without network, macOS and Windows behind a dead proxy.
+2. It builds the wheel and sdist, then the six executables on native runners; the musl targets build their runtime in a `python:3.14-alpine` container pinned by digest (`ALPINE_PYTHON_IMAGE`) and the launcher on the runner. Each executable is smoke-tested offline: the glibc builds in a Rocky Linux 8 container without network, the musl builds in `alpine:3.17` (the oldest supported musl) and `alpine:latest` containers without network, macOS and Windows behind a dead proxy.
 3. It creates a draft GitHub Release with the executables, `SHA256SUMS`, and build provenance attestations.
 4. It publishes the wheel and sdist to PyPI through trusted publishing (environment `pypi`).
 5. It makes the release public; the installers then pick it up as the latest.

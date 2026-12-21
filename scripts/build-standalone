@@ -7,17 +7,47 @@ python-build-standalone CPython with Aplet and the exact dependencies of
 runtime once and runs ``python -I -m aplet``; it never downloads or installs
 anything, so it works offline and matches what the release tested.
 
+Release targets name the host the executable needs: ``x86_64-unknown-linux-gnu``
+and ``aarch64-unknown-linux-gnu`` (glibc), ``x86_64-unknown-linux-musl`` and
+``aarch64-unknown-linux-musl`` (musl, such as Alpine), ``aarch64-apple-darwin``,
+and ``x86_64-pc-windows-msvc``. Every Linux launcher is a static musl binary;
+the embedded CPython is what needs glibc or musl.
+
 Usage (on a runner of the target's own OS and architecture)::
 
-    python scripts/build-standalone --target x86_64-unknown-linux-musl \\
+    python scripts/build-standalone --target x86_64-unknown-linux-gnu \\
         --wheel dist/aplet-0.2.0-py3-none-any.whl --out dist/standalone
 
-Requirements: Python 3.11+, network access to GitHub and PyPI, and a Rust
-toolchain with the target installed (``rustup target add <target>``). Linux
-musl targets also need ``musl-gcc`` (Debian/Ubuntu package ``musl-tools``).
+The build has two stages, ``runtime`` and ``launcher``; ``--stage all`` (the
+default) runs both. The runtime must be built on a host with the target's C
+library, so the musl targets build it in an Alpine container and the launcher
+on the (glibc) host::
 
-The upstream inputs (python-build-standalone archives and the PyApp source)
-are pinned by version and SHA-256 below; bumping them is an explicit commit.
+    docker run --rm --volume "$PWD:/src" --workdir /src python:3.14-alpine \\
+        python scripts/build-standalone --stage runtime \\
+        --target x86_64-unknown-linux-musl --wheel dist/aplet-0.2.0-py3-none-any.whl
+    python scripts/build-standalone --stage launcher \\
+        --target x86_64-unknown-linux-musl --wheel dist/aplet-0.2.0-py3-none-any.whl \\
+        --runtime build/standalone/runtime-x86_64-unknown-linux-musl.tar.gz
+
+``--stage all`` refuses a target whose C library differs from the host's.
+
+A few locked packages publish no wheel for ``aarch64-unknown-linux-musl``;
+its runtime stage compiles them with ``gcc`` (Alpine: ``apk add build-base``):
+``tree-sitter`` from its hashed sdist in the lock, and the grammars of
+:data:`GRAMMAR_ARCHIVES` from pinned GitHub release archives, because their
+PyPI sdists lack the C headers. Those pins must follow the lock; the build
+stops when the lock pins another version.
+
+Requirements: Python 3.11+ and network access to GitHub and PyPI; the launcher
+stage also needs a Rust toolchain with the launcher's Rust triple installed
+(``rustup target add <triple>``; every Linux target uses
+``<arch>-unknown-linux-musl``) and, on Linux, ``musl-gcc`` (Debian/Ubuntu
+package ``musl-tools``).
+
+The upstream inputs (python-build-standalone archives, the PyApp source, and
+the grammar archives) are pinned by version and SHA-256 below; bumping them is
+an explicit commit.
 """
 
 from __future__ import annotations
@@ -48,40 +78,120 @@ PYAPP_SOURCE_SHA256 = '16bc883dd936584eef8d0d838feef3e839c340f201f36cc05eb810f29
 
 
 @dataclass(frozen=True)
-class Target:
-    """A release target: the Rust triple of the launcher and the CPython archive it embeds."""
+class SourceArchive:
+    """A pinned upstream source archive that replaces a locked package's incomplete PyPI sdist.
 
+    ``version`` must equal the version the lock pins; the build stops otherwise.
+    """
+
+    package: str
+    version: str
+    url: str
+    sha256: str
+
+    @property
+    def file_name(self) -> str:
+        return f'{self.package}-{self.version}.tar.gz'
+
+
+def _github_tag(package: str, repo: str, version: str, sha256: str) -> SourceArchive:
+    return SourceArchive(package, version, f'https://github.com/{repo}/archive/refs/tags/v{version}.tar.gz', sha256)
+
+
+#: Tree-sitter grammars without musllinux aarch64 wheels whose PyPI sdists
+#: lack ``src/tree_sitter/parser.h``: built from their GitHub release tags.
+GRAMMAR_ARCHIVES = (
+    _github_tag('tree-sitter-html', 'tree-sitter/tree-sitter-html', '0.23.2',
+                '21fa4f2d4dcb890ef12d09f4979a0007814f67f1c7294a9b17b0108a09e45ef7'),
+    _github_tag('tree-sitter-java', 'tree-sitter/tree-sitter-java', '0.23.5',
+                'cb199e0faae4b2c08425f88cbb51c1a9319612e7b96315a174a624db9bf3d9f0'),
+    _github_tag('tree-sitter-json', 'tree-sitter/tree-sitter-json', '0.24.8',
+                'acf6e8362457e819ed8b613f2ad9a0e1b621a77556c296f3abea58f7880a9213'),
+    _github_tag('tree-sitter-toml', 'tree-sitter-grammars/tree-sitter-toml', '0.7.0',
+                '7d52a7d4884f307aabc872867c69084d94456d8afcdc63b0a73031a8b29036dc'),
+    _github_tag('tree-sitter-xml', 'tree-sitter-grammars/tree-sitter-xml', '0.7.0',
+                '4330a6b3685c2f66d108e1df0448eb40c468518c3a66f2c1607a924c262a3eb9'),
+)
+
+
+@dataclass(frozen=True)
+class Target:
+    """A release target: its name, the Rust triple of the launcher, and the CPython archive it embeds.
+
+    ``name`` is what users see in the asset name (``aplet-VERSION-<name>``).
+    ``libc`` is the C library the embedded CPython needs on Linux (``'gnu'``
+    or ``'musl'``), ``None`` elsewhere; the runtime must be built on a host
+    with that C library.
+
+    Locked packages without a wheel for the target are compiled, which needs
+    ``gcc`` on the build host: ``source_packages`` from their hashed sdists
+    in the lock, ``source_archives`` from pinned upstream archives instead of
+    the lock.
+    """
+
+    name: str
     rust: str
     pbs_triple: str
     pbs_sha256: str
+    libc: str | None = None
     windows: bool = False
+    source_packages: tuple[str, ...] = ()
+    source_archives: tuple[SourceArchive, ...] = ()
+
+    @property
+    def compiles(self) -> bool:
+        return bool(self.source_packages or self.source_archives)
 
     @property
     def pbs_name(self) -> str:
         return f'cpython-{PBS_CPYTHON}+{PBS_RELEASE}-{self.pbs_triple}-install_only_stripped.tar.gz'
 
     @property
-    def musl(self) -> bool:
+    def musl_launcher(self) -> bool:
+        """Whether the launcher is a static musl binary, built with ``musl-gcc``."""
         return self.rust.endswith('-linux-musl')
 
 
 TARGETS = {
-    target.rust: target
+    target.name: target
     for target in (
-        # The Linux launchers are static musl binaries, so they run on any
-        # distribution; the embedded CPython is glibc-based (needs glibc 2.17)
-        # and, on x86_64, built for x86-64-v2 (no AVX/AVX2 needed).
+        # Every Linux launcher is a static musl binary; the embedded CPython
+        # decides the host it needs. The glibc builds need glibc 2.17, the
+        # musl builds musl 1.2.3 (Alpine 3.17); on x86_64 both are built for
+        # x86-64-v2 (no AVX/AVX2 needed).
         Target(
+            'x86_64-unknown-linux-gnu',
             'x86_64-unknown-linux-musl',
             'x86_64_v2-unknown-linux-gnu',
             'f2f5cc5236b9e40415db6e5702dc6bcecca684eb34bcb101b8d26775bc17c8e3',
+            libc='gnu',
         ),
         Target(
+            'aarch64-unknown-linux-gnu',
             'aarch64-unknown-linux-musl',
             'aarch64-unknown-linux-gnu',
             '0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758',
+            libc='gnu',
         ),
         Target(
+            'x86_64-unknown-linux-musl',
+            'x86_64-unknown-linux-musl',
+            'x86_64_v2-unknown-linux-musl',
+            'a17e51996dd60ec1d10d5fb38aea53e38852b1c4758aaddb7a98deed92ea31dd',
+            libc='musl',
+        ),
+        Target(
+            'aarch64-unknown-linux-musl',
+            'aarch64-unknown-linux-musl',
+            'aarch64-unknown-linux-musl',
+            'a9c3edce9dbf8ebebabec2f3c4cae02953f2f4d85bb6d9ae1962bf614720a56e',
+            libc='musl',
+            # No musllinux aarch64 wheels on PyPI (tree-sitter stopped after 0.23.2).
+            source_packages=('tree-sitter',),
+            source_archives=GRAMMAR_ARCHIVES,
+        ),
+        Target(
+            'aarch64-apple-darwin',
             'aarch64-apple-darwin',
             'aarch64-apple-darwin',
             '31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c',
@@ -89,11 +199,14 @@ TARGETS = {
         Target(
             'x86_64-pc-windows-msvc',
             'x86_64-pc-windows-msvc',
+            'x86_64-pc-windows-msvc',
             '2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d',
             windows=True,
         ),
     )
 }
+
+STAGES = ('all', 'runtime', 'launcher')
 
 
 def log(message: str) -> None:
@@ -176,6 +289,19 @@ UNUSED_RUNTIME_PARTS = {
 }
 
 
+#: Run by the built runtime: Aplet and its compiled dependencies must load,
+#: including every tree-sitter grammar (some are compiled from source).
+IMPORT_CHECK = '''\
+import importlib, pkgutil
+import aplet.cli, textual, ruamel.yaml, yaml, tree_sitter
+grammars = sorted(m.name for m in pkgutil.iter_modules() if m.name.startswith('tree_sitter_'))
+assert grammars, 'no tree-sitter grammar is installed'
+for name in grammars:
+    importlib.import_module(name)
+print(f'Runtime imports: {len(grammars)} tree-sitter grammars; libyaml: {yaml.__with_libyaml__}')
+'''
+
+
 def prune_runtime(python_dir: Path, target: Target) -> None:
     """Delete :data:`UNUSED_RUNTIME_PARTS` from the unpacked CPython at ``python_dir``."""
     removed = 0
@@ -190,6 +316,67 @@ def prune_runtime(python_dir: Path, target: Target) -> None:
     log(f'Pruned {removed} unused runtime files')
 
 
+#: Flags in python-build-standalone's recorded ``CFLAGS``/``LDFLAGS`` that only
+#: clang accepts (the aarch64 musl build links with compiler-rt).
+CLANG_ONLY_FLAGS = ('--rtlib=compiler-rt',)
+
+
+def gcc_wrapper(work: Path) -> Path:
+    """Write a ``gcc`` wrapper that drops :data:`CLANG_ONLY_FLAGS`; return its path.
+
+    Environment variables can only add to the recorded ``CFLAGS``, so the
+    flags are dropped from the command line instead.
+    """
+    patterns = ' | '.join(CLANG_ONLY_FLAGS)
+    wrapper = work.joinpath('gcc-for-python-build-standalone')
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        '# Generated by scripts/build-standalone: gcc without clang-only flags.\n'
+        'for arg do\n'
+        '    shift\n'
+        f'    case "$arg" in {patterns}) continue ;; esac\n'
+        '    set -- "$@" "$arg"\n'
+        'done\n'
+        'exec gcc "$@"\n',
+        encoding='utf-8',
+    )
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def lock_without(archives: tuple[SourceArchive, ...], destination: Path) -> Path:
+    """Write the lock without the packages of ``archives`` to ``destination``; return it.
+
+    Stops when the lock pins another version of one of them: the pinned
+    archive must be updated with the lock.
+    """
+    replaced = {archive.package: archive for archive in archives}
+    kept: list[str] = []
+    skipping = False
+    found: set[str] = set()
+    for line in LOCK_FILE.read_text(encoding='utf-8').splitlines():
+        if line and not line[0].isspace() and not line.startswith('#'):
+            name, _, rest = line.partition('==')
+            skipping = name in replaced
+            if skipping:
+                version = rest.split()[0].split(';')[0]
+                if version != replaced[name].version:
+                    raise SystemExit(
+                        f'error: the lock pins {name}=={version}, but scripts/build-standalone pins the '
+                        f'{replaced[name].version} source archive; update GRAMMAR_ARCHIVES'
+                    )
+                found.add(name)
+        if not skipping:
+            kept.append(line)
+    missing = sorted(set(replaced) - found)
+    if missing:
+        raise SystemExit(f"error: the lock no longer pins {', '.join(missing)}; update GRAMMAR_ARCHIVES")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text('\n'.join(kept) + '\n', encoding='utf-8')
+    return destination
+
+
 def build_runtime(target: Target, wheel: Path, work: Path) -> Path:
     """Install the lock and the wheel into a fresh CPython and repack it; return the archive."""
     archive = download(
@@ -197,25 +384,53 @@ def build_runtime(target: Target, wheel: Path, work: Path) -> Path:
         work.joinpath('downloads', target.pbs_name),
         target.pbs_sha256,
     )
-    runtime_root = work.joinpath('runtime', target.rust)
+    runtime_root = work.joinpath('runtime', target.name)
     extract(archive, runtime_root)
     python_dir = runtime_root.joinpath('python')
     python = python_dir.joinpath('python.exe') if target.windows else python_dir.joinpath('bin', 'python3')
 
     pip = [python, '-I', '-m', 'pip', 'install', '--no-deps', '--only-binary', ':all:',
            '--disable-pip-version-check', '--no-input', '--no-cache-dir']
-    run([*pip, '--require-hashes', '-r', LOCK_FILE])
+    env = None
+    lock_args = []
+    lock = LOCK_FILE
+    if target.compiles:
+        compiled = [*target.source_packages, *(archive.package for archive in target.source_archives)]
+        if shutil.which('gcc') is None:
+            raise SystemExit(
+                f"error: {target.name} compiles {', '.join(compiled)} from source and needs gcc "
+                '(Alpine: apk add build-base)'
+            )
+        log(f"Compiling from source: {', '.join(compiled)}")
+        # python-build-standalone records the compiler it was built with
+        # (musl-clang) and clang-only flags; build with the host's gcc instead.
+        cc = gcc_wrapper(work)
+        env = dict(os.environ, CC=str(cc), LDSHARED=f'{cc} -shared')
+    if target.source_packages:
+        # A name in --no-binary overrides --only-binary :all: for that package.
+        lock_args = ['--no-binary', ','.join(target.source_packages)]
+    if target.source_archives:
+        lock = lock_without(target.source_archives, work.joinpath(f'lock-{target.name}.txt'))
+    run([*pip, *lock_args, '--require-hashes', '-r', lock], env=env)
+    for source in target.source_archives:
+        path = download(source.url, work.joinpath('downloads', source.file_name), source.sha256)
+        run([*pip, path], env=env)
     run([*pip, wheel])
     # pip is only needed to build the runtime; the executable never installs anything.
     run([python, '-I', '-m', 'pip', 'uninstall', '--yes', '--disable-pip-version-check', 'pip'])
     prune_runtime(python_dir, target)
-    run([python, '-I', '-c', 'import aplet.cli, textual, yaml, ruamel.yaml'])
+    run([python, '-I', '-c', IMPORT_CHECK])
 
-    packed = work.joinpath(f'runtime-{target.rust}.tar.gz')
+    packed = runtime_archive(target, work)
     log(f'Packing {packed.name}')
     with tarfile.open(packed, 'w:gz', compresslevel=9) as tar:
         tar.add(python_dir, arcname='python', filter=_normalize_entry)
     return packed
+
+
+def runtime_archive(target: Target, work: Path) -> Path:
+    """Return where the runtime stage writes the packed runtime of ``target``."""
+    return work.joinpath(f'runtime-{target.name}.tar.gz')
 
 
 def _normalize_entry(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -254,29 +469,42 @@ def build_launcher(target: Target, runtime: Path, version: str, work: Path, out:
         'PYAPP_EXEC_MODULE': 'aplet',
         'PYAPP_PASS_LOCATION': '1',
     })
-    if target.musl:
+    if target.musl_launcher:
         env.setdefault(f"CC_{target.rust.replace('-', '_')}", 'musl-gcc')
-    target_dir = work.joinpath('cargo-target')
+    # One Cargo directory per release target: the glibc and musl targets share
+    # a Rust triple but embed different runtimes.
+    target_dir = work.joinpath('cargo-target', target.name)
     run(['cargo', 'build', '--release', '--locked', '--target', target.rust, '--target-dir', target_dir],
         cwd=source, env=env)
 
     suffix = '.exe' if target.windows else ''
     built = target_dir.joinpath(target.rust, 'release', f'pyapp{suffix}')
     out.mkdir(parents=True, exist_ok=True)
-    executable = out.joinpath(f'aplet-{version}-{target.rust}{suffix}')
+    executable = out.joinpath(f'aplet-{version}-{target.name}{suffix}')
     shutil.copyfile(built, executable)
     if not target.windows:
         executable.chmod(0o755)
     return executable
 
 
+def host_libc() -> str | None:
+    """Return this machine's C library on Linux (``'gnu'`` or ``'musl'``), ``None`` elsewhere.
+
+    It is the C library of the Python running this script, not the presence
+    of a musl loader: ``musl-tools`` installs one on glibc hosts.
+    """
+    if platform.system() != 'Linux':
+        return None
+    return 'gnu' if platform.libc_ver()[0] == 'glibc' else 'musl'
+
+
 def host_target() -> str | None:
     """Return the release target matching this machine, if any."""
     system, machine = platform.system(), platform.machine().lower()
     arch = {'amd64': 'x86_64', 'x86_64': 'x86_64', 'arm64': 'aarch64', 'aarch64': 'aarch64'}.get(machine)
+    if system == 'Linux' and arch is not None:
+        return f'{arch}-unknown-linux-{host_libc()}'
     candidates = {
-        ('Linux', 'x86_64'): 'x86_64-unknown-linux-musl',
-        ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl',
         ('Darwin', 'aarch64'): 'aarch64-apple-darwin',
         ('Windows', 'x86_64'): 'x86_64-pc-windows-msvc',
     }
@@ -284,10 +512,18 @@ def host_target() -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.split('\n\n')[0],
+        epilog='Stages: "all" builds the runtime and the launcher here; "runtime" only packs the runtime '
+               '(into WORK_DIR/runtime-TARGET.tar.gz); "launcher" builds the executable around --runtime. '
+               'The runtime must be built on a host with the target\'s C library.',
+    )
     parser.add_argument('--target', choices=sorted(TARGETS), default=host_target(),
                         help='release target (default: this machine)')
     parser.add_argument('--wheel', type=Path, required=True, help='Aplet wheel to bundle')
+    parser.add_argument('--stage', choices=STAGES, default='all', help='what to build (default: all)')
+    parser.add_argument('--runtime', type=Path,
+                        help='packed runtime from the runtime stage (required by, and only for, --stage launcher)')
     parser.add_argument('--out', type=Path, default=REPO_ROOT.joinpath('dist', 'standalone'),
                         help='output directory (default: dist/standalone)')
     parser.add_argument('--work-dir', type=Path, default=REPO_ROOT.joinpath('build', 'standalone'),
@@ -295,12 +531,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.target is None:
         parser.error('this machine matches no release target; pass --target')
+    if (args.stage == 'launcher') != (args.runtime is not None):
+        parser.error('--runtime is required by, and only accepted with, --stage launcher')
 
     target = TARGETS[args.target]
+    if args.stage != 'launcher' and target.libc is not None and target.libc != host_libc():
+        hint = (
+            f'build the runtime on a {target.libc} host with --stage runtime, then run --stage launcher '
+            f'--runtime PATH here' if args.stage == 'all' else f'run this stage on a {target.libc} host'
+        )
+        parser.error(f'the {target.name} runtime needs {target.libc}, but this host has {host_libc()}: {hint}')
+
     wheel = args.wheel.resolve()
     version = wheel_version(wheel)
     work = args.work_dir.resolve()
-    runtime = build_runtime(target, wheel, work)
+    if args.stage == 'launcher':
+        runtime = args.runtime.resolve()
+        if not runtime.is_file():
+            parser.error(f'--runtime {args.runtime} does not exist')
+    else:
+        runtime = build_runtime(target, wheel, work)
+        if args.stage == 'runtime':
+            log(f'Built {runtime}')
+            return 0
     executable = build_launcher(target, runtime, version, work, args.out.resolve())
     size_mb = executable.stat().st_size / 1_000_000
     log(f'Built {executable} ({size_mb:.1f} MB)')

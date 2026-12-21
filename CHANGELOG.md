@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Bundled apps: the AI coding agents `pi`, `hermes-agent` and `orca-ide`; the agent skills and plugins `ponytail`, `impeccable`, `walkthrough`, `understand-anything` and `rea`, installed into every agent found (opencode, pi, hermes; Linux and macOS); `jadx` and `jadx-mcp`; `android-studio` and `android-cli`; and `artcraft-launcher`.
+- Standalone executables for musl-based Linux (x86_64 and aarch64; musl 1.2.3 or later, such as Alpine 3.17 or later), installed by `install.sh` on musl hosts.
+
+### Changed
+
+- **BREAKING**: the Linux standalone executables are named after the C library they need. The glibc builds, published as `aplet-VERSION-<arch>-unknown-linux-musl` up to v0.1.0, are now `aplet-VERSION-<arch>-unknown-linux-gnu`, and `-linux-musl` names the new musl builds. Scripts that download a Linux executable by name must switch to `-linux-gnu`; `install.sh` handles both and still installs v0.1.0 on glibc hosts.
 
 ### Fixed
 
