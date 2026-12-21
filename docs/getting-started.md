@@ -165,6 +165,7 @@ Aplet currently has adapters for:
 - `npm`
 - `pip`
 - `pipx`
+- `cargo` (Rust crates, built from source; `aplet install --needed` installs the toolchain through the bundled `rustup` app, see [Rust toolchain](package-managers.md#rust-toolchain))
 
 ## Alpine Linux
 

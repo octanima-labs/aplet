@@ -389,8 +389,19 @@ class PlanScreen(ModalScreen):
                 text.append(f"  {entry.describe(uninstall=self.request.command == m.UNINSTALL)}\n")
         else:
             text.append('Nothing to do.\n', style='bold')
+        warning = plan.warning if plan is not None and entries else []
+        if warning:
+            text.append('\n')
+            for line in warning:
+                if line.startswith(' '):
+                    text.append(f"  {line.strip()}\n", style='yellow')
+                else:
+                    text.append(f"[!] {line}\n", style='bold yellow')
         self.query_one('#plan-body', Static).update(text)
         self.query_one('#confirm', Button).disabled = not entries
+        if warning:
+            # Destructive plans: Enter closes the dialog unless the user moves to Confirm.
+            self.query_one('#cancel', Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'cancel':

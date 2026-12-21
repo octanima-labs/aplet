@@ -317,7 +317,7 @@ class TestJson:
         assert 'search filter' in document['result']['reason']
 
     def test_warnings_stay_out_of_stdout(self, cli, caplog):
-        cli.catalog({**CATALOG, 'broken': {'provides': ['cargo']}})
+        cli.catalog({**CATALOG, 'broken': {'provides': ['conda']}})
 
         out, _ = cli('inv', 'list', '--json')
 

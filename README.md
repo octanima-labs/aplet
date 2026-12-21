@@ -77,6 +77,7 @@ Important local pages:
 - `npm`
 - `pip`
 - `pipx`
+- `cargo` (Rust crates; the bundled `rustup` app installs the toolchain)
 
 On Alpine, install Aplet with pipx, enable the community repository, and give regular users `sudo`; see [Alpine Linux](https://octanima-labs.github.io/aplet/getting-started.html#alpine-linux).
 

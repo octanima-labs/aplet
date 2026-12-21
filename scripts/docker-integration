@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 DOCKER_BIN="${DOCKER:-docker}"
 
-DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge doas)
+DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge doas cargo)
 
 declare -A TARGET_MANAGERS=(
   [apt-debian]=apt
@@ -17,11 +17,14 @@ declare -A TARGET_MANAGERS=(
   [apk]=apk
   [apk-edge]=apk
   [doas]=apk
+  [cargo]=apt
 )
 
-# Extra environment per target: `doas` also runs the doas elevation tests.
+# Extra environment per target: `doas` also runs the doas elevation tests,
+# `cargo` the rustup bootstrap and provider uninstall tests.
 declare -A TARGET_ENV=(
   [doas]=APLET_TEST_ELEVATION=doas
+  [cargo]=APLET_TEST_CARGO=1
 )
 
 expand_targets() {

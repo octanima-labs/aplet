@@ -62,7 +62,7 @@ Aplet then lists the plan and asks once, with yes as the default answer:
 <<< Confirm 4 install? [Y/n]:
 ```
 
-- `[dep]` marks a dependency, `[bootstrap]` the provider of a missing package manager, and `[upgrade 20.18.0 -> 22]` a [version switch](#switching-versions).
+- `[dep]` marks a dependency, `[bootstrap]` the provider of a missing package manager, `[dependent]` an app uninstalled before its manager's provider (see [Uninstalling a provider](#uninstalling-a-provider)), and `[upgrade 20.18.0 -> 22]` a [version switch](#switching-versions).
 - Answering no installs nothing; the command exits with status 130.
 - `--yes` approves the plan without asking.
 - Without an interactive terminal (CI, redirected input) or with `--json`, nobody can answer: without `--yes`, Aplet installs nothing, says that `--yes` is needed, and exits with status 1.
@@ -200,6 +200,25 @@ Targets are app names only: `aplet uninstall nodejs@20` is rejected, because uni
 Uninstall plans and confirms like install: it lists the apps it will remove and asks once (`--yes` skips the question, and runs without an interactive terminal need it). Apps that are not installed are skipped. Outcomes, exit status, `--json`, and the session log work as for [install](#results-and-exit-status).
 
 Uninstall follows the method recorded at install time. An app installed through a package manager is removed with the recorded package, even when its current definition lists other methods or no inventory defines it anymore. An app installed through a custom installer is uninstalled only while the same inventory still defines it.
+
+### Uninstalling a provider
+
+An app can provide a package manager: `rustup` provides `cargo`, `nodejs` provides `npm`, and `pipx` and `gitnest` provide the managers named like them (see [Provided Managers](inventory.md#provided-managers)). Removing it removes that manager, so `aplet uninstall` first uninstalls, through the manager, every app recorded as installed through it, orphans included. The chain is followed: when `gitnest` was installed through pipx, `aplet uninstall pipx` also uninstalls the apps installed through gitnest, before gitnest. Apps installed through a custom installer are never dependents, even when their steps used the manager.
+
+The plan marks those apps as `[dependent]`, a warning names them and the packages the manager holds that Aplet does not manage, and the question defaults to no:
+
+```text
+[*] Targets (3): sd[dependent] oldtool[dependent][orphan] rustup
+[!] Uninstalling 'rustup' removes the 'cargo' manager. This cannot be undone.
+    Uninstalled first, through cargo: sd, oldtool (orphaned)
+    Also installed through cargo, not managed by Aplet: tokei
+    Aplet leaves them as they are; they may stop working or be deleted with 'rustup'.
+<<< Confirm 3 uninstall? [y/N]:
+```
+
+- Pressing Enter cancels: only `y` or `yes` approves. `--yes` approves without asking, dependents included.
+- When a dependent cannot be uninstalled, the provider is not run, with a reason naming the dependent that is still installed (`'sd' is still installed through 'cargo'`); the other apps of the plan continue. This also happens when the manager is unavailable, such as right after a bootstrap in a shell whose `PATH` does not include it yet.
+- Packages that Aplet does not manage are listed only when the manager is available and can list them. What happens to them depends on the provider; see [Uninstalling a provider](package-managers.md#uninstalling-a-provider).
 
 ## Inventory
 

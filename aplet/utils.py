@@ -831,6 +831,7 @@ class Platform:
         'npm': 'npm',
         'pip': 'pip',
         'pipx': 'pipx',
+        'cargo': 'cargo',
     }
     INSTALLER_ALIASES = {
         'windows': 'win',
@@ -959,14 +960,17 @@ class Platform:
         """Return the per-user directories where bootstrapped package managers usually land.
 
         On every platform this is ``~/.local/bin`` (pip's user scheme on POSIX
-        and pipx's app directory). On POSIX hosts it adds pyenv's ``bin`` and
-        ``shims`` directories under ``PYENV_ROOT`` (default ``~/.pyenv``). On
-        Windows it adds pyenv-win's ``bin`` and ``shims`` directories and every
-        per-user Python ``Scripts`` directory under ``%APPDATA%\\Python``.
+        and pipx's app directory) and cargo's ``bin`` directory under
+        ``CARGO_HOME`` (default ``~/.cargo``), where rustup puts ``cargo`` and
+        ``cargo install`` puts crates. On POSIX hosts it adds pyenv's ``bin``
+        and ``shims`` directories under ``PYENV_ROOT`` (default ``~/.pyenv``).
+        On Windows it adds pyenv-win's ``bin`` and ``shims`` directories and
+        every per-user Python ``Scripts`` directory under ``%APPDATA%\\Python``.
         The directories may not exist; see :meth:`extend_process_path`.
         """
         home = Path.home()
-        dirs = [home.joinpath('.local', 'bin')]
+        cargo_home = Path(os.environ.get('CARGO_HOME') or home.joinpath('.cargo')).expanduser()
+        dirs = [home.joinpath('.local', 'bin'), cargo_home.joinpath('bin')]
         if platform.system() == 'Windows':
             pyenv_win = home.joinpath('.pyenv', 'pyenv-win')
             dirs += [pyenv_win.joinpath('bin'), pyenv_win.joinpath('shims')]
@@ -1445,6 +1449,7 @@ class Config:
         'npm',
         'pip',
         'pipx',
+        'cargo',
         'flatpak',
         'snap',
         'custom_installers',

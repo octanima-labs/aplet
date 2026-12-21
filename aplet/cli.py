@@ -138,9 +138,10 @@ def _require_terminal() -> bool:
 def _plan_confirmation(args, verb: str):
     """Return the callback that asks the user to approve an install or uninstall plan.
 
-    The renderer has already shown the planned apps (``Targets (N): …``);
-    the callback asks one yes/no question, yes by default. Without an
-    interactive terminal, or with ``--json``, it raises
+    The renderer has already shown the planned apps (``Targets (N): …``)
+    and any provider uninstall warning; the callback asks one yes/no
+    question, yes by default, or no by default when the plan has that
+    warning. Without an interactive terminal, or with ``--json``, it raises
     :class:`ConfirmationUnavailable`: such runs need ``--yes``.
     """
     interactive = sys.stdin.isatty() and not getattr(args, 'json', False)
@@ -148,6 +149,9 @@ def _plan_confirmation(args, verb: str):
     def confirm(plan: InstallPlan) -> bool:
         if not interactive:
             raise ConfirmationUnavailable(NEEDS_YES)
+        if plan.warning:
+            answer = logger.prompt(f"Confirm {len(plan.entries)} {verb}? [y/N]:").strip().lower()
+            return answer in {'y', 'yes'}
         answer = logger.prompt(f"Confirm {len(plan.entries)} {verb}? [Y/n]:").strip().lower()
         return answer in {'', 'y', 'yes'}
 
@@ -400,7 +404,10 @@ def cli_parser() -> ArgumentParser:
         description=(
             'Uninstall one or more apps by inventory name, whatever version is '
             'installed (targets take no @VERSION). Some backends can also '
-            'remove the related repository definition.'
+            'remove the related repository definition. Uninstalling an app '
+            'that provides a package manager (rustup provides cargo) first '
+            'uninstalls the apps installed through that manager, after a '
+            'warning whose question defaults to no.'
         ),
         epilog=(
             'Examples:\n'
@@ -428,7 +435,10 @@ def cli_parser() -> ArgumentParser:
     )
     uninstall_parser.add_argument(
         '-y', '--yes', action='store_true',
-        help='approve the removal without asking (required without an interactive terminal)',
+        help=(
+            'approve the removal without asking, including the apps uninstalled first because a '
+            'provider of their package manager is removed (required without an interactive terminal)'
+        ),
     )
     uninstall_parser.add_argument(
         '--json', action='store_true', help='print the result as one JSON document (needs --yes)'

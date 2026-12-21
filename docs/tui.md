@@ -108,6 +108,8 @@ The plan dialog shows each app with its role, method, and version, as the [plan 
 
 Changing an option plans the run again. Closing the dialog changes nothing and writes no session log. `Confirm` starts the run.
 
+Uninstalling an app that provides a package manager also plans, before it, the apps installed through that manager, marked `[dependent]`, and the dialog shows the same warning as the [CLI](cli.md#uninstalling-a-provider). In that case `Cancel` has the focus, so Enter closes the dialog without uninstalling anything.
+
 While the run goes on, the TUI shows the app that is running, its commands and output, and each finished app with its outcome and duration; nothing else can be done until the run ends. `Cancel` or `ctrl+c` stops the run as Ctrl+C stops `aplet install`. The run ends with the summary and the path of its session log; `Close` or `escape` returns to the catalog, which shows the new state of the apps.
 
 When the run needs administrator rights, the TUI steps aside: the terminal shows sudo's password prompt once, and the TUI comes back for the rest of the run.

@@ -40,31 +40,31 @@ class TestProvidesKey:
 
     def test_unknown_manager_names_the_app_field_and_manager(self, modules):
         with pytest.raises(ValueError) as exc:
-            modules.inventory.AppInventory().parse_app_item('tool', {'provides': ['cargo']})
+            modules.inventory.AppInventory().parse_app_item('tool', {'provides': ['conda']})
 
         assert "'tool'" in str(exc.value)
         assert "'provides'" in str(exc.value)
-        assert 'cargo' in str(exc.value)
+        assert 'conda' in str(exc.value)
 
     def test_invalid_entry_is_skipped_and_others_load(self, modules, caplog):
         api = load_inventory(modules, {
-            'tool': {'provides': ['cargo']},
+            'tool': {'provides': ['conda']},
             'htop': {'managers': {'pacman': None}},
         })
 
         assert api.get_app('tool') is None
         assert api.get_app('htop') is not None
         assert "Skipping app 'tool'" in caplog.text
-        assert 'cargo' in caplog.text
+        assert 'conda' in caplog.text
 
     def test_inv_add_rejects_unknown_manager(self, modules, monkeypatch, tmp_path, caplog):
         source = tmp_path.joinpath('item.yml')
-        source.write_text(yaml.safe_dump({'tool': {'provides': ['cargo']}}))
+        source.write_text(yaml.safe_dump({'tool': {'provides': ['conda']}}))
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'add', '--source', str(source)])
 
         modules.main.main()
 
-        assert 'cargo' in caplog.text
+        assert 'conda' in caplog.text
         assert 'tool' not in modules.inventory_path.read_text()
 
 
@@ -316,10 +316,12 @@ class TestUserToolDirs:
     def test_posix_defaults(self, modules, monkeypatch, fake_platform):
         fake_platform('Linux')
         monkeypatch.delenv('PYENV_ROOT', raising=False)
+        monkeypatch.delenv('CARGO_HOME', raising=False)
         home = modules.home
 
         assert modules.utils.Platform.user_tool_dirs() == [
             home.joinpath('.local', 'bin'),
+            home.joinpath('.cargo', 'bin'),
             home.joinpath('.pyenv', 'bin'),
             home.joinpath('.pyenv', 'shims'),
         ]
@@ -331,7 +333,14 @@ class TestUserToolDirs:
 
         dirs = modules.utils.Platform.user_tool_dirs()
 
-        assert dirs[1:] == [root.joinpath('bin'), root.joinpath('shims')]
+        assert dirs[2:] == [root.joinpath('bin'), root.joinpath('shims')]
+
+    def test_cargo_home(self, modules, monkeypatch, tmp_path, fake_platform):
+        fake_platform('Linux')
+        cargo_home = tmp_path.joinpath('rust', 'cargo')
+        monkeypatch.setenv('CARGO_HOME', str(cargo_home))
+
+        assert modules.utils.Platform.user_tool_dirs()[1] == cargo_home.joinpath('bin')
 
     def test_windows(self, modules, monkeypatch, tmp_path, fake_platform):
         fake_platform('Windows')
@@ -339,10 +348,12 @@ class TestUserToolDirs:
         scripts = appdata.joinpath('Python', 'Python314', 'Scripts')
         scripts.mkdir(parents=True)
         monkeypatch.setenv('APPDATA', str(appdata))
+        monkeypatch.delenv('CARGO_HOME', raising=False)
         home = modules.home
 
         assert modules.utils.Platform.user_tool_dirs() == [
             home.joinpath('.local', 'bin'),
+            home.joinpath('.cargo', 'bin'),
             home.joinpath('.pyenv', 'pyenv-win', 'bin'),
             home.joinpath('.pyenv', 'pyenv-win', 'shims'),
             scripts,

@@ -8,12 +8,12 @@ Installing an app never upgrades other installed software or the package manager
 
 - **apt** refreshes its sources (`apt-get update`) before every install.
 - **pacman** syncs its databases (`pacman -Sy`) only when the install has just added a repo or changed an existing one; otherwise it installs against the databases already on the host. Syncing without upgrading is a partial upgrade, which Arch does not support, so the sync is limited to the case where a repo has no usable local database yet; packages from that repo may still pull newer dependencies. When the local databases are stale and a mirror no longer serves a package, the install fails with pacman's error and the host is left as it was: run `pacman -Syu` yourself when you are ready to upgrade.
-- **Every other manager** runs no separate refresh: dnf, yum, zypper, apk, and winget refresh missing or expired metadata on their own; brew, scoop, and flatpak fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
+- **Every other manager** runs no separate refresh: dnf, yum, zypper, apk, and winget refresh missing or expired metadata on their own; brew, scoop, flatpak, and cargo fetch what the install needs; choco, npm, pip, pipx, snap, yay, and gitnest have no sources to refresh.
 
 In the library API (`aplet.managers`), every adapter separates two operations:
 
 - `update()` refreshes the package sources (indexes, databases, metadata) and leaves installed software unchanged. Adapters without sources do nothing.
-- `upgrade()` installs newer versions of installed software: everything, or only the given targets where the manager supports them. brew, scoop, choco, and gitnest have no upgrade operation and raise `NotImplementedError`.
+- `upgrade()` installs newer versions of installed software: everything, or only the given targets where the manager supports them. brew, scoop, choco, and gitnest have no upgrade operation and raise `NotImplementedError`; cargo raises it when no target is given.
 
 | Manager | `update()` | `upgrade()` |
 |---|---|---|
@@ -30,6 +30,7 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | npm | nothing | `npm update [TARGETS]` |
 | pip | nothing | `pip install --upgrade TARGETS`, or pip itself |
 | pipx | nothing | `pipx upgrade TARGETS`, or `pipx upgrade-all` |
+| cargo | nothing | `cargo install --locked TARGETS`; no targets is not supported |
 | snap | nothing | `snap refresh [TARGETS]` |
 | winget | `winget source update` | `winget upgrade --id ID --exact` for each target, or `winget upgrade --all` |
 | choco, gitnest | nothing | not supported |
@@ -47,20 +48,21 @@ In the library API (`aplet.managers`), every adapter separates two operations:
 | winget | `winget install --id ID --exact --version V` |
 | npm | `npm install -g PKG@V` (a tag already in `candidate`, such as `@latest`, is replaced) |
 | pip, pipx | `pip install PKG==V`, `pipx install PKG==V` |
+| cargo | `cargo install --locked CRATE@V`; another installed version is replaced in place |
 | gitnest | the release tagged `V` |
 
-pacman, yay, apk, brew, scoop, flatpak, and snap install only `latest`, so Aplet skips them when another version is requested. An exact version needs a `candidate` that names one package. The distribution managers can install only versions their repositories still carry; when the version is gone, the install fails with the manager's error and nothing is recorded.
+pacman, yay, apk, brew, scoop, flatpak, and snap install only `latest`, so Aplet skips them when another version is requested; so does a cargo entry with a `git` source. An exact version needs a `candidate` that names one package. The distribution managers can install only versions their repositories still carry; when the version is gone, the install fails with the manager's error and nothing is recorded.
 
 ## Manager bootstrap
 
-A package manager that is missing on the host can be installed first, when an inventory app provides it. The app named like the manager provides it (the bundled `gitnest` app provides the `gitnest` manager), and so does an app that lists it in [`provides`](inventory.md#provided-managers) (the bundled `nodejs` app provides `npm`). Such a manager is **bootstrappable** while its provider is not installed and can be installed on this host, directly or by bootstrapping another manager first.
+A package manager that is missing on the host can be installed first, when an inventory app provides it. The app named like the manager provides it (the bundled `gitnest` app provides the `gitnest` manager), and so does an app that lists it in [`provides`](inventory.md#provided-managers) (the bundled `nodejs` app provides `npm`, and the bundled `rustup` app provides `cargo`). Such a manager is **bootstrappable** while its provider is not installed and can be installed on this host, directly or by bootstrapping another manager first.
 
 - Methods available right now always win: a bootstrappable manager is used only when the app has no available manager or custom installer, following the preference order.
 - `aplet install --needed APP` installs the provider first, before `APP`'s dependencies, then installs `APP` with the new manager. Without `--needed`, Aplet installs nothing for `APP` and tells you which manager is missing and how to get it.
 - `aplet inv list --all` shows a bootstrappable manager as `+name` in the `METHOD` column (and among `METHODS` with `--all-methods`), and `aplet inv show APP` shows `MANAGER (installs 'PROVIDER' first)` on the `managers` line.
 - Aplet never upgrades or repairs a manager. When the provider is installed but the manager is still unusable (for example a gitnest that is too old), the manager is reported as unavailable with the reason.
 
-After a provider installs, Aplet adds the user tool directories that exist to its own `PATH` for the rest of the run: `~/.local/bin`, pyenv's `bin` and `shims` directories (under `PYENV_ROOT`, default `~/.pyenv`), and on Windows also pyenv-win's `bin` and `shims` directories and the per-user Python `Scripts` directories. It warns once for each directory it adds, because your shell does not include it yet: add it to your shell profile to use the tools installed there outside Aplet. Aplet never edits shell profiles.
+After a provider installs, Aplet adds the user tool directories that exist to its own `PATH` for the rest of the run: `~/.local/bin`, cargo's `bin` directory (under `CARGO_HOME`, default `~/.cargo`), pyenv's `bin` and `shims` directories (under `PYENV_ROOT`, default `~/.pyenv`), and on Windows also pyenv-win's `bin` and `shims` directories and the per-user Python `Scripts` directories. It warns once for each directory it adds, because your shell does not include it yet: add it to your shell profile to use the tools installed there outside Aplet. Aplet never edits shell profiles.
 
 Later Aplet commands in the same shell do not get these directories: until you open a new shell, an app installed through a bootstrapped manager cannot be uninstalled, and Aplet reports that the manager is unavailable instead of running anything.
 
@@ -75,6 +77,38 @@ On a bare host, `aplet install --needed APP` for an app that needs gitnest runs 
 - On Windows, the bundled `pyenv` app installs pyenv-win (running its installer with the execution policy bypassed for that script only) and the bundled `pipx` app adds pip's user scripts directory (for example `%APPDATA%\Python\Python314\Scripts`) to your user `PATH`. Windows blocks PowerShell scripts by default, including pyenv-win's `pyenv.ps1`: run `pyenv.bat`, or allow local scripts with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` as pyenv-win recommends. On Windows the bundled `git` app installs Git for Windows through winget when Chocolatey is missing, and the bundled `winget-client` app installs WinGet's PowerShell module, which speeds up listings (see [Faster install detection](#faster-install-detection)).
 - pipx needs a global pyenv version. If you already use pyenv without one, run `pyenv global VERSION` first; otherwise the pipx install reaches the system Python and fails.
 - pipx runs on the pyenv version that was global when it was installed. Removing that version with `pyenv uninstall` breaks pipx and its apps; reinstall pipx (`aplet install -f pipx`) and run `pipx reinstall-all`.
+
+### Rust toolchain
+
+`aplet install --needed APP` for an app that only cargo installs runs `rustup` → `APP` in one run. The bundled `rustup` app installs the stable toolchain with the official installer (`rustup-init`) on every platform, and first installs the C toolchain cargo needs to link any crate, because rustup itself installs without one and the first build would fail:
+
+| Host | Installed first |
+|---|---|
+| Debian, Ubuntu, Kali | `gcc libc6-dev curl ca-certificates` (apt) |
+| Fedora, RHEL, CentOS | `gcc` (dnf) |
+| openSUSE | `gcc` (zypper) |
+| Arch, Manjaro | `gcc` (pacman) |
+| Alpine | `gcc musl-dev curl` (apk) |
+| macOS | the Xcode Command Line Tools |
+| Windows | the Visual Studio 2022 Build Tools, with the x64/x86 C++ tools and the Windows SDK |
+
+- **macOS**: when the Command Line Tools are missing, the install opens Apple's installation dialog and fails, asking you to finish that install and rerun the command. This step has not been checked on a real Mac yet.
+- **Windows**: the Build Tools are installed through winget, without questions, only when no Visual Studio installation provides the C++ tools. They take about 4 GB and 3 minutes, and need administrator rights: run Aplet from an elevated shell, or accept the Windows prompt.
+- **PATH**: rustup adds `~/.cargo/bin` to your shell profile (on Windows, to your user `PATH`) for new shells; Aplet adds it to its own `PATH` for the rest of the run.
+- Distribution packages of cargo are not used: Debian 12 ships Rust 1.63 and Ubuntu 24.04 Rust 1.75, too old for many current crates.
+
+### Uninstalling a provider
+
+Uninstalling an app that provides a manager first uninstalls, through that manager, every app recorded as installed through it, orphans included, and follows the chain (uninstalling `pipx` also uninstalls the apps installed through `gitnest` when gitnest was installed through pipx). The plan marks them as `[dependent]`, a warning names them, and the question defaults to no; `--yes` approves it. When a dependent cannot be uninstalled, the provider stays installed. See [Uninstalling a provider](cli.md#uninstalling-a-provider).
+
+The warning also lists the packages the manager holds that Aplet does not manage, such as crates installed with `cargo install` by hand. Aplet leaves them as they are; what happens to them depends on the provider:
+
+| Provider | Packages installed outside Aplet |
+|---|---|
+| `rustup` | Deleted: `rustup self uninstall` removes `~/.cargo/bin` with every crate in it. |
+| `pipx` | Kept, and they keep working, but no `pipx` command is left to upgrade or remove them. |
+| `nodejs` | Kept with the Node.js installation that holds them (with nvm, the Node.js version), but no `npm` command is left on the `PATH`. |
+| `gitnest` | Kept with their gitnest records, and they keep working, but no `gitnest` command is left to manage them. |
 
 ## Flatpak
 
@@ -372,6 +406,43 @@ pipx notes:
 - `aplet install -f ...` becomes a true `pipx reinstall` when the app is already installed.
 - Inventory-managed pipx installs default to user scope; set `global: true` to use `pipx --global`.
 - `suffix` is intentionally not supported yet in inventory entries.
+
+## cargo
+
+```yaml
+apps:
+  sd:
+    managers:
+      cargo:
+  sqlx-cli:
+    managers:
+      cargo:
+        features: [postgres, rustls]
+        no_default_features: true
+        # locked: true
+  tool:
+    managers:
+      cargo:
+        git: https://github.com/owner/tool
+        tag: v1.2.0   # or branch: main, or rev: 0123abc
+```
+
+A `cargo` entry is empty or sets any of:
+
+- `candidate`: one or more whitespace-separated crate names (the app-level `candidate`, else the app name, by default).
+- `locked`: build with the crate's own `Cargo.lock` (`--locked`); `true` by default, as most crates recommend. Set `false` to let cargo resolve the dependencies again.
+- `features`: features to enable, as a list or a string; `no_default_features: true` turns off the crate's default features.
+- `git`: install from a Git repository instead of crates.io, with at most one of `tag`, `branch`, or `rev`. A Git source installs only `latest`.
+
+cargo notes:
+
+- **Source builds**: cargo compiles every crate, which takes from one to several minutes per crate. Crates that link native libraries (OpenSSL, SQLite…) also need those libraries and their headers installed, such as `libssl-dev` and `pkg-config` on Debian. That is why cargo ranks after the native managers and gitnest's prebuilt releases in the default `PREFERENCE`.
+- **Per user, no elevation**: crates land in `~/.cargo/bin` (`$CARGO_HOME/bin`, or the install root your cargo configuration sets).
+- **Detection**: one `cargo install --list` per command, without network access; a crate counts as installed whoever installed it.
+- **Versions**: `CRATE@V` installs exactly `V`; another installed version is replaced in place, older ones included. `aplet install -f` rebuilds (`--force`).
+- **Usability**: when `cargo --version` fails, `aplet info` and `aplet doctor` list cargo as found but unusable with the reason; a rustup without a default toolchain suggests `rustup default stable`.
+- An entry that declares `repo` or `gpg` is invalid; alternate registries are not supported.
+- The library call `Cargo.upgrade(CRATE…)` installs newer versions of the given crates; cargo has no command that upgrades every crate.
 
 ## pip
 

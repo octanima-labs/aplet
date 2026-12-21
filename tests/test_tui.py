@@ -788,6 +788,34 @@ class TestRuns:
 
         run(scenario())
 
+    def test_uninstalling_a_provider_warns_and_enter_cancels(self, modules, host, api, monkeypatch):
+        removed = []
+        store = modules.state.StateStore()
+        store.record_install('pipx', source='user', method='linux')
+        store.record_install('httpie', source='user', method='pipx', package='httpie', manager={})
+        api.reload()
+        monkeypatch.setattr(type(api), '_uninstall_app', lambda self, app, **kwargs: removed.append(app.name) or 0)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'pipx')
+                await pilot.press('u')
+                await settle(pilot, app)
+                screen = app.screen
+                assert type(screen).__name__ == 'PlanScreen'
+                body = str(screen.query_one('#plan-body').render())
+                assert 'httpie [dependent]' in body
+                assert "Uninstalling 'pipx' removes the 'pipx' manager" in body
+                assert app.focused is screen.query_one('#cancel')
+                await pilot.press('enter')
+                await settle(pilot, app)
+                assert type(app.screen).__name__ != 'PlanScreen'
+                assert removed == []
+
+        run(scenario())
+
 
 class TestVersionSwitch:
     NODEJS = {'nodejs': {

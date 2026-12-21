@@ -289,6 +289,7 @@ PREFERENCE:
 - npm
 - pip
 - pipx
+- cargo
 - flatpak
 - snap
 - custom_installers

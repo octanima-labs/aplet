@@ -223,6 +223,9 @@ class Renderer(session.Sink):
     def header(self, targets: tuple[str, ...]) -> None:
         """Show the plan header."""
 
+    def warning(self, lines: tuple[str, ...]) -> None:
+        """Show the provider uninstall warning after the plan header, before the confirmation."""
+
     def app_started(self, event: session.AppStarted) -> None:
         """An app of the plan started."""
 
@@ -243,6 +246,8 @@ class Renderer(session.Sink):
             self.total = len(event.names)
             if event.targets:
                 self.header(event.targets)
+            if event.warning:
+                self.warning(event.warning)
         elif isinstance(event, session.AppStarted):
             self.current = event.name
             self.app_running = True
@@ -302,6 +307,10 @@ class PlainRenderer(Renderer):
 
     def header(self, targets: tuple[str, ...]) -> None:
         self._write(f"[*] Targets ({len(targets)}): {' '.join(targets)}")
+
+    def warning(self, lines: tuple[str, ...]) -> None:
+        for line in lines:
+            self._write(f"    {line.strip()}" if line.startswith(' ') else f"[!] {line}")
 
     def app_started(self, event: session.AppStarted) -> None:
         via = f" via {event.method}" if event.method else ''
@@ -398,6 +407,13 @@ class LiveRenderer(Renderer):
 
     def header(self, targets: tuple[str, ...]) -> None:
         self.print(f"[cyan][*][/cyan] Targets ({len(targets)}): {escape(' '.join(targets))}")
+
+    def warning(self, lines: tuple[str, ...]) -> None:
+        for line in lines:
+            if line.startswith(' '):
+                self.print(f"    [yellow]{escape(line.strip())}[/yellow]")
+            else:
+                self.print(f"[bold yellow][!] {escape(line)}[/bold yellow]")
 
     def app_started(self, event: session.AppStarted) -> None:
         self._start()

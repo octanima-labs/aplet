@@ -40,6 +40,7 @@ IMPLEMENTED = {
     'npm',
     'pip',
     'pipx',
+    'cargo',
 }
 
 def _select_installed_manager(
@@ -474,6 +475,18 @@ class _PackageManager:
         """Return whether every whitespace-separated package of ``candidate`` is in ``names``."""
         tokens = shlex.split(candidate)
         return bool(tokens) and all(token in names for token in tokens)
+
+    @classmethod
+    def exact_version_reason(cls, target_mgr: dict) -> str | None:
+        """Return why the inventory entry ``target_mgr`` cannot install an exact version, or ``None`` when it can.
+
+        Managers without :attr:`SUPPORTS_VERSION` install only ``latest``.
+        Managers override this when some of their entries cannot, such as a
+        cargo entry with a Git source.
+        """
+        if cls.SUPPORTS_VERSION:
+            return None
+        return f"'{cls.NAME}' cannot install a specific version"
 
     @classmethod
     def _reject_version(cls, version: str | None) -> None:
@@ -3467,6 +3480,311 @@ class Pipx(_PackageManager):
 
 
 @dataclass(frozen=True)
+class CargoStatus:
+    """Whether cargo can be used on this host, as found once per process.
+
+    Attributes:
+        path: The ``cargo`` executable on ``PATH``, or ``None`` when there is none.
+        version: The version ``cargo --version`` reports, when it ran.
+        reason: Why cargo cannot be used, or ``None`` when it can.
+    """
+
+    path: str | None
+    version: str | None = None
+    reason: str | None = None
+
+
+class Cargo(_PackageManager):
+    """Build and install Rust crates for the current user through ``cargo install``.
+
+    An inventory entry names one or more whitespace-separated crates as
+    ``candidate``, and may set ``locked`` (default ``True``: build with the
+    crate's own ``Cargo.lock``), ``features`` (a string or a list),
+    ``no_default_features``, and a Git source (``git`` with at most one of
+    ``tag``, ``branch``, or ``rev``). Cargo runs without a shell and without
+    elevation, so arguments reach it unchanged on every platform:
+
+    - install: ``cargo install [--locked] [--features A,B]
+      [--no-default-features] [--git URL [--tag T|--branch B|--rev R]]
+      [--force] CRATE...``; a crate already installed at the requested
+      version with the same options is not rebuilt.
+    - exact version: ``CRATE@VERSION``; another version of an installed
+      crate replaces it in place, downgrades included. Entries with a Git
+      source install only ``latest``.
+    - uninstall: ``cargo uninstall CRATE...``.
+    - :meth:`upgrade`: ``cargo install`` of the given crates, which installs
+      a newer published version over the installed one. Cargo has no command
+      that upgrades every crate, so a call without targets fails.
+    - :meth:`update` does nothing: cargo fetches the index an install needs.
+
+    Crates land in cargo's install directory (``$CARGO_HOME/bin``, default
+    ``~/.cargo/bin``, unless cargo's configuration sets another root).
+    Installed crates are read with one ``cargo install --list`` per command,
+    without network access. Cargo is unusable, with the reason, when
+    ``cargo --version`` fails, such as a rustup without a default toolchain.
+    """
+
+    TARGET_PLARFORMS: list[str] = ['Linux', 'macOS', 'Windows']
+    NAME: str = 'cargo'
+    UPDATE_BEFORE_INSTALL = 'never'
+    SUPPORTS_VERSION = True
+    SWITCH_IN_PLACE = True
+    GIT_REFS = ('tag', 'branch', 'rev')
+    BOOL_FIELDS = ('locked', 'no_default_features')
+    NO_TOOLCHAIN_REASON = "rustup has no default toolchain; run 'rustup default stable'"
+    # 'NAME vVERSION:' or 'NAME vVERSION (SOURCE):' starts each crate of 'cargo install --list'.
+    LIST_LINE = re.compile(r'^(?P<name>[A-Za-z0-9_-]+) v\S+?(?: \(.*\))?:$')
+    _status: CargoStatus | None = None
+
+    @classmethod
+    def validate_entry(cls, entry: dict) -> None:
+        """Check a ``cargo`` inventory entry.
+
+        Raises:
+            TypeError: A field has the wrong type.
+            ValueError: The entry declares ``repo`` or ``gpg``, a Git
+                reference without ``git``, or more than one Git reference.
+        """
+        declared = [key for key in ('repo', 'gpg') if key in entry]
+        if declared:
+            fields = ', '.join(f"'{key}'" for key in declared)
+            raise ValueError(f"[-] {fields}: cargo installs crates from crates.io or Git; repositories and signing keys do not apply")
+        for key in cls.BOOL_FIELDS:
+            if key in entry and not isinstance(entry[key], bool):
+                raise TypeError(f"[-] Field '{key}' must be true or false")
+        features = entry.get('features')
+        if features is not None and not (
+            isinstance(features, str) or (isinstance(features, list) and all(isinstance(item, str) for item in features))
+        ):
+            raise TypeError("[-] Field 'features' must be a string or a list of strings")
+        for key in ('git', *cls.GIT_REFS):
+            if key in entry and (not isinstance(entry[key], str) or not entry[key].strip()):
+                raise TypeError(f"[-] Field '{key}' must be a non-empty string")
+        refs = [key for key in cls.GIT_REFS if key in entry]
+        if refs and 'git' not in entry:
+            raise ValueError(f"[-] Field '{refs[0]}' needs 'git'")
+        if len(refs) > 1:
+            fields = ', '.join(f"'{key}'" for key in refs)
+            raise ValueError(f"[-] Fields {fields} conflict: give at most one of 'tag', 'branch', or 'rev'")
+
+    @classmethod
+    def exact_version_reason(cls, target_mgr: dict) -> str | None:
+        """Return why the entry cannot install an exact version: only a Git source cannot."""
+        if target_mgr.get('git'):
+            return "a Git source installs only 'latest'"
+        return None
+
+    # Usability
+
+    @classmethod
+    def status(cls) -> CargoStatus:
+        """Return, once per process, whether ``cargo`` is on ``PATH`` and runs."""
+        if cls._status is not None:
+            return cls._status
+        path = shutil.which(cls.NAME)
+        if path is None:
+            cls._status = CargoStatus(path=None, reason='cargo is not installed')
+            return cls._status
+        try:
+            result = cls._run_read_args([path, '--version'], check=False, timeout=cls.VERSION_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            cls._status = CargoStatus(path=path, reason=f"'cargo --version' failed: {exc}")
+            return cls._status
+        output = f"{result.stdout or ''}\n{getattr(result, 'stderr', None) or ''}"
+        if result.returncode != 0:
+            cls._status = CargoStatus(path=path, reason=cls._failure_reason(output, result.returncode))
+            return cls._status
+        version = cls.parse_version(output)
+        reason = None if version is not None else 'cargo does not report its version'
+        cls._status = CargoStatus(path=path, version=version, reason=reason)
+        return cls._status
+
+    @classmethod
+    def _failure_reason(cls, output: str, returncode: int) -> str:
+        """Return why ``cargo --version`` failed, from its output."""
+        lowered = output.lower()
+        if 'rustup' in lowered and 'default' in lowered:
+            return cls.NO_TOOLCHAIN_REASON
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        detail = lines[-1] if lines else f"exit status {returncode}"
+        return f"'cargo --version' failed: {detail}"
+
+    @classmethod
+    def available_on_host(cls) -> bool:
+        return cls.status().reason is None
+
+    @classmethod
+    def unavailable_reason(cls) -> str | None:
+        """Return why the manager cannot be used, or ``None`` when it can."""
+        return cls.status().reason
+
+    @classmethod
+    def version(cls) -> str | None:
+        """Return the cargo version (``1.100.1``), or ``None`` when cargo does not run."""
+        return cls.status().version
+
+    @classmethod
+    def refresh(cls) -> None:
+        """Forget the cached status, so cargo is looked up and run again (after a bootstrap)."""
+        cls._status = None
+
+    # Commands
+
+    @classmethod
+    def _run(cls, args: list[str], *, trace=None):
+        """Run ``cargo ARGS`` without a shell; raises :class:`aplet.utils.CommandError` when it fails."""
+        command = ['cargo', *args]
+        display = subprocess.list2cmdline(command) if os.name == 'nt' else shlex.join(command)
+        cls._trace_cmd(display, trace=trace)
+        return ut.Shell.run_args([cls.status().path or cls.NAME, *args], display=display)
+
+    @staticmethod
+    def _crates(*targets: str) -> list[str]:
+        """Return the crate names of ``targets``, each a whitespace-separated list."""
+        return [crate for target in targets for crate in shlex.split(target)]
+
+    @staticmethod
+    def _features(value) -> list[str]:
+        """Return feature names from a list, or from a string separated by commas or spaces."""
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return value.replace(',', ' ').split()
+        return [str(item) for item in value]
+
+    @classmethod
+    def install_args(cls, target_mgr: dict, crates: list[str], *, force: bool = False) -> list[str]:
+        """Return the ``cargo install`` arguments for ``crates`` with the options of entry ``target_mgr``."""
+        args = ['install']
+        if target_mgr.get('locked', True):
+            args.append('--locked')
+        features = cls._features(target_mgr.get('features'))
+        if features:
+            args += ['--features', ','.join(features)]
+        if target_mgr.get('no_default_features'):
+            args.append('--no-default-features')
+        if target_mgr.get('git'):
+            args += ['--git', target_mgr['git']]
+            for ref in cls.GIT_REFS:
+                if target_mgr.get(ref):
+                    args += [f'--{ref}', target_mgr[ref]]
+        if force:
+            args.append('--force')
+        return args + list(crates)
+
+    @classmethod
+    def versioned_target(cls, candidate: str, version: str) -> str:
+        """Return ``CRATE@VERSION``; ``candidate`` must name a single crate."""
+        return f"{cls._single_package(candidate)}@{version}"
+
+    @classmethod
+    def install(cls, *targets) -> None:
+        """Install crates with the default options (``cargo install --locked``); used by script actions."""
+        crates = cls._crates(*targets)
+        if crates:
+            cls._run(cls.install_args({}, crates), trace=cls._install_trace(crates))
+
+    @classmethod
+    def install_target(
+        cls,
+        target_mgr: dict,
+        candidate: str,
+        force: bool = False,
+        version: str | None = None,
+        replace: bool = False,
+    ) -> None:
+        """Install the entry's crates; exactly ``version`` (``CRATE@VERSION``) when given.
+
+        ``force`` rebuilds an installed crate (``--force``). ``replace`` needs
+        nothing more: cargo replaces an installed crate requested at another
+        version, older ones included.
+
+        Raises:
+            ValueError: A version was requested for an entry with a Git
+                source, or for a candidate with more than one crate.
+        """
+        crates = cls._crates(candidate)
+        if version is not None:
+            reason = cls.exact_version_reason(target_mgr)
+            if reason is not None:
+                raise ValueError(f"[-] {reason}")
+            crates = [cls.versioned_target(candidate, version)]
+        cls._run(cls.install_args(target_mgr, crates, force=force), trace=cls._install_trace(crates))
+
+    @classmethod
+    def uninstall(cls, *targets) -> None:
+        """Remove the executables of each crate (``cargo uninstall CRATE...``)."""
+        crates = cls._crates(*targets)
+        if crates:
+            cls._run(['uninstall', *crates], trace=cls._uninstall_trace(crates))
+
+    @classmethod
+    def uninstall_target(cls, target_mgr: dict, candidate: str) -> None:
+        cls.uninstall(candidate)
+
+    @classmethod
+    def upgrade(cls, *targets) -> None:
+        """Install the newest version of each crate of ``targets`` over the installed one.
+
+        Raises:
+            NotImplementedError: No target was given; cargo cannot upgrade every crate at once.
+        """
+        crates = cls._crates(*targets)
+        if not crates:
+            raise NotImplementedError("cargo cannot upgrade every crate at once; name the crates to upgrade")
+        cls._run(cls.install_args({}, crates), trace=cls._upgrade_trace)
+
+    @classmethod
+    def prepare(cls, target_mgr: dict) -> None:
+        """Do nothing: cargo has no repositories or keys to add, and fetches its index itself."""
+
+    @classmethod
+    def cleanup(cls, target_mgr: dict, remove_repo: bool = False) -> None:
+        """Do nothing: cargo has no repositories to remove."""
+
+    # Installed-state detection
+
+    @classmethod
+    def parse_install_list(cls, output: str) -> set[str]:
+        """Return the crate names of ``cargo install --list`` output.
+
+        Each crate starts an unindented ``NAME vVERSION:`` line (with
+        `` (SOURCE)`` before the colon for Git and path installs), followed by
+        indented executable names. Empty output means no crates.
+
+        Raises:
+            ValueError: An unindented line is not a crate line.
+        """
+        names: set[str] = set()
+        for line in (output or '').splitlines():
+            if not line.strip() or line[0].isspace():
+                continue
+            match = cls.LIST_LINE.match(line.rstrip())
+            if match is None:
+                raise ValueError(f"[-] Unexpected 'cargo install --list' line: {line.strip()!r}")
+            names.add(match.group('name'))
+        return names
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> set[str]:
+        """Return the installed crate names, from one ``cargo install --list``."""
+        result = cls._run_read_args([cls.status().path or cls.NAME, 'install', '--list'])
+        return cls.parse_install_list(result.stdout)
+
+    @classmethod
+    def installed_in(cls, packages: set[str], target_mgr: dict, candidate: str) -> bool:
+        return cls._all_installed(packages, candidate)
+
+    @classmethod
+    def _query_installed_target(cls, target_mgr: dict, candidate: str) -> bool | None:
+        try:
+            return cls.installed_in(cls.read_installed(), target_mgr, candidate)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.debug(f"Unable to list the installed cargo crates: {exc}")
+            return None
+
+
+@dataclass(frozen=True)
 class InstallResult:
     """What a manager reports about a finished install.
 
@@ -4109,6 +4427,7 @@ MANAGERS = {
     'npm': Npm,
     'pip': Pip,
     'pipx': Pipx,
+    'cargo': Cargo,
     'gitnest': Gitnest,
 }
 

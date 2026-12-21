@@ -11,7 +11,7 @@ import subprocess
 from urllib.parse import urlsplit
 import yaml
 
-from .outcomes import BOOTSTRAP, DEPENDENCY, REQUESTED, AppResult, Outcome, RunResult
+from .outcomes import BOOTSTRAP, DEPENDENCY, DEPENDENT, REQUESTED, AppResult, Outcome, RunResult
 from .patterns import METADATA_TOKEN_PATTERN, AppPattern, parse_patterns
 from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, Status, VersionContext
 from .state import InstallRecord, OverrideStore, StateStore
@@ -186,7 +186,9 @@ class PlanEntry:
 
     Attributes:
         app: App to install or remove.
-        role: ``requested``, ``dependency``, or ``bootstrap``.
+        role: ``requested``, ``dependency``, ``bootstrap``, or ``dependent``
+            (uninstall plans: an app installed through a manager that a
+            provider later in the plan installs).
         request: Version to install (install plans only).
         method: Manager or custom installer chosen for the install, or the
             recorded method of an orphan.
@@ -197,6 +199,8 @@ class PlanEntry:
         installed_checked: Planning already found the app not installed.
         orphan: Install record of an orphan to remove (uninstall plans only).
         version_value: Value the method received, once the app ran.
+        dependents: For a provider in an uninstall plan, each dependent it
+            needs uninstalled first, mapped to the manager it was installed through.
     """
 
     app: 'App'
@@ -209,6 +213,7 @@ class PlanEntry:
     installed_checked: bool = False
     orphan: InstallRecord | None = None
     version_value: str | None = None
+    dependents: dict[str, str] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -224,6 +229,8 @@ class PlanEntry:
             text += ' [dep]'
         elif self.role == BOOTSTRAP:
             text += ' [bootstrap]'
+        elif self.role == DEPENDENT:
+            text += ' [dependent]'
         if self.switch is not None:
             direction = 'not comparable' if self.switch.direction == vs.UNKNOWN else self.switch.direction
             text += f" [{direction} {self.switch.recorded_label} -> {self.switch.requested_label}]"
@@ -234,12 +241,14 @@ class PlanEntry:
         return text
 
     def header_label(self) -> str:
-        """Return the plan-header form: ``pipx[dep]``, ``pyenv[bootstrap]``, ``nodejs@22[upgrade 20.18.0 -> 22]``."""
+        """Return the plan-header form: ``pipx[dep]``, ``pyenv[bootstrap]``, ``sd[dependent]``, ``nodejs@22[upgrade 20.18.0 -> 22]``."""
         marks = []
         if self.role == DEPENDENCY:
             marks.append('dep')
         elif self.role == BOOTSTRAP:
             marks.append('bootstrap')
+        elif self.role == DEPENDENT:
+            marks.append('dependent')
         if self.switch is not None:
             direction = 'not comparable' if self.switch.direction == vs.UNKNOWN else self.switch.direction
             marks.append(f"{direction} {self.switch.recorded_label} -> {self.switch.requested_label}")
@@ -283,10 +292,14 @@ class InstallPlan:
         entries: Apps to process, each after the apps it needs.
         results: Targets decided while planning (skipped or failed), with
             their reasons, in the order they were met.
+        warning: Lines of the provider uninstall warning, empty when the
+            plan has none; a plan with a warning is confirmed with no as the
+            default answer.
     """
 
     entries: list[PlanEntry] = field(default_factory=list)
     results: list[AppResult] = field(default_factory=list)
+    warning: list[str] = field(default_factory=list)
 
     def entry(self, name: str) -> PlanEntry | None:
         """Return the entry for app ``name``, or ``None``."""
@@ -316,9 +329,10 @@ class InstallPlan:
     def ready_event(self, *, uninstall: bool = False) -> 'session.PlanReady':
         """Return the :class:`aplet.session.PlanReady` event that announces this plan."""
         return session.PlanReady(
-            lines=tuple(self.describe_lines(uninstall=uninstall)),
+            lines=tuple(self.describe_lines(uninstall=uninstall) + self.warning),
             targets=tuple(entry.header_label() for entry in self.entries),
             names=tuple(entry.app.name for entry in self.entries),
+            warning=tuple(self.warning),
         )
 
     def describe_lines(self, *, uninstall: bool = False) -> list[str]:
@@ -589,7 +603,7 @@ class App:
     
     def add_manager(self, name: str, force: bool = False, **manager_data):
         """
-        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, apk, brew, choco, scoop, winget, flatpak, snap, npm, pip, pipx, gitnest
+        :param name: name of the manager. Must be one of: apt, pacman, yay, yum, dnf, zypper, apk, brew, choco, scoop, winget, flatpak, snap, npm, pip, pipx, cargo, gitnest
         :param manager_data: manager-specific configuration
         :param force: overwrite existing manager configuration
         """
@@ -1949,9 +1963,9 @@ class AppInventory:
             if version_name == LATEST:
                 return None
             manager = _get_managers().get(method)
-            if manager is not None and manager.SUPPORTS_VERSION:
-                return None
-            return f"'{method}' cannot install a specific version"
+            if manager is None:
+                return f"'{method}' cannot install a specific version"
+            return manager.exact_version_reason(app.managers[method])
         installer = app.installers.get(method)
         if installer is not None and not installer.uses_placeholder(ph.APP, 'version'):
             if version_name == app.default_version:
@@ -3337,6 +3351,8 @@ class AppInventory:
     def _blocked_reason(entry: 'PlanEntry', blocker: str, outcome: Outcome | None) -> str:
         if entry.bootstrap is not None and entry.bootstrap.provider.name == blocker:
             return f"the '{entry.bootstrap.manager}' manager could not be installed"
+        if blocker in entry.dependents:
+            return f"'{blocker}' is still installed through '{entry.dependents[blocker]}'"
         what = 'failed' if outcome == Outcome.FAILED else 'did not run'
         return f"needs '{blocker}', which {what}"
 
@@ -3483,7 +3499,10 @@ class AppInventory:
         installed end up in :attr:`InstallPlan.results` with their reason. An
         orphan whose recorded layer still defines it but excludes it is
         planned as a normal entry with that excluded definition, so its
-        custom uninstaller can run.
+        custom uninstaller can run. Apps installed through a package manager
+        that a planned app provides are planned before it as dependents, and
+        the plan gets the provider uninstall warning (see
+        :meth:`_add_dependents`).
         """
         plan = InstallPlan()
         for target in self._flatten_targets(targets):
@@ -3511,7 +3530,120 @@ class AppInventory:
                 plan.decide(app.name, Outcome.SKIPPED, 'not installed')
                 continue
             plan.add(PlanEntry(app=app, role=REQUESTED))
+        self._add_dependents(plan)
         return plan
+
+    def _add_dependents(self, plan: 'InstallPlan') -> None:
+        """Plan, before each provider of a package manager, the apps recorded as installed through that manager.
+
+        Dependents are followed transitively (a dependent that provides a
+        manager brings the apps recorded through it), orphans included; apps
+        recorded through a custom installer are not dependents. Each app
+        appears once, and an app the user named keeps the role
+        ``requested``. The provider ``needs`` its dependents, so it runs only
+        after they are uninstalled. ``plan.warning`` gets the provider
+        uninstall warning of each provider that has dependents or whose
+        manager holds packages no app is recorded through.
+        """
+        records = [record for record in self._state.records().values() if record.installed and record.via_manager]
+        by_name = {entry.app.name: entry for entry in plan.entries}
+        ordered: list[PlanEntry] = []
+        placed: set[str] = set()
+        warning: list[str] = []
+
+        def visit(entry: PlanEntry, stack: frozenset[str]) -> None:
+            name = entry.app.name
+            if name in placed:
+                return
+            stack = stack | {name}
+            for manager_name in self._provided_managers(entry):
+                dependents = [record for record in records if record.method == manager_name and record.name != name]
+                warning.extend(self._provider_warning(name, manager_name, dependents, records))
+                for record in dependents:
+                    if record.name in stack:
+                        continue
+                    dependent = by_name.get(record.name)
+                    if dependent is None:
+                        dependent = self._dependent_entry(record)
+                        if dependent is None:
+                            continue
+                        by_name[record.name] = dependent
+                    entry.dependents[record.name] = manager_name
+                    if record.name not in entry.needs:
+                        entry.needs.append(record.name)
+                    visit(dependent, stack)
+            placed.add(name)
+            ordered.append(entry)
+
+        for entry in list(plan.entries):
+            visit(entry, frozenset())
+        plan.entries[:] = ordered
+        plan.warning = warning
+
+    def _provided_managers(self, entry: 'PlanEntry') -> list[str]:
+        """Return the package managers whose provider is the app of ``entry`` (none for an orphan)."""
+        if entry.orphan is not None:
+            return []
+        provided = []
+        for manager_name in _get_managers():
+            provider = self.manager_provider(manager_name)
+            if provider is not None and provider.name == entry.app.name:
+                provided.append(manager_name)
+        return provided
+
+    def _dependent_entry(self, record: InstallRecord) -> 'PlanEntry | None':
+        """Return the uninstall entry of the dependent ``record``: its definition, else its orphan record."""
+        app = self.get_app(record.name)
+        if app is not None:
+            return PlanEntry(app=app, role=DEPENDENT)
+        orphan = self.get_orphan(record.name)
+        if orphan is None:
+            return None
+        definition = self.excluded_definition(orphan.name, orphan.source)
+        if definition is not None:
+            return PlanEntry(app=definition, role=DEPENDENT)
+        return PlanEntry(app=App(orphan.name), role=DEPENDENT, method=orphan.method, orphan=orphan)
+
+    def _provider_warning(
+        self, provider: str, manager_name: str, dependents: list[InstallRecord], records: list[InstallRecord]
+    ) -> list[str]:
+        """Return the warning lines for uninstalling ``provider``, which provides ``manager_name``.
+
+        Empty when no app is recorded through the manager and the manager
+        holds no other package.
+        """
+        unmanaged = self._unmanaged_packages(manager_name, records)
+        if not dependents and not unmanaged:
+            return []
+        lines = [f"Uninstalling '{provider}' removes the '{manager_name}' manager. This cannot be undone."]
+        if dependents:
+            names = ', '.join(
+                record.name + (' (orphaned)' if self.get_orphan(record.name) is not None else '') for record in dependents
+            )
+            lines.append(f"  Uninstalled first, through {manager_name}: {names}")
+        if unmanaged:
+            lines.append(f"  Also installed through {manager_name}, not managed by Aplet: {', '.join(unmanaged)}")
+            lines.append(f"  Aplet leaves them as they are; they may stop working or be deleted with '{provider}'.")
+        return lines
+
+    def _unmanaged_packages(self, manager_name: str, records: list[InstallRecord]) -> list[str]:
+        """Return the packages ``manager_name`` reports installed that no app is recorded through it, sorted.
+
+        Empty when the manager is unavailable or cannot list its packages.
+        """
+        from .managers import DetectionCache
+
+        manager = _get_managers().get(manager_name)
+        if manager is None or not manager.available_on_host():
+            return []
+        packages = DetectionCache.packages(manager)
+        if not isinstance(packages, (set, frozenset)):
+            return []
+        known: set[str] = set()
+        for record in records:
+            if record.method == manager_name:
+                known.update(shlex.split(record.package or record.name))
+        return sorted(package for package in packages if isinstance(package, str) and package not in known)
 
     def uninstall(
         self,

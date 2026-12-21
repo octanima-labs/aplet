@@ -66,11 +66,14 @@ class PlanReady(Event):
         targets: Planned apps as shown in the plan header, such as
             ``pipx[dep]`` or ``nodejs@22[upgrade 20.18.0 -> 22]``.
         names: App names of the planned apps, in plan order.
+        warning: Lines of the provider uninstall warning, shown before the
+            confirmation; empty when the plan has none.
     """
 
     lines: tuple[str, ...]
     targets: tuple[str, ...] = ()
     names: tuple[str, ...] = ()
+    warning: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

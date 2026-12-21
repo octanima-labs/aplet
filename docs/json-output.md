@@ -60,7 +60,7 @@ aplet install --yes --json nodejs httpie
 | `name` | App name, or the target as typed when no inventory defines it. |
 | `outcome` | `success`, `incomplete`, `failed`, `skipped`, or `not run` (see [Results and exit status](cli.md#results-and-exit-status)). |
 | `reason` | One-line explanation without the app name, such as `already installed via 'pacman'` or `needs 'pipx', which failed`; `null` for `success`. |
-| `role` | `requested`, `dependency`, or `bootstrap` (provider of a missing package manager). |
+| `role` | `requested`, `dependency`, `bootstrap` (provider of a missing package manager), or `dependent` (uninstalled before the provider of its package manager). |
 | `method` | Manager or custom installer chosen, or `null`. |
 | `version` | `{"name": ..., "value": ...}` of the version installed or planned, or `null`. |
 | `commands` | For `success` and `incomplete`: the executables the app provides (see [`commands`](inventory.md#app-fields)). |

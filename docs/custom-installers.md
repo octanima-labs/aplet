@@ -51,7 +51,7 @@ Custom installer actions currently support:
 
 - `cmd`: runs shell commands, either as a list of independent steps or as one script (see [Command Actions](#command-actions)).
 - `patch_file`: patches a file using an Aplet-managed tagged block (see [Managed File Blocks](#managed-file-blocks)).
-- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `apk`, `brew`, `choco`, `scoop`, `winget`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `gitnest`. A `winget` action takes exact WinGet package IDs and installs each from the `winget` source. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository.
+- Any implemented package manager key: `apt`, `pacman`, `yay`, `yum`, `dnf`, `zypper`, `apk`, `brew`, `choco`, `scoop`, `winget`, `flatpak`, `snap`, `npm`, `pip`, `pipx`, `cargo`, `gitnest`. A `winget` action takes exact WinGet package IDs and installs each from the `winget` source. A `gitnest` action takes gitnest release targets (`PROVIDER/OWNER/REPO[/-/TAG][/SELECTOR]`) and installs them without launchers; in uninstallers it takes `PROVIDER/OWNER/REPO` and removes every gitnest record of that repository. A `cargo` action takes crate names and installs them with `cargo install --locked`.
 
 Package-manager actions accept either a space-separated string or a list of package names. Both forms install the same packages:
 

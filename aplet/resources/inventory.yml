@@ -247,6 +247,92 @@ apps:
         - cmd:
           - "irm https://community.chocolatey.org/install.ps1|iex"
         - choco: nodejs-lts
+  rustup:
+    description: Rust toolchain installer, with the rustc compiler and the cargo package manager.
+    homepage: https://rustup.rs
+    commands: [rustup, cargo, rustc]
+    provides:
+    - cargo
+    category: [development, rust, runtimes]
+    tags: [rust, cli, runtime]
+    # The stable toolchain from the official installer on every platform:
+    # distribution packages of cargo are often too old for current crates.
+    # rustup installs without a C linker, but cargo needs one to build any
+    # crate, so each installer installs it first.
+    installers:
+      ubuntu_debian_kali:
+        - apt: gcc libc6-dev curl ca-certificates
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      fedora_rhel_centos:
+        - dnf: gcc
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      opensuse:
+        - zypper: gcc
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      arch_manjaro:
+        - pacman: gcc
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      alpine:
+        - apk: gcc musl-dev curl
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      macos:
+        # 'xcode-select --install' only opens Apple's dialog and returns at once.
+        - cmd: |
+            if ! xcode-select -p >/dev/null 2>&1; then
+              xcode-select --install || true
+              echo "Finish installing the Xcode Command Line Tools in the dialog that opened, then rerun this command." >&2
+              exit 1
+            fi
+        - cmd: |
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile default
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" --version
+      win:
+        # Windows PowerShell does not stop on a failing program, so each exit code is checked.
+        - cmd: |
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $tools = if (Test-Path $vswhere) { & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+            if (-not $tools) {
+              winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --override "--quiet --wait --norestart --nocache --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+              if ($LASTEXITCODE -ne 0) { throw "Installing the Visual Studio 2022 Build Tools failed with exit code $LASTEXITCODE" }
+            }
+        - cmd: |
+            $installer = Join-Path $env:TEMP 'rustup-init.exe'
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' -OutFile $installer
+            & $installer -y --default-toolchain stable --profile default
+            if ($LASTEXITCODE -ne 0) { throw "rustup-init failed with exit code $LASTEXITCODE" }
+            Remove-Item $installer -ErrorAction SilentlyContinue
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+            & (Join-Path $cargoHome 'bin\rustup.exe') --version
+            if ($LASTEXITCODE -ne 0) { throw "rustup does not run after its install" }
+    # Removes rustup, the toolchains, and cargo's bin directory with every
+    # crate in it; the C toolchain stays.
+    uninstallers:
+      macos_linux:
+        - cmd: |
+            "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" self uninstall -y
+      win:
+        - cmd: |
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+            & (Join-Path $cargoHome 'bin\rustup.exe') self uninstall -y
+            if ($LASTEXITCODE -ne 0) { throw "rustup self uninstall failed with exit code $LASTEXITCODE" }
+    # rustup is installed but not on the PATH of this shell yet.
+    probes:
+      macos_linux:
+        - cmd: '[ -x "${CARGO_HOME:-$HOME/.cargo}/bin/rustup" ]'
+      win:
+        - cmd: |
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+            if (Test-Path (Join-Path $cargoHome 'bin\rustup.exe')) { exit 0 } else { exit 1 }
   yay:
     description: AUR helper and pacman wrapper for Arch Linux.
     homepage: https://github.com/Jguer/yay

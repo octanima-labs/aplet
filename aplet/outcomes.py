@@ -25,6 +25,7 @@ class Outcome(StrEnum):
 REQUESTED = 'requested'
 DEPENDENCY = 'dependency'
 BOOTSTRAP = 'bootstrap'
+DEPENDENT = 'dependent'
 
 COMPLETED = 'completed'
 FAILED = 'failed'
@@ -41,7 +42,7 @@ class AppResult:
         name: App name, or the target as typed when it names no app.
         outcome: How the app ended.
         reason: One-line explanation; ``None`` for ``success``.
-        role: ``requested``, ``dependency``, or ``bootstrap``.
+        role: ``requested``, ``dependency``, ``bootstrap``, or ``dependent``.
         method: Manager or custom installer used or chosen, when any.
         version_name: Version name installed or planned, when known.
         version_value: Value the method received, when known.

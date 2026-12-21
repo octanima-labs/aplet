@@ -26,7 +26,7 @@ Aplet combines several inventories into one catalog. From lowest to highest prio
 
 Every app from every layer is listed and installable by name. Dependencies can name apps from any layer.
 
-The bundled inventory covers common desktop apps, the package managers Aplet can bootstrap (`pyenv`, `pipx`, `gitnest`, `nodejs`), WinGet's PowerShell module (`winget-client`, which speeds up listings on Windows), and command-line tools such as `ripgrep`, `fd`, `bat`, `fzf`, `lazygit`, `neovim`, and `uv`. Its entries list the native managers first (distribution managers, `brew`, `winget`); [gitnest](package-managers.md#gitnest) installs the upstream release only where no native package is available. Run `aplet inv` to see every bundled app and the method Aplet would use on your host. Its source, [`aplet/resources/inventory.yml`](https://github.com/octanima-labs/aplet/blob/main/aplet/resources/inventory.yml), is a complete working example of this format.
+The bundled inventory covers common desktop apps, the package managers Aplet can bootstrap (`pyenv`, `pipx`, `gitnest`, `nodejs`, `rustup`), WinGet's PowerShell module (`winget-client`, which speeds up listings on Windows), and command-line tools such as `ripgrep`, `fd`, `bat`, `fzf`, `lazygit`, `neovim`, and `uv`. Its entries list the native managers first (distribution managers, `brew`, `winget`); [gitnest](package-managers.md#gitnest) installs the upstream release only where no native package is available. Run `aplet inv` to see every bundled app and the method Aplet would use on your host. Its source, [`aplet/resources/inventory.yml`](https://github.com/octanima-labs/aplet/blob/main/aplet/resources/inventory.yml), is a complete working example of this format.
 
 When several layers define the same app name, Aplet uses the **whole entry** from the highest-priority layer; no field of a lower entry is merged in. `aplet inv list --details` (with `--all` for apps that are not installed) shows the layer that defines each app (`source`) and the layers it hides (`overrides`).
 
@@ -124,8 +124,8 @@ Which methods can install a version:
 |---|---|---|---|
 | Custom installer using `{{app:version}}` | yes | yes | no |
 | Custom installer without `{{app:version}}` | only when it is the default | only when it is the default | no |
-| apt, dnf, yum, zypper, choco, winget, npm, pip, pipx, gitnest | yes | yes | yes, passed unchanged |
-| pacman, yay, apk, brew, scoop, flatpak, snap | yes | no | no |
+| apt, dnf, yum, zypper, choco, winget, npm, pip, pipx, cargo, gitnest | yes | yes | yes, passed unchanged |
+| pacman, yay, apk, brew, scoop, flatpak, snap, cargo with a `git` source | yes | no | no |
 
 An installer that never uses `{{app:version}}` installs the same thing whatever you ask for, so Aplet uses it only for the default version. Aplet picks the first method in preference order that can install the requested version, skipping the others. When none can, it installs nothing for that app and reports the declared versions and why each method was skipped. `managers.<manager>.versions` on a manager that cannot install versions accepts only `latest`.
 
@@ -320,9 +320,14 @@ apps:
     installers:
       macos_linux:
         - cmd: ...
+  rustup:
+    provides:
+      - cargo
 ```
 
 `provides` takes names of managers Aplet supports; any other value makes the entry invalid. When an app is named like the manager, it is the provider and `provides` declarations of other apps are ignored. Otherwise the single app that lists the manager is the provider. When several apps list it, none is used, and Aplet warns about the clash on each run: keep `provides` in one app, or name one app like the manager.
+
+Uninstalling a provider first uninstalls the apps recorded as installed through the managers it provides; see [Uninstalling a provider](package-managers.md#uninstalling-a-provider).
 
 ## Classification
 
