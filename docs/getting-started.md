@@ -184,3 +184,5 @@ The `apk` manager serves Alpine Linux and the distributions built on its package
   Inventory scripts written with `sudo` work unchanged. As root, for example in a container, neither tool is needed.
 
 apk installs only the `latest` version of an app, and an `apk` inventory entry cannot declare `repo` or `gpg`; see [](package-managers.md).
+
+Alpine uses the musl C library, and `aplet info` shows `musl` among the install tokens. Installers that download programs built only for glibc are keyed `glibc` and skipped on musl hosts: an app with no other method for the host, such as `android-cli`, is reported as having no install method for this host, and nothing is installed for it. See [C Library Tokens](custom-installers.md#c-library-tokens).

@@ -126,6 +126,7 @@ def _platform_section() -> dict:
     return {
         'install_tokens': sorted(ut.Platform.host_install_tokens()),
         'os_release': os_release,
+        'libc': ut.Platform.host_libc(),
     }
 
 
@@ -276,7 +277,9 @@ def collect_info(include_versions: bool = False) -> dict:
         tool Aplet elevates with (``sudo`` or ``doas``, see
         :func:`aplet.elevation.tool`), ``None`` as root, on Windows, or when
         neither is available; ``system.privileges.sudo`` says whether ``sudo``
-        is installed.
+        is installed. ``platform.libc`` is the C library of a Linux host
+        (``glibc`` or ``musl``, see :meth:`aplet.utils.Platform.host_libc`),
+        ``None`` when unknown or on other systems.
     """
     config_status = _safe('config', lambda: {'status': _config_status()}, {'status': 'invalid'})['status']
     return {
@@ -286,7 +289,7 @@ def collect_info(include_versions: bool = False) -> dict:
             'python': {'version': None, 'executable': None, 'virtualenv': None, 'bundled': None},
             'privileges': {'admin': None, 'sudo': None, 'elevation': None},
         }),
-        'platform': _safe('platform', _platform_section, {'install_tokens': [], 'os_release': None}),
+        'platform': _safe('platform', _platform_section, {'install_tokens': [], 'os_release': None, 'libc': None}),
         'package_managers': _safe(
             'package_managers',
             package_managers_report,
@@ -368,6 +371,8 @@ def _platform_rows(platform_info: dict) -> list[tuple[str, str]]:
             for value in ids
         ]
         rows.append(('Distro IDs', ', '.join(labels) or UNKNOWN))
+        # Only Linux hosts have OS release data, and a C library token to match.
+        rows.append(('C library', _value(platform_info.get('libc'))))
     return rows
 
 

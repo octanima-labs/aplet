@@ -93,6 +93,22 @@ def elevation_tools(modules, monkeypatch):
     return pin
 
 
+@pytest.fixture
+def host_libc(modules, monkeypatch):
+    """Return ``pin(libc)``, which sets the C library Aplet sees on a Linux host.
+
+    ``libc`` is ``'glibc'``, ``'musl'``, or ``None`` (unknown). ``pin`` sets
+    the remembered :meth:`aplet.utils.Platform.host_libc` answer; non-Linux
+    hosts still get ``None``. Pin the platform with :func:`fake_platform`.
+    """
+    platform_class = modules.utils.Platform
+
+    def pin(libc: str | None) -> None:
+        monkeypatch.setattr(platform_class, '_libc', (libc,))
+
+    return pin
+
+
 def _missing_killpg(pid, sig):
     raise AssertionError('os.killpg reached on a host that has no process groups; patch it in the test')
 
@@ -242,8 +258,9 @@ def modules(restore_aplet_bindings, monkeypatch, tmp_path):
     gives them the bindings of a fresh import first. Then ``HOME`` and the
     config directories point inside ``tmp_path``, the configuration is
     reloaded, the state file moves to ``tmp_path``, the user inventory is the
-    only (empty) layer, gitnest and apk count as absent, and ``cli.INVENTORY`` holds
-    that inventory.
+    only (empty) layer, gitnest and apk count as absent, the host's C library
+    is unknown (see :func:`host_libc`), and ``cli.INVENTORY`` holds that
+    inventory.
     """
     repo_root = Path(__file__).resolve().parents[1]
     monkeypatch.setenv('HOME', str(tmp_path))
@@ -256,6 +273,8 @@ def modules(restore_aplet_bindings, monkeypatch, tmp_path):
 
     utils = importlib.import_module('aplet.utils')
     utils.Config.load()
+    # The host's C library is unknown, whatever the real one is: tests that need one pin it (see `host_libc`).
+    utils.Platform._libc = (None,)
 
     state = importlib.import_module('aplet.state')
     state_path = tmp_path / 'state' / 'state.yml'

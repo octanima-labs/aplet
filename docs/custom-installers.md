@@ -8,8 +8,33 @@ Custom installer names are platform tokens joined with `_`, such as `linux`, `ub
 
 - `linux`, `macos`, and `win` (alias `windows`).
 - Linux distributions: `ubuntu`, `debian`, `kali`, `arch` (alias `archlinux`), `manjaro`, `fedora`, `rhel`, `centos`, `opensuse`, and `alpine`. Distribution tokens combine with each other (`alpine_arch`), but a key that mixes one with `linux` (`linux_alpine`) is invalid.
+- C libraries: `glibc` and `musl` (see [C Library Tokens](#c-library-tokens)). They follow the distribution-token rules: they combine with distribution and OS tokens (`glibc_macos`, `musl_arch`), but a key that mixes one with `linux` (`linux_glibc`) is invalid.
 
-On Linux, distro-specific installer matching is based primarily on distribution family compatibility from `ID_LIKE`, and only secondarily on exact distro `ID`. Downstream distros like EndeavourOS can therefore match `arch` installers, and postmarketOS (`ID_LIKE=alpine`) matches `alpine` ones. `aplet info` shows the tokens the host matches.
+A key applies on a host that matches any of its tokens. On Linux, distro-specific installer matching is based primarily on distribution family compatibility from `ID_LIKE`, and only secondarily on exact distro `ID`. Downstream distros like EndeavourOS can therefore match `arch` installers, and postmarketOS (`ID_LIKE=alpine`) matches `alpine` ones. `aplet info` shows the tokens the host matches.
+
+## C Library Tokens
+
+Every Linux host matches `linux`, whatever its C library. Most Linux distributions use glibc; Alpine, postmarketOS, Void Linux (musl variant), and Chimera use musl, and programs built for glibc do not start there. A Linux host also matches the token of its C library:
+
+| Token | Matches | Use it for |
+|---|---|---|
+| `linux` | Every Linux host | Steps that work on any C library: package-manager actions, scripts that build from source, upstream installers that pick a musl build on musl hosts |
+| `glibc` | Linux hosts whose system C library is glibc | Steps that download programs built only for glibc: prebuilt binaries, AppImages, installers that refuse musl |
+| `musl` | Linux hosts whose system C library is musl | Steps that need a musl build on any musl distribution, not only Alpine |
+
+Aplet tells the C library from the program interpreter of the system shell, `/bin/sh`: `ld-musl-*` means musl; `ld-linux*`, `ld64.so.*`, or `ld.so.*` means glibc. A Debian host with the musl tools installed still matches `glibc`. When the shell is statically linked, a glibc Python running Aplet still identifies glibc; otherwise, the C library is unknown and the host matches neither token: `glibc` steps are skipped there, and `linux` steps still apply. `aplet info` shows the C library it detected. macOS and Windows hosts match neither token.
+
+Key a step on `glibc` when it would install something that cannot run on musl. On a musl host, an app whose only methods for Linux are `glibc` steps has no install method there, so Aplet reports that instead of installing a program that does not start:
+
+```yaml
+apps:
+  notes:
+    installers:
+      alpine:                 # tried first: Alpine packages the app
+        - apk: notes
+      glibc_macos:            # the upstream builds need glibc on Linux
+        - cmd: curl -fsSL https://example.org/notes/install.sh | sh
+```
 
 ## Choosing a Hook
 

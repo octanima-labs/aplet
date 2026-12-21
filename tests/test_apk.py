@@ -314,21 +314,23 @@ class TestPlatformToken:
         {'ID': 'alpine'},
         {'ID': 'postmarketos', 'ID_LIKE': 'alpine'},
     ])
-    def test_alpine_and_derivatives_match(self, modules, monkeypatch, release):
+    def test_alpine_and_derivatives_match(self, modules, monkeypatch, host_libc, release):
         monkeypatch.setattr(modules.utils.Platform, 'os_release', classmethod(lambda cls: dict(release)))
+        host_libc('musl')
 
-        assert modules.utils.Platform.host_install_tokens() == {'linux', 'alpine'}
+        assert modules.utils.Platform.host_install_tokens() == {'linux', 'alpine', 'musl'}
 
-    def test_derivative_id_is_reported_as_not_recognized(self, modules, monkeypatch):
+    def test_derivative_id_is_reported_as_not_recognized(self, modules, monkeypatch, host_libc):
         from aplet import sysinfo
 
         monkeypatch.setattr(
             modules.utils.Platform, 'os_release', classmethod(lambda cls: {'ID': 'postmarketos', 'ID_LIKE': 'alpine'})
         )
+        host_libc('musl')
 
         section = sysinfo._platform_section()
 
-        assert section['install_tokens'] == ['alpine', 'linux']
+        assert section['install_tokens'] == ['alpine', 'linux', 'musl']
         assert section['os_release']['unrecognized'] == ['postmarketos']
 
 
@@ -438,9 +440,10 @@ class TestBundledInventory:
         return modules.inventory.AppInventory().load(path, strict=True)
 
     @pytest.fixture
-    def alpine(self, modules, monkeypatch):
-        """Pin an Alpine host where apk is the only usable manager."""
+    def alpine(self, modules, monkeypatch, host_libc):
+        """Pin an Alpine host (musl) where apk is the only usable manager."""
         usable(modules)
+        host_libc('musl')
         monkeypatch.setattr(modules.utils.Platform, 'os_release', classmethod(lambda cls: {'ID': 'alpine'}))
         monkeypatch.setattr(modules.utils.Platform, 'detect_package_managers', lambda *args, **kwargs: ['apk'])
 
@@ -456,7 +459,7 @@ class TestBundledInventory:
     def test_nodejs_installs_through_the_alpine_installer_first(self, inventory, alpine):
         nodejs = inventory.get_app('nodejs')
 
-        assert list(nodejs.installers)[:2] == ['alpine', 'macos_linux']
+        assert list(nodejs.installers)[:2] == ['alpine', 'glibc_macos']
         assert nodejs.installers['alpine'].to_data() == [{'apk': ['nodejs', 'npm']}]
         assert inventory._ordered_available_methods(nodejs)[0] == 'alpine'
         assert inventory.method_version_skip_reason(nodejs, 'alpine', 'lts') is None

@@ -194,6 +194,8 @@ apps:
 
 Prefer a manager entry plus an app post-install over a custom installer that only wraps a manager action and some commands: Aplet then records the manager, so `aplet uninstall` works without a custom uninstaller.
 
+Choose the platform key by what the step needs, not by where you tested it. Key on `linux` the steps that work on every Linux host, and on `glibc` the steps that download programs built only for glibc (prebuilt binaries, AppImages, installers that stop without glibc), so musl hosts such as Alpine report no method instead of installing a program that cannot start. Uninstallers and probes that only remove or look for files usually stay on `linux`. See [C Library Tokens](custom-installers.md#c-library-tokens).
+
 `aplet inv show APP` lists both levels on the `post_install` line, with manager hooks shown as `MANAGER/PLATFORM`.
 
 ## Install State

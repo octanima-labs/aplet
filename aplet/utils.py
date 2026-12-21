@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Literal
 
 import copy
 import json
@@ -10,6 +11,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -756,9 +758,62 @@ def _locale_encoding() -> str:
     return locale.getpreferredencoding(False) or 'utf-8'
 
 
+ELF_MAGIC = b'\x7fELF'
+ELF_PT_INTERP = 3
+# Offsets of e_phoff, e_phentsize/e_phnum, p_offset, and p_filesz, and the word format, per ELF class.
+_ELF_LAYOUT = {
+    1: {'phoff': 28, 'phsizes': 42, 'p_offset': 4, 'p_filesz': 16, 'word': 'I'},
+    2: {'phoff': 32, 'phsizes': 54, 'p_offset': 8, 'p_filesz': 32, 'word': 'Q'},
+}
+
+
+def elf_interpreter(data: bytes) -> str | None:
+    """Return the program interpreter (``PT_INTERP``) named by the ELF image at the start of ``data``.
+
+    Handles 32- and 64-bit images in either byte order. ``data`` may hold
+    only the beginning of a file, as long as it covers the ELF header, the
+    program headers, and the interpreter path.
+
+    Returns:
+        The interpreter path, such as ``/lib/ld-musl-x86_64.so.1``, or
+        ``None`` when ``data`` is not ELF, is truncated, or declares no
+        interpreter (a static executable).
+    """
+    if len(data) < 16 or data[:4] != ELF_MAGIC:
+        return None
+    layout = _ELF_LAYOUT.get(data[4])
+    order = {1: '<', 2: '>'}.get(data[5])
+    if layout is None or order is None:
+        return None
+    word = order + layout['word']
+    try:
+        (phoff,) = struct.unpack_from(word, data, layout['phoff'])
+        phentsize, phnum = struct.unpack_from(order + 'HH', data, layout['phsizes'])
+        for index in range(phnum):
+            header = phoff + index * phentsize
+            (p_type,) = struct.unpack_from(order + 'I', data, header)
+            if p_type != ELF_PT_INTERP:
+                continue
+            (offset,) = struct.unpack_from(word, data, header + layout['p_offset'])
+            (size,) = struct.unpack_from(word, data, header + layout['p_filesz'])
+            raw = data[offset:offset + size]
+            if size == 0 or len(raw) < size:
+                return None
+            return raw.split(b'\0', 1)[0].decode('utf-8', errors='replace') or None
+    except struct.error:
+        return None
+    return None
+
+
 class Platform:
     # (PATH, managers found on it) from the last detect_package_managers() scan.
     _detected_managers: tuple[str, tuple[str, ...]] | None = None
+    # (C library,) found by host_libc(); None until it first runs on Linux.
+    _libc: tuple[Literal['glibc', 'musl'] | None] | None = None
+    #: The shell whose ELF interpreter tells the system C library (see :meth:`host_libc`).
+    SYSTEM_SHELL = Path('/bin/sh')
+    #: Bytes of :attr:`SYSTEM_SHELL` read to find its interpreter.
+    ELF_PROBE_BYTES = 4096
     PACKAGE_MANAGERS = {
         'apt': 'Debian/Ubuntu/Kali',
         'dnf': 'Fedora/RHEL/CentOS',
@@ -793,9 +848,13 @@ class Platform:
         'opensuse',
         'kali',
         'alpine',
+        'glibc',
+        'musl',
         'macos',
         'win',
     }
+    #: C library tokens: a Linux host matches the one of its system C library.
+    LIBC_TOKENS = {'glibc', 'musl'}
     LINUX_DISTRO_TOKENS = {
         'ubuntu',
         'debian',
@@ -848,11 +907,28 @@ class Platform:
 
     @classmethod
     def installer_tokens(cls, name: str) -> list[str]:
+        """Return the platform tokens of an installer, uninstaller, post-install, or probe key.
+
+        The key is split on ``_`` and each token is normalized through
+        :attr:`INSTALLER_ALIASES`. Tokens combine with OR: the key applies on a
+        host that matches any of them (see :meth:`host_install_tokens`).
+        Distribution tokens (:attr:`LINUX_DISTRO_TOKENS`) and C library tokens
+        (:attr:`LIBC_TOKENS`) combine with each other and with OS tokens, as in
+        ``glibc_macos`` or ``musl_arch``, but not with ``linux``, which already
+        covers every Linux host.
+
+        Raises:
+            ValueError: The key is empty, has an unknown token, or mixes
+                ``linux`` with a distribution or C library token.
+        """
         tokens = [cls.normalize_installer_token(token) for token in name.split('_') if token]
         if not tokens:
             raise ValueError(f"[-] Invalid installer name '{name}'")
-        if 'linux' in tokens and any(token in cls.LINUX_DISTRO_TOKENS for token in tokens if token != 'linux'):
-            raise ValueError(f"[-] Installer '{name}' cannot mix 'linux' with Linux distro-specific tokens")
+        if 'linux' in tokens:
+            if any(token in cls.LINUX_DISTRO_TOKENS for token in tokens):
+                raise ValueError(f"[-] Installer '{name}' cannot mix 'linux' with Linux distro-specific tokens")
+            if any(token in cls.LIBC_TOKENS for token in tokens):
+                raise ValueError(f"[-] Installer '{name}' cannot mix 'linux' with C library tokens")
         return tokens
 
     @classmethod
@@ -928,17 +1004,69 @@ class Platform:
             os.environ['PATH'] = os.pathsep.join(entries)
         return added
 
+    @staticmethod
+    def libc_from_interpreter(interpreter: str) -> Literal['glibc', 'musl'] | None:
+        """Return the C library an ELF interpreter path belongs to, from its basename.
+
+        ``ld-musl-*`` is musl; ``ld-linux*``, ``ld64.so.*``, and ``ld.so.*``
+        are glibc. Any other name gives ``None``.
+        """
+        name = PurePosixPath(interpreter).name
+        if name.startswith('ld-musl-'):
+            return 'musl'
+        if name.startswith(('ld-linux', 'ld64.so.', 'ld.so.')):
+            return 'glibc'
+        return None
+
+    @classmethod
+    def host_libc(cls) -> Literal['glibc', 'musl'] | None:
+        """Return the system C library of a Linux host: ``'glibc'``, ``'musl'``, or ``None``.
+
+        The answer reflects the system, not the interpreter running Aplet,
+        and no command runs. It comes from the ELF interpreter of
+        :attr:`SYSTEM_SHELL` (symlinks followed; see
+        :meth:`libc_from_interpreter`). When the shell names no known
+        interpreter (static, unreadable, or not ELF), a working
+        ``os.confstr('CS_GNU_LIBC_VERSION')`` means glibc; otherwise the C
+        library is unknown (``None``). Non-Linux hosts always get ``None``.
+        The Linux answer is computed once per process.
+        """
+        if platform.system() != 'Linux':
+            return None
+        if cls._libc is None:
+            cls._libc = (cls._detect_libc(),)
+        return cls._libc[0]
+
+    @classmethod
+    def _detect_libc(cls) -> Literal['glibc', 'musl'] | None:
+        try:
+            with cls.SYSTEM_SHELL.open('rb') as shell:
+                interpreter = elf_interpreter(shell.read(cls.ELF_PROBE_BYTES))
+        except OSError:
+            interpreter = None
+        libc = cls.libc_from_interpreter(interpreter) if interpreter else None
+        if libc is not None:
+            return libc
+        try:
+            return 'glibc' if os.confstr('CS_GNU_LIBC_VERSION') else None
+        except (AttributeError, ValueError, OSError):
+            return None
+
     @classmethod
     def host_install_tokens(cls) -> set[str]:
         """Return the platform tokens this host matches for installer and probe keys.
 
-        On Linux the set always contains ``linux`` plus every recognized token
-        from the OS release ``ID`` and ``ID_LIKE`` fields; Windows yields
-        ``win`` and macOS ``macos``.
+        On Linux the set always contains ``linux``, every recognized token
+        from the OS release ``ID`` and ``ID_LIKE`` fields, and the C library
+        token (``glibc`` or ``musl``, see :meth:`host_libc`) when the C
+        library is known; Windows yields ``win`` and macOS ``macos``.
         """
         system = platform.system().lower()
         if system == 'linux':
             tokens = {'linux'}
+            libc = cls.host_libc()
+            if libc is not None:
+                tokens.add(libc)
             release_data = cls.os_release()
             id_like = release_data.get('ID_LIKE', '')
             for token in id_like.split():

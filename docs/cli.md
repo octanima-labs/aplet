@@ -405,7 +405,7 @@ aplet info --json
 `aplet info` reports how Aplet sees the host, so you can predict what `aplet install` will pick:
 
 - **System**: OS, distribution and release, kernel, architecture, WSL, the Python running Aplet (marked `bundled` when it is the standalone executable's own Python, which is never reported as a virtual environment), whether you run as root/administrator and have `sudo`, and, for a regular user on Linux or macOS, the [elevation tool](configuration.md#elevation) Aplet uses (`elevates with sudo`, `elevates with doas`, or `no sudo or doas`).
-- **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot.
+- **Platform matching**: the install tokens the host matches. These decide which inventory `installers:` and probe keys apply. On Linux, distribution IDs Aplet does not recognize are marked, so a derivative distribution (for example `endeavouros`, matched through `arch`) is easy to spot, and the C library row shows `glibc`, `musl`, or `unknown` (see [C Library Tokens](custom-installers.md#c-library-tokens)).
 - **Package managers**: every supported manager in your `PREFERENCE` order, whether it is available and where it was found, and the one Aplet uses by default. Managers found inside a virtual environment, or Windows binaries reached through WSL interop, are flagged.
 - **Aplet**: version, how Aplet was installed (`standalone` for the [standalone executable](getting-started.md#install), with its location, or `python` for a Python package), the config, user inventory, install state, and log locations, and the number of registered inventory sources.
 
@@ -422,8 +422,9 @@ System
   Privileges      user, elevates with sudo
 
 Platform matching
-  Install tokens  arch, linux
+  Install tokens  arch, glibc, linux
   Distro IDs      endeavouros (not recognized), arch
+  C library       glibc
 
 Package managers
   ✓ pacman    /usr/bin/pacman  default
@@ -443,7 +444,7 @@ Aplet
 
 `--versions` adds each available manager's version. It is off by default because it runs one command per manager.
 
-`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; `system.python.bundled` tells whether the standalone executable's own Python runs Aplet, `system.privileges.sudo` whether `sudo` is installed, `system.privileges.elevation` the elevation tool Aplet uses (`"sudo"`, `"doas"`, or `null` as root, on Windows, or without either), and `aplet.installation` is `standalone` or `python`, with `aplet.executable` the standalone executable's location (`null` for a Python package). Unknown values are `null`, and manager `version` keys appear only with `--versions`.
+`--json` prints the report in the [JSON envelope](json-output.md) on standard output; log messages go to standard error. Its `result` holds the sections `system`, `platform`, `package_managers`, and `aplet`; `system.python.bundled` tells whether the standalone executable's own Python runs Aplet, `system.privileges.sudo` whether `sudo` is installed, `system.privileges.elevation` the elevation tool Aplet uses (`"sudo"`, `"doas"`, or `null` as root, on Windows, or without either), `platform.libc` the C library of a Linux host (`"glibc"`, `"musl"`, or `null` when unknown or on other systems), and `aplet.installation` is `standalone` or `python`, with `aplet.executable` the standalone executable's location (`null` for a Python package). Unknown values are `null`, and manager `version` keys appear only with `--versions`.
 
 ```json
 {
@@ -453,7 +454,7 @@ Aplet
   "log": null,
   "result": {
     "system": {"os": "Linux", "distribution": "EndeavourOS", "architecture": "x86_64", "wsl": false, "...": "..."},
-    "platform": {"install_tokens": ["arch", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}},
+    "platform": {"install_tokens": ["arch", "glibc", "linux"], "os_release": {"id": "endeavouros", "id_like": ["arch"], "unrecognized": ["endeavouros"]}, "libc": "glibc"},
     "package_managers": {"default": "pacman", "managers": [{"name": "pacman", "available": true, "path": "/usr/bin/pacman"}]},
     "aplet": {"version": "0.1.0", "installation": "python", "executable": null, "config": {"path": "~/.config/aplet/config.yaml", "status": "ok"}, "logs": {"path": "~/.local/state/aplet/log", "exists": true}, "sources": 1}
   }

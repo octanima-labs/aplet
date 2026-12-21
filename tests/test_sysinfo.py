@@ -13,9 +13,10 @@ def sysinfo(modules):
 
 
 @pytest.fixture
-def linux_host(sysinfo, monkeypatch, fake_platform):
-    """Arch-based Linux host, regular user with sudo, outside WSL and venvs."""
+def linux_host(sysinfo, monkeypatch, fake_platform, host_libc):
+    """Arch-based glibc Linux host, regular user with sudo, outside WSL and venvs."""
     fake_platform('Linux')
+    host_libc('glibc')
     monkeypatch.setattr(sysinfo.platform, 'release', lambda: '6.18.65-1-lts')
     monkeypatch.setattr(sysinfo.platform, 'machine', lambda: 'x86_64')
     monkeypatch.setattr(
@@ -56,12 +57,37 @@ class TestSystemAndPlatform:
         assert system['wsl'] is False
         assert system['privileges'] == {'admin': False, 'sudo': True, 'elevation': 'sudo'}
         assert report['platform'] == {
-            'install_tokens': ['arch', 'linux'],
+            'install_tokens': ['arch', 'glibc', 'linux'],
             'os_release': {'id': 'endeavouros', 'id_like': ['arch'], 'unrecognized': ['endeavouros']},
+            'libc': 'glibc',
         }
         text = render(sysinfo, report)
         assert 'user, elevates with sudo' in text
         assert 'endeavouros (not recognized), arch' in text
+        assert 'Install tokens  arch, glibc, linux\n' in text
+        assert 'C library       glibc\n' in text
+        assert json.loads(json.dumps(report))['platform']['libc'] == 'glibc'
+
+    def test_musl_host(self, sysinfo, linux_host, monkeypatch, host_libc):
+        monkeypatch.setattr(sysinfo.platform, 'freedesktop_os_release', lambda: {'NAME': 'Alpine Linux', 'ID': 'alpine'})
+        host_libc('musl')
+
+        report = sysinfo.collect_info()
+
+        assert report['platform']['install_tokens'] == ['alpine', 'linux', 'musl']
+        assert report['platform']['libc'] == 'musl'
+        assert 'C library       musl\n' in render(sysinfo, report)
+        assert json.loads(json.dumps(report))['platform']['libc'] == 'musl'
+
+    def test_unknown_c_library(self, sysinfo, linux_host, host_libc):
+        host_libc(None)
+
+        report = sysinfo.collect_info()
+
+        assert report['platform']['install_tokens'] == ['arch', 'linux']
+        assert report['platform']['libc'] is None
+        assert 'C library       unknown\n' in render(sysinfo, report)
+        assert json.loads(json.dumps(report))['platform']['libc'] is None
 
     def test_root(self, sysinfo, linux_host, monkeypatch, fake_platform):
         fake_platform('Linux', euid=0)
@@ -120,7 +146,8 @@ class TestSystemAndPlatform:
 
         assert report['system']['distribution'] == 'macOS'
         assert report['system']['version'] == '15.1'
-        assert report['platform'] == {'install_tokens': ['macos'], 'os_release': None}
+        assert report['platform'] == {'install_tokens': ['macos'], 'os_release': None, 'libc': None}
+        assert 'C library' not in render(sysinfo, report)
 
     def test_windows(self, sysinfo, linux_host, monkeypatch, fake_platform):
         fake_platform('Windows')
@@ -131,6 +158,9 @@ class TestSystemAndPlatform:
         assert report['system']['distribution'] == 'Windows'
         assert report['system']['version'] == '11'
         assert report['platform']['install_tokens'] == ['win']
+        assert report['platform']['libc'] is None
+        assert json.loads(json.dumps(report))['platform']['libc'] is None
+        assert 'C library' not in render(sysinfo, report)
 
 
 class TestPackageManagers:
@@ -277,7 +307,7 @@ class TestRobustness:
         report = sysinfo.collect_info()
 
         assert report['system']['distribution'] is None
-        assert report['platform']['install_tokens'] == ['linux']
+        assert report['platform']['install_tokens'] == ['glibc', 'linux']
         assert 'Distribution    unknown' in render(sysinfo, report)
 
     def test_invalid_config(self, sysinfo, linux_host, monkeypatch):
@@ -301,5 +331,5 @@ class TestRobustness:
         report = sysinfo.collect_info()
 
         assert report['system']['os'] is None
-        assert report['platform']['install_tokens'] == ['arch', 'linux']
+        assert report['platform']['install_tokens'] == ['arch', 'glibc', 'linux']
         assert 'OS              unknown' in render(sysinfo, report)

@@ -361,7 +361,7 @@ class TestBundledInventories:
         fake_platform('Linux')
         monkeypatch.setattr(modules.runners.ut.Shell, 'run', lambda command, **kwargs: commands.append(command))
 
-        nodejs.installers['macos_linux'].run(
+        nodejs.installers['glibc_macos'].run(
             app_name='nodejs', manager_map={}, version=modules.runners.VersionContext('lts', 'lts/*')
         )
 

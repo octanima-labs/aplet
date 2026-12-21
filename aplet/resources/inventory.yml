@@ -227,10 +227,11 @@ apps:
       '20':
     managers:
     installers:
-      # Alpine's nodejs package is the LTS line; nvm's builds need glibc.
+      # Alpine's nodejs package is the LTS line; nvm's builds need glibc
+      # (nvm picks musl builds on Alpine only), so other musl hosts get no method.
       alpine:
         - apk: nodejs npm
-      macos_linux:
+      glibc_macos:
         - cmd: |
             export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
             if [ ! -s "$NVM_DIR/nvm.sh" ]; then
@@ -689,7 +690,8 @@ apps:
       flatpak:
         candidate: org.joplinapp.joplin
     installers:
-      linux:
+      # An AppImage, built for glibc.
+      glibc:
       - cmd:
         - 'wget -O - https://raw.githubusercontent.com/laurent22/joplin/dev/Joplin_install_and_update.sh | bash'
   opencode:
@@ -1081,7 +1083,8 @@ apps:
       winget:
         candidate: Google.AndroidCLI
     installers:
-      linux:
+      # The binary needs glibc; the uninstaller and probe work on any Linux.
+      glibc:
       - cmd: |
           set -o pipefail
           curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
@@ -1185,7 +1188,8 @@ apps:
         gpg: https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
         repo: 'Types: deb\nURIs: https://brave-browser-apt-release.s3.brave.com\nSuites: stable\nComponents: main\nArchitectures: amd64 arm64\nSigned-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg'
     installers:
-      linux:
+      # The script requires glibc 2.26 or later.
+      glibc:
         - cmd:
           - 'curl -fsS https://dl.brave.com/install.sh | sh'
   firefox:
