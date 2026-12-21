@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The bundled `opencode` app installs opencode 2 through npm, from `@opencode/cli`; the `opencode-ai` package stays on 1.x.
+- Aplet works on hosts without `bash`, such as stock Alpine Linux: shell commands and `cmd` scripts run through `/bin/sh` there, so `apk` is no longer reported as unusable and installs no longer fail.
 
 ## [0.1.0] - 2026-12-20
 

@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 import yaml
 
@@ -290,7 +292,52 @@ class TestPackageManagerActions:
         assert calls == [('base-devel', 'openssl'), ('base-devel', 'openssl')]
 
 
+WINDOWS_ONLY_KEYS = {'win', 'choco', 'scoop', 'winget'}
+"""Script keys (platform tokens or manager names) whose scripts run only on Windows."""
+
+
+def posix_cmd_steps(inventory):
+    """Yield ``(where, step)`` for every ``cmd`` step of ``inventory`` that runs on a POSIX host."""
+    for app in inventory.apps:
+        groups = [
+            ('installer', app.installers),
+            ('uninstaller', app.uninstallers),
+            ('post_install', app.post_install),
+            ('probe', {key: probe for key, probe in app.probes.items() if probe is not None}),
+            *((f'{manager} post_install', scripts) for manager, scripts in app.manager_post_install.items()),
+        ]
+        for kind, scripts in groups:
+            for key, script in scripts.items():
+                if set(key.lower().replace('windows', 'win').split('_')) <= WINDOWS_ONLY_KEYS:
+                    continue
+                for index, action in enumerate(script.actions, 1):
+                    if action.type != 'cmd':
+                        continue
+                    steps = [action.payload] if isinstance(action.payload, str) else action.payload
+                    for number, step in enumerate(steps, 1):
+                        yield f"{app.name} {kind} '{key}' action {index} step {number}", step
+
+
 class TestBundledInventories:
+    @posix_only
+    def test_bundled_posix_cmd_steps_parse_with_sh(self, modules):
+        path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
+        inventory = modules.inventory.AppInventory().load(path, strict=True)
+        steps = list(posix_cmd_steps(inventory))
+        assert steps, 'the bundled inventory declares no POSIX cmd steps'
+
+        failures = {}
+        for where, step in steps:
+            result = subprocess.run(
+                ['/bin/sh', '-n'],
+                input=modules.runners.Action.script_command(step),
+                capture_output=True, text=True, check=False,
+            )
+            if result.returncode != 0:
+                failures[where] = result.stderr.strip()
+
+        assert not failures, 'not valid POSIX sh:\n' + '\n'.join(f'  {where}: {why}' for where, why in failures.items())
+
     def test_bundled_inventory_loads_with_patch_file_mappings(self, modules):
         path = modules.repo_root.joinpath('aplet', 'resources', 'inventory.yml')
 

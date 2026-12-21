@@ -501,7 +501,11 @@ class _OutputReader:
 class Shell:
     @staticmethod
     def quote(value: str) -> str:
-        """Quote ``value`` as one argument for the shell :meth:`run` uses (bash, or PowerShell on Windows)."""
+        """Quote ``value`` as one argument for the shell :meth:`run` uses.
+
+        POSIX quoting serves both ``bash`` and ``/bin/sh``; Windows quoting
+        suits PowerShell.
+        """
         if platform.system() == 'Windows':
             return "'" + value.replace("'", "''") + "'"
         return shlex.quote(value)
@@ -517,7 +521,11 @@ class Shell:
 
     @staticmethod
     def run(cmd: str, **kwargs) -> subprocess.CompletedProcess:
-        """Run ``cmd`` in bash (PowerShell on Windows) and return its result.
+        """Run ``cmd`` in the host's shell and return its result.
+
+        On POSIX hosts the shell is ``bash`` when it is on the ``PATH``,
+        otherwise ``/bin/sh`` (stock Alpine Linux ships no ``bash``); it is
+        looked up on each call. On Windows it is PowerShell.
 
         The command is detached from the user's standard input (``input=``
         data is still delivered through a pipe), and both output streams are
@@ -547,7 +555,8 @@ class Shell:
         else:
             popen_args = cmd
             kwargs.setdefault('shell', True)
-            kwargs.setdefault('executable', 'bash')
+            if 'executable' not in kwargs:
+                kwargs['executable'] = 'bash' if shutil.which('bash') else '/bin/sh'
         return Shell.execute(popen_args, display=cmd, **kwargs)
 
     @staticmethod

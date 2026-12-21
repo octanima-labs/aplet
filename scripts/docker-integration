@@ -80,5 +80,5 @@ for target in "${TARGETS[@]}"; do
     -e APLET_TEST_MANAGER="$manager" \
     "${extra_env[@]}" \
     "$image" \
-    bash -lc 'python3 -m venv /tmp/venv && source /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration -o cache_dir=/tmp/pytest-cache'
+    sh -c 'python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration -o cache_dir=/tmp/pytest-cache'
 done

@@ -199,23 +199,66 @@ print('after')
 
         assert result.stdout == 'payload'
 
-    @pytest.mark.parametrize('system, popen_args', [
-        ('Linux', 'echo hi'),
-        ('Windows', ['powershell.exe', '-NoProfile', '-Command', 'echo hi']),
-    ])
-    def test_shell_run_uses_the_platform_shell(self, modules, monkeypatch, fake_platform, system, popen_args):
+    @staticmethod
+    def shell_path(monkeypatch, tmp_path, *, bash: bool) -> None:
+        """Make ``PATH`` a directory that holds a ``bash`` stub only when ``bash`` is true."""
+        directory = tmp_path.joinpath('bin')
+        directory.mkdir()
+        if bash:
+            stub = directory.joinpath('bash.exe' if sys.platform == 'win32' else 'bash')
+            stub.write_text('')
+            stub.chmod(0o755)
+        monkeypatch.setenv('PATH', str(directory))
+
+    @staticmethod
+    def recorded_shell_run(modules, monkeypatch, cmd='echo hi', **kwargs):
         calls = []
-        monkeypatch.setattr(modules.utils.Shell, 'execute', lambda args, **kwargs: calls.append((args, kwargs)))
-        fake_platform(system)
+        monkeypatch.setattr(modules.utils.Shell, 'execute', lambda args, **kw: calls.append((args, kw)))
+        modules.utils.Shell.run(cmd, **kwargs)
+        return calls[0]
 
-        modules.utils.Shell.run('echo hi')
+    @pytest.mark.parametrize('bash, executable', [(True, 'bash'), (False, '/bin/sh')])
+    def test_shell_run_uses_bash_or_sh_on_posix(self, modules, monkeypatch, tmp_path, fake_platform, bash, executable):
+        fake_platform('Linux')
+        self.shell_path(monkeypatch, tmp_path, bash=bash)
 
-        assert calls[0][0] == popen_args
-        assert calls[0][1]['display'] == 'echo hi'
-        if system == 'Linux':
-            assert (calls[0][1]['shell'], calls[0][1]['executable']) == (True, 'bash')
-        else:
-            assert 'shell' not in calls[0][1]
+        popen_args, kwargs = self.recorded_shell_run(modules, monkeypatch)
+
+        assert popen_args == 'echo hi'
+        assert kwargs['display'] == 'echo hi'
+        assert (kwargs['shell'], kwargs['executable']) == (True, executable)
+
+    def test_shell_run_looks_for_bash_on_each_call(self, modules, monkeypatch, tmp_path, fake_platform):
+        fake_platform('Linux')
+        self.shell_path(monkeypatch, tmp_path, bash=False)
+        first = self.recorded_shell_run(modules, monkeypatch)[1]['executable']
+        stub = tmp_path.joinpath('bin', 'bash.exe' if sys.platform == 'win32' else 'bash')
+        stub.write_text('')
+        stub.chmod(0o755)
+
+        second = self.recorded_shell_run(modules, monkeypatch)[1]['executable']
+
+        assert (first, second) == ('/bin/sh', 'bash')
+
+    @pytest.mark.parametrize('bash', [True, False])
+    def test_shell_run_keeps_a_caller_executable(self, modules, monkeypatch, tmp_path, fake_platform, bash):
+        fake_platform('Linux')
+        self.shell_path(monkeypatch, tmp_path, bash=bash)
+
+        _, kwargs = self.recorded_shell_run(modules, monkeypatch, executable='/usr/bin/zsh')
+
+        assert kwargs['executable'] == '/usr/bin/zsh'
+
+    @pytest.mark.parametrize('bash', [True, False])
+    def test_shell_run_uses_powershell_on_windows(self, modules, monkeypatch, tmp_path, fake_platform, bash):
+        fake_platform('Windows')
+        self.shell_path(monkeypatch, tmp_path, bash=bash)
+
+        popen_args, kwargs = self.recorded_shell_run(modules, monkeypatch)
+
+        assert popen_args == ['powershell.exe', '-NoProfile', '-Command', 'echo hi']
+        assert kwargs['display'] == 'echo hi'
+        assert 'shell' not in kwargs and 'executable' not in kwargs
 
     def test_commands_see_the_user_environment_without_the_launcher_marker(self, modules, monkeypatch, tmp_path):
         executable = tmp_path.joinpath('aplet')

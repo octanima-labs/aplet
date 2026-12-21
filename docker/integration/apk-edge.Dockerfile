@@ -2,7 +2,6 @@
 FROM alpine:edge
 
 RUN apk add --no-cache \
-      bash \
       ca-certificates \
       git \
       py3-pip \

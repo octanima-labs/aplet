@@ -143,13 +143,13 @@ To stop at the first failing command, Aplet prepends a stop-on-failure preamble 
 - Unix-like systems: `set -e`. Commands in `if`/`while` conditions, commands on the left side of `&&`/`||`, and all but the last command of a pipeline do not stop the script. This matches the list form, where `curl … | bash` only fails when the last command fails. Add `set -o pipefail` at the top of your script if you need stricter behavior.
 - Windows: `$ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true`. Under Windows PowerShell 5.1, a native executable (`.exe`) that exits with an error does not stop the script; only failing cmdlets do. PowerShell 7.3 or later also stops on failing native executables. On Windows PowerShell 5.1, use the list form when each native command must be checked.
 
-On Unix-like systems Aplet runs `cmd` actions through `bash`. On Windows Aplet runs them through PowerShell.
+On Unix-like systems Aplet runs `cmd` actions through `bash`, or through `/bin/sh` where `bash` is not installed (stock Alpine Linux ships only BusyBox `sh`). On Windows Aplet runs them through PowerShell. Write scripts meant for hosts without `bash` in POSIX shell: `[ … ]` instead of `[[ … ]]`, `.` instead of `source`, no arrays. The bundled inventory's scripts are POSIX shell. An installer that pipes into `bash` (`curl … | bash`) still needs `bash` on the host; that is the upstream script's requirement.
 
 ## Install Destination
 
 Manager post-install scripts (`managers.<manager>.post_install`) run after that manager installs the app, and can use `{{install:destination}}`: the directory the manager put the app in. Today only the [`gitnest` manager](package-managers.md#gitnest) reports one (the release directory gitnest installed or extracted into); `.deb`/`.rpm` packages installed through gitnest have none.
 
-In `cmd` steps the path is passed as one shell argument, quoted when it contains spaces or other characters the shell would interpret (bash, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
+In `cmd` steps the path is passed as one shell argument, quoted when it contains spaces or other characters the shell would interpret (`bash` or `sh`, or PowerShell on Windows); in `patch_file` content it is inserted as is. This builds an app from its release source archive:
 
 ```yaml
 apps:
@@ -178,7 +178,7 @@ The placeholder is accepted only in manager post-install scripts. An app-level `
 | `{{app:name}}` | The app name | Every script: installers, uninstallers, post-install scripts, probes |
 | `{{app:version}}` | The version value the installing method received | Custom installers, manager and app post-install scripts |
 
-Values follow the same quoting as `{{install:destination}}`: in `cmd` steps they are quoted only when they contain characters the shell would interpret (`lts/*` becomes `'lts/*'`), and in `patch_file` content they are inserted as is. Keep `{{app:version}}` outside quoted strings in your commands, so a quoted value stays valid in bash and PowerShell.
+Values follow the same quoting as `{{install:destination}}`: in `cmd` steps they are quoted only when they contain characters the shell would interpret (`lts/*` becomes `'lts/*'`), and in `patch_file` content they are inserted as is. Keep `{{app:version}}` outside quoted strings in your commands, so a quoted value stays valid in `bash`, `sh`, and PowerShell.
 
 One installer can then serve every version the app [declares](inventory.md#versions):
 

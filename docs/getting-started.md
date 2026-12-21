@@ -175,6 +175,7 @@ The `apk` manager serves Alpine Linux and the distributions built on its package
   pipx ensurepath
   ```
 
+- **No `bash`**: Aplet runs its commands and inventory scripts through BusyBox `sh` where `bash` is missing. Only apps whose upstream installer pipes into `bash` need it.
 - **The community repository** for most bundled apps (`pipx` included). Alpine containers enable it; on an installed system, uncomment its line in `/etc/apk/repositories` and run `apk update`.
 - **`doas` or `sudo` for a regular user**: Aplet runs apk through `sudo` when it is installed, otherwise through `doas`, unless it runs as root (see [Elevation](configuration.md#elevation)). With `doas` (`apk add doas`), allow the `wheel` group with a `persist` rule, so the password is asked once per run, and add your user to `wheel`. As root, replacing `alice` with your user name:
 

@@ -1,4 +1,4 @@
-"""apk against a real Alpine container: bundled package names and detection without root.
+"""apk against a real Alpine container: commands without bash, bundled package names, and detection without root.
 
 Runs only in the ``apk`` and ``apk-edge`` targets of ``scripts/docker-integration``;
 the weekly ``apk-drift`` workflow runs it to catch apk-tools output changes and
@@ -7,6 +7,7 @@ renamed or dropped Alpine packages.
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +39,15 @@ def bundled_apk_targets() -> dict[str, str]:
                     if action.type == 'apk':
                         targets[f'{app.name} {kind} {script_name}#{index}'] = ' '.join(action.payload)
     return targets
+
+
+def test_stock_alpine_runs_commands_without_bash(real_manager):
+    from aplet import utils as ut
+    from aplet.managers import Apk
+
+    assert shutil.which('bash') is None, 'the apk images must be stock Alpine, without bash'
+    assert Apk.available_on_host(), Apk.unavailable_reason()
+    assert ut.Shell.run('set -e; echo ok').stdout.strip() == 'ok'
 
 
 def test_every_bundled_apk_candidate_resolves(real_manager):
