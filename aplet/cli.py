@@ -270,6 +270,14 @@ def _add_inventory_target_argument(parser: ArgumentParser) -> None:
     )
 
 
+def _add_no_legend_argument(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        '--no-legend',
+        action='store_true',
+        help='leave out the Legend panel that explains the markers shown (printed only in a terminal)',
+    )
+
+
 def _add_listing_arguments(parser: ArgumentParser) -> None:
     """Add the display options shared by ``inv list`` and ``inv search``."""
     view = parser.add_mutually_exclusive_group()
@@ -305,6 +313,7 @@ def _add_listing_arguments(parser: ArgumentParser) -> None:
         action='store_true',
         help='add the ICON column',
     )
+    _add_no_legend_argument(parser)
     parser.add_argument(
         '--json',
         action='store_true',
@@ -525,7 +534,7 @@ def cli_parser() -> ArgumentParser:
         '-a',
         '--all',
         action='store_true',
-        help='list every catalog app and add the INSTALLED column (✓)',
+        help='list every catalog app and add the status column (● installed, ○ not installed)',
     )
     inv_list_parser.add_argument(
         '--hidden',
@@ -541,7 +550,7 @@ def cli_parser() -> ArgumentParser:
         allow_abbrev=False,
         description=(
             'Search apps by partial name, category path prefix, or tags. Matches are '
-            'shown in the table of `aplet inventory list --all`, with the INSTALLED column.'
+            'shown in the table of `aplet inventory list --all`, with the status column.'
         ),
         epilog=(
             'Examples:\n'
@@ -616,6 +625,7 @@ def cli_parser() -> ArgumentParser:
     )
     inv_show_parser.add_argument('names', nargs='+', metavar='NAME', help='exact inventory app name(s)')
     inv_show_parser.add_argument('-i', '--icons', action='store_true', help="show each app's icon before its name")
+    _add_no_legend_argument(inv_show_parser)
     inv_show_parser.add_argument(
         '--json',
         action='store_true',
@@ -963,9 +973,9 @@ def _show_listing(
         console.print(listing.table(views, column_names))
     for note in notes:
         console.print(Text(note, style='yellow'))
-    legend = listing.legend(views, None if details else column_names)
+    legend = None if getattr(args, 'no_legend', False) else listing.legend(views, None if details else column_names)
     if legend:
-        console.print(Text(legend, style='dim'))
+        console.print(legend)
 
 
 def _wants_versions(args) -> bool:
@@ -1014,7 +1024,7 @@ def _handle_list(args) -> int:
             shown=len(views) + len(orphans), installed=installed, all_apps=all_apps, hidden=hidden,
         )
     column_names = listing.columns(
-        installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False), hidden=hidden,
+        status=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False), hidden=hidden,
         versions=getattr(args, 'installed_versions', False),
     )
     changed = [review.name for review in INVENTORY.override_reviews() if review.changed]
@@ -1026,7 +1036,7 @@ def _handle_list(args) -> int:
 
 
 def _handle_search(args) -> int:
-    """Show ``aplet inv search``: the matching apps, with the INSTALLED column."""
+    """Show ``aplet inv search``: the matching apps, with the status column."""
     command = 'inventory search'
     if args.name is None and args.category is None and args.tags is None:
         return _listing_error(args, command, 'Specify at least one search filter with --name, --category, or --tags')
@@ -1045,7 +1055,7 @@ def _handle_search(args) -> int:
         return 0
     header = listing.search_header(shown=len(views), installed=sum(view.installed for view in views))
     column_names = listing.columns(
-        installed=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags, versions=args.installed_versions,
+        status=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags, versions=args.installed_versions,
     )
     _show_listing(args, views, [], header=header, column_names=column_names)
     return 0
@@ -1094,14 +1104,14 @@ def _handle_show(args) -> int:
         status = 'failed' if missing else 'completed'
         jsonout.emit(jsonout.envelope('inventory show', status, listing.show_json(views, orphans, missing)))
     else:
-        _print_show_blocks(items, views)
+        _print_show_blocks(items, views, legend=not args.no_legend)
     for name, suggestions in missing.items():
         logger.error(_unknown_app_message(name, suggestions))
     return 1 if missing else 0
 
 
-def _print_show_blocks(items: list, views: list) -> None:
-    """Print the ``inv show`` blocks: with Rich and the legend in a terminal, plain text otherwise."""
+def _print_show_blocks(items: list, views: list, *, legend: bool = True) -> None:
+    """Print the ``inv show`` blocks: with Rich and (with ``legend``) the legend in a terminal, plain text otherwise."""
     blocks = [
         listing.detail_block(item, record=True) if isinstance(item, listing.AppView) else listing.orphan_block(item)
         for item in items
@@ -1116,9 +1126,9 @@ def _print_show_blocks(items: list, views: list) -> None:
         if index:
             console.print()
         console.print(block)
-    legend = listing.legend(views)
-    if legend:
-        console.print(Text(legend, style='dim'))
+    panel = listing.legend(views) if legend else None
+    if panel:
+        console.print(panel)
 
 
 def _unknown_app_message(name: str, suggestions: list[str]) -> str:

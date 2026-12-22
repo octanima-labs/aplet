@@ -56,7 +56,7 @@ async def settle(pilot, app, seconds=5.0):
 
 def make_app(modules, api, **kwargs):
     app_module = tui('app')
-    symbols = tui('symbols').Symbols(unicode=True)
+    symbols = importlib.import_module('aplet.symbols').Symbols(unicode=True)
     return app_module.AppletApp(api, symbols=symbols, **kwargs)
 
 
@@ -201,7 +201,7 @@ class TestModel:
 
 class TestSymbols:
     def test_ascii_fallback(self, modules):
-        symbols = tui('symbols')
+        symbols = importlib.import_module('aplet.symbols')
 
         assert not symbols.supports_unicode('ascii')
         assert symbols.supports_unicode('UTF-8')
@@ -210,7 +210,7 @@ class TestSymbols:
         assert plain.icon('🔧') == ''
 
     def test_icons_lose_the_variation_selector(self, modules):
-        assert tui('symbols').Symbols(unicode=True).icon('⚙️') == '⚙'
+        assert importlib.import_module('aplet.symbols').Symbols(unicode=True).icon('⚙️') == '⚙'
 
 
 class TestRowNames:

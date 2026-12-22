@@ -245,30 +245,36 @@ Listings combine apps from every inventory source and from your user inventory.
 ```text
 $ aplet inv list --all
 [*] Showing all 7 apps (3 installed)
-INSTALLED  NAME     METHOD
-✓          bat      pacman
-           docker   +yay
-✓          git      gitnest
-           pyenv    x:arch
-✓          nodejs   none
+    NAME    METHOD
+ ●  bat     pacman
+ ○  docker  +yay
+ ●  git     gitnest
+ ○  pyenv   x:arch
+ ●  nodejs  none
 [!] 1 orphaned app: neovim (installed from 'alice' via apt)
-x: custom installer or uninstaller   +: manager Aplet installs first
+╭─ Legend ────────────────────────────────╮
+│ ●       installed                       │
+│ ○       not installed                   │
+│ x:arch  custom installer or uninstaller │
+│ +yay    manager Aplet installs first    │
+╰─────────────────────────────────────────╯
 ```
 
 - `METHOD` is the method Aplet would use now: for an installed app, the one `aplet uninstall` would use (the method recorded at install time when known); otherwise the one `aplet install APP` would use, taking a pinned version into account. `none` means Aplet would use none, including when an uninstall would be refused because another inventory now defines the app.
-- `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A legend line explains the markers shown.
+- `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A `Legend` panel after the table explains the markers shown, each method marker with an example taken from the listing; `--no-legend` leaves it out.
 - Apps are sorted by name. Apps recorded as installed that no inventory defines anymore (orphaned) are named after the table.
 - [Hidden apps](#hiding-apps) are left out of the table, the counts, and the header. When the listing leaves some out, it ends with a note such as `[i] 2 installed apps are hidden (run 'aplet inv list --hidden')`.
 - Every piece of information is written as text or symbols; colors only reinforce it, so the output reads the same with `NO_COLOR`.
 
 | Option | Effect |
 |---|---|
-| `-a`, `--all` | List every catalog app and add the `INSTALLED` column (`✓`). |
+| `-a`, `--all` | List every catalog app and add the status column, without header: `●` installed, `○` not installed (`*` and `-` when the terminal encoding cannot show them). |
 | `-A`, `--all-methods` | Replace `METHOD` with `METHODS` (usable on this host, in preference order, starting with the method `METHOD` would show) and `UNAVAILABLE METHODS`. For an installed app they are uninstall methods. |
 | `-i`, `--icons` | Add the `ICON` column (see [icons](configuration.md#icons)). |
 | `-d`, `--details` | Show one block per app instead of the table. Cannot be combined with `--all-methods`. |
 | `-V`, `--installed-versions` | Add the `INSTALLED VERSION` column (see [Installed versions](#installed-versions)). |
 | `--hidden` | List only [hidden apps](#hiding-apps) (installed ones, or all with `--all`), with the `HIDDEN BY` column: the pattern that hides each one. |
+| `--no-legend` | Leave out the `Legend` panel. |
 | `--json` | Print one JSON document (see below). |
 
 When standard output is not a terminal, each app is one line of tab-separated cells, without header, colors, or the legend, and the orphan and hidden-app notes go to standard error:
@@ -293,7 +299,7 @@ git
   …
 ```
 
-`aplet inv search` filters by partial name or candidate (`-n`), category path prefix (`-c`), and tags (`-t`); `-e` requires every given filter to match. Matches use the same table, always with the `INSTALLED` column, and accept `--all-methods`, `--icons`, `--details`, `--installed-versions`, and `--json`. `--show-tags` adds a `TAGS` column, after `INSTALLED VERSION`. Search results leave orphaned apps out.
+`aplet inv search` filters by partial name or candidate (`-n`), category path prefix (`-c`), and tags (`-t`); `-e` requires every given filter to match. Matches use the same table, always with the status column, and accept `--all-methods`, `--icons`, `--details`, `--installed-versions`, `--no-legend`, and `--json`. `--show-tags` adds a `TAGS` column, after `INSTALLED VERSION`. Search results leave orphaned apps out.
 
 ```bash
 aplet inv search -n code --show-tags
@@ -365,6 +371,7 @@ An unknown name is reported on standard error with up to five suggestions from a
 | Option | Effect |
 |---|---|
 | `-i`, `--icons` | Show each app's icon before its name. |
+| `--no-legend` | Leave out the `Legend` panel. |
 | `--json` | Print one JSON document (see below). |
 
 When standard output is not a terminal, the blocks are printed without colors or the legend.

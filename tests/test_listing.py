@@ -79,6 +79,19 @@ def plain(text):
     return ANSI.sub('', text)
 
 
+def legend_rows(lines):
+    """Return the rows of the Legend panel in ``lines``, spaces collapsed, or ``None`` without a panel."""
+    start = next((index for index, line in enumerate(lines) if line.startswith('╭─ Legend')), None)
+    if start is None:
+        return None
+    rows = []
+    for line in lines[start + 1:]:
+        if line.startswith('╰'):
+            return rows
+        rows.append(' '.join(line.strip().strip('│').split()))
+    raise AssertionError('unterminated Legend panel')
+
+
 class TestSelection:
     def test_default_lists_installed_apps_sorted_by_name(self, cli):
         out, _ = cli('inv', 'list')
@@ -88,15 +101,23 @@ class TestSelection:
     def test_inv_without_subcommand_is_the_default_list(self, cli):
         assert cli('inv')[0] == cli('inv', 'list')[0]
 
-    def test_all_lists_every_app_with_the_installed_mark(self, cli):
+    def test_all_lists_every_app_with_the_status_mark(self, cli):
         out, _ = cli('inv', 'list', '--all')
         rows = {line.split('\t')[1]: line.split('\t') for line in out.splitlines()}
 
         assert list(rows) == ['aptonly', 'Bat', 'gitnest', 'pyenv', 'steam', 'tmux', 'tool']
-        assert rows['tmux'] == ['✓', 'tmux', 'pacman']
-        assert rows['steam'] == ['', 'steam', 'pacman']
-        assert rows['tool'] == ['', 'tool', '+gitnest']
-        assert rows['pyenv'] == ['', 'pyenv', 'x:linux']
+        assert rows['tmux'] == ['●', 'tmux', 'pacman']
+        assert rows['steam'] == ['○', 'steam', 'pacman']
+        assert rows['tool'] == ['○', 'tool', '+gitnest']
+        assert rows['pyenv'] == ['○', 'pyenv', 'x:linux']
+
+    def test_status_marks_fall_back_to_ascii(self, cli, monkeypatch):
+        monkeypatch.setattr('aplet.symbols.supports_unicode', lambda encoding=None: False)
+
+        out, _ = cli('inv', 'list', '--all')
+        rows = {line.split('\t')[1]: line.split('\t')[0] for line in out.splitlines()}
+
+        assert (rows['tmux'], rows['steam']) == ('*', '-')
 
     def test_all_methods_split_usable_and_unavailable(self, cli):
         out, _ = cli('inv', 'list', '--all-methods')
@@ -111,7 +132,7 @@ class TestSelection:
         out, _ = cli('inv', 'list', '--all', '--all-methods')
         rows = {line.split('\t')[1]: line.split('\t') for line in out.splitlines()}
 
-        assert rows['joplin'] == ['', 'joplin', 'pacman, +gitnest', 'apt']
+        assert rows['joplin'] == ['○', 'joplin', 'pacman, +gitnest', 'apt']
 
     def test_recorded_method_is_shown_for_installed_apps(self, cli, modules):
         cli.catalog({'ripgrep': {'managers': {'pacman': None, 'pipx': None}}})
@@ -151,13 +172,20 @@ class TestTerminal:
         lines = plain(cli('inv', 'list', '--all', '--icons', '--all-methods', tty=True)[0]).splitlines()
 
         assert lines[0] == '[*] Showing all 7 apps (3 installed)'
-        assert re.split(r'\s{2,}', lines[1].strip()) == ['INSTALLED', 'ICON', 'NAME', 'METHODS', 'UNAVAILABLE METHODS']
+        assert re.split(r'\s{2,}', lines[1].strip()) == ['ICON', 'NAME', 'METHODS', 'UNAVAILABLE METHODS']
 
-    def test_installed_mark_is_centered_under_its_header(self, cli):
+    def test_status_column_has_no_header_and_one_cell(self, cli):
         lines = plain(cli('inv', 'list', '--all', tty=True)[0]).splitlines()
         tmux = next(line for line in lines if 'tmux' in line)
+        steam = next(line for line in lines if 'steam' in line)
 
-        assert tmux.index('✓') == len('INSTALLED') // 2
+        assert lines[1].index('NAME') == tmux.index('tmux') == 4
+        assert (tmux[:2], steam[:2]) == (' ●', ' ○')
+
+    def test_first_column_is_indented(self, cli):
+        lines = plain(cli('inv', 'list', tty=True)[0]).splitlines()
+
+        assert lines[1].startswith(' NAME') and lines[2].startswith(' aptonly')
 
     def test_empty_default_listing_points_to_all(self, cli, modules):
         cli.detected_apps.clear()
@@ -172,8 +200,16 @@ class TestTerminal:
         all_lines = plain(cli('inv', 'list', '--all', tty=True)[0]).splitlines()
         default_lines = plain(cli('inv', 'list', tty=True)[0]).splitlines()
 
-        assert all_lines[-1] == 'x: custom installer or uninstaller   +: manager Aplet installs first'
-        assert not any('custom installer' in line for line in default_lines)
+        assert legend_rows(all_lines) == [
+            '● installed', '○ not installed', 'x:linux custom installer or uninstaller', '+gitnest manager Aplet installs first',
+        ]
+        assert all_lines[-1].startswith('╰')
+        assert legend_rows(default_lines) is None
+
+    @pytest.mark.parametrize('command', [['inv', 'list', '--all'], ['inv', 'search', '-n', 't'], ['inv', 'show', 'tool']])
+    def test_no_legend_leaves_the_panel_out(self, cli, command):
+        assert legend_rows(plain(cli(*command, tty=True)[0]).splitlines()) is not None
+        assert legend_rows(plain(cli(*command, '--no-legend', tty=True)[0]).splitlines()) is None
 
     def test_without_colors_the_content_is_the_same(self, cli):
         colored, _ = cli('inv', 'list', '--all', tty=True, env={'FORCE_COLOR': '1'})
@@ -181,7 +217,7 @@ class TestTerminal:
 
         assert re.search(r'\x1b\[[0-9;]*3[0-7]m', uncolored) is None
         assert plain(uncolored) == plain(colored)
-        assert '✓' in uncolored
+        assert '●' in uncolored and '○' in uncolored
 
 
 class TestOrphans:
@@ -264,19 +300,19 @@ class TestDetailBlock:
 
 
 class TestSearch:
-    def test_table_always_has_the_installed_column(self, cli):
+    def test_table_always_has_the_status_column(self, cli):
         out, _ = cli('inv', 'search', '-n', 't')
 
         assert out.splitlines() == [
-            '✓\taptonly\tnone', '✓\tBat\tpacman', '\tgitnest\tpipx', '\tsteam\tpacman', '✓\ttmux\tpacman', '\ttool\t+gitnest',
+            '●\taptonly\tnone', '●\tBat\tpacman', '○\tgitnest\tpipx', '○\tsteam\tpacman', '●\ttmux\tpacman', '○\ttool\t+gitnest',
         ]
 
     def test_header_and_tags_column(self, cli):
         lines = plain(cli('inv', 'search', '-n', 'tmux', '--show-tags', tty=True)[0]).splitlines()
 
         assert lines[0] == '[*] Showing 1 matching app (1 installed)'
-        assert lines[1].split() == ['INSTALLED', 'NAME', 'METHOD', 'TAGS']
-        assert lines[2].split() == ['✓', 'tmux', 'pacman', 'cli']
+        assert lines[1].split() == ['NAME', 'METHOD', 'TAGS']
+        assert lines[2].split() == ['●', 'tmux', 'pacman', 'cli']
 
     def test_without_filter(self, cli, caplog):
         cli('inv', 'search')
@@ -424,7 +460,7 @@ class TestShow:
         lines = plain(cli('inv', 'show', 'tool', tty=True)[0]).splitlines()
 
         assert lines[0] == 'tool'
-        assert lines[-1] == '+: manager Aplet installs first'
+        assert legend_rows(lines) == ['+gitnest manager Aplet installs first']
 
     def test_plain_output_has_no_colors_or_legend(self, cli):
         out, _ = cli('inv', 'show', 'tool', env={'FORCE_COLOR': '1'})
@@ -550,7 +586,7 @@ class TestInstalledVersions:
         out, _ = cli('inv', 'list', '--all', '--icons', '--all-methods', '--installed-versions', tty=True)
 
         header = plain(out).splitlines()[1].split()
-        assert header == ['INSTALLED', 'ICON', 'NAME', 'METHODS', 'UNAVAILABLE', 'METHODS', 'INSTALLED', 'VERSION']
+        assert header == ['ICON', 'NAME', 'METHODS', 'UNAVAILABLE', 'METHODS', 'INSTALLED', 'VERSION']
 
     def test_other_managers_are_counted(self, cli, host):
         host.tool('apt')
@@ -568,7 +604,7 @@ class TestInstalledVersions:
     def test_search_column_before_tags(self, cli):
         out, _ = cli('inv', 'search', '-n', 'tmux', '-V', '--show-tags', tty=True)
 
-        assert plain(out).splitlines()[1].split() == ['INSTALLED', 'NAME', 'METHOD', 'INSTALLED', 'VERSION', 'TAGS']
+        assert plain(out).splitlines()[1].split() == ['NAME', 'METHOD', 'INSTALLED', 'VERSION', 'TAGS']
 
     def test_details_show_the_line(self, cli):
         blocks = show_blocks(cli('inv', 'list', '--details')[0])

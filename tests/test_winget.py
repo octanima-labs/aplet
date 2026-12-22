@@ -296,7 +296,7 @@ class TestListingPrefetch:
         assert len(traced) == 1 and 'Get-WinGetPackage' in traced[0] and 'OBSProject.OBSStudio' in traced[0]
         assert [call[0] for call in module_query['calls']] == ['powershell.exe']
         rows = capsys.readouterr().out.splitlines()
-        assert [row.split('\t')[:2] for row in rows] == [['✓', 'firefox'], ['✓', 'git'], ['', 'obs']]
+        assert [row.split('\t')[:2] for row in rows] == [['●', 'firefox'], ['●', 'git'], ['○', 'obs']]
 
     @pytest.mark.parametrize('output, expected', [
         ('[]', [False, False]),

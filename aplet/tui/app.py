@@ -22,7 +22,7 @@ from .. import listing
 from .. import utils as ut
 from ..inventory import AppInventory
 from . import model as m
-from .symbols import Symbols
+from ..symbols import Symbols
 from .version_choices import can_switch
 from .widgets import Button
 

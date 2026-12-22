@@ -469,7 +469,7 @@ def setup_catalog(modules, config=NO_BUILTIN, user_apps=None, system=''):
 
 def make_app(api):
     app_module = importlib.import_module('aplet.tui.app')
-    symbols = importlib.import_module('aplet.tui.symbols').Symbols(unicode=True)
+    symbols = importlib.import_module('aplet.symbols').Symbols(unicode=True)
     return app_module.AppletApp(api, symbols=symbols)
 
 

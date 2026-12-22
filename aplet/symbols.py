@@ -1,7 +1,8 @@
-"""Control and state symbols of the TUI, with plain-text fallbacks.
+"""Control and state symbols of the TUI and the CLI listings, with plain-text fallbacks.
 
-Every glyph the TUI draws for a control or a state comes from :class:`Symbols`,
-so a terminal whose output encoding cannot show them gets readable ASCII
+Every glyph the TUI draws for a control or a state, and the install-state mark
+of ``aplet inv list``/``search``, comes from :class:`Symbols`, so a terminal
+whose output encoding cannot show them gets readable ASCII
 instead. Unicode glyphs are single-width and carry no emoji variation selector
 (U+FE0F), which terminals disagree on.
 """

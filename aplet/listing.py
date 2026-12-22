@@ -18,22 +18,27 @@ detected only when asked for (``-V/--installed-versions``, ``--details``,
 ``aplet inv show`` uses the detail blocks with the ``record`` line
 (``record=True``), :func:`orphan_block` for orphaned apps, and :func:`show_json`.
 
-Colors only reinforce what the text says: installed apps carry ``✓``,
-unavailable methods have their own column, custom installers are written
-``x:NAME`` and managers Aplet installs first ``+NAME``.
+Colors only reinforce what the text says: the status column marks apps
+``●`` installed or ``○`` not installed (the TUI's state symbols, see
+:mod:`aplet.symbols`), unavailable methods have their own column, custom
+installers are written ``x:NAME`` and managers Aplet installs first ``+NAME``.
 """
 
 from dataclasses import dataclass, field, replace
 
+from rich import box
+from rich.panel import Panel
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
 from .state import InstallRecord
+from .symbols import Symbols
 from .versions import MULTI_VERSION_SOURCES, InstalledVersion
 
 
-INSTALLED = 'INSTALLED'
+STATUS = ''
+"""The install-state column; its header stays empty and the legend explains its marks."""
 ICON = 'ICON'
 NAME = 'NAME'
 METHOD = 'METHOD'
@@ -43,7 +48,6 @@ INSTALLED_VERSION = 'INSTALLED VERSION'
 TAGS = 'TAGS'
 HIDDEN_BY = 'HIDDEN BY'
 
-INSTALLED_MARK = '✓'
 NONE = 'none'
 UNKNOWN = 'unknown'
 UNKNOWN_VERSION = '?'
@@ -276,13 +280,13 @@ def build_orphans(records: list[InstallRecord], excluded_by=None) -> list[Orphan
 
 
 def columns(
-    *, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
+    *, status: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
     versions: bool = False,
 ) -> list[str]:
     """Return the table columns, in display order, for the given options.
 
     Args:
-        installed: Show the ``INSTALLED`` column (``--all`` and search).
+        status: Show the :data:`STATUS` column (``--all`` and search).
         icons: Show the ``ICON`` column.
         all_methods: Show ``METHODS`` and ``UNAVAILABLE METHODS`` instead of ``METHOD``.
         tags: Show the ``TAGS`` column (search ``--show-tags``).
@@ -290,8 +294,8 @@ def columns(
         versions: Show the ``INSTALLED VERSION`` column (``-V/--installed-versions``).
     """
     result = []
-    if installed:
-        result.append(INSTALLED)
+    if status:
+        result.append(STATUS)
     if icons:
         result.append(ICON)
     result.append(NAME)
@@ -333,9 +337,15 @@ def _name_text(view: AppView) -> Text:
     return Text(view.name, style='bold green' if view.installed else 'bold')
 
 
-def _cell(view: AppView, column: str) -> Text:
-    if column == INSTALLED:
-        return Text(INSTALLED_MARK, style='green') if view.installed else Text('')
+def _status_text(view: AppView, symbols: Symbols) -> Text:
+    if view.installed:
+        return Text(symbols['installed'], style='green')
+    return Text(symbols['not installed'], style='dim')
+
+
+def _cell(view: AppView, column: str, symbols: Symbols) -> Text:
+    if column == STATUS:
+        return _status_text(view, symbols)
     if column == ICON:
         return Text(view.icon or '')
     if column == NAME:
@@ -355,19 +365,20 @@ def _cell(view: AppView, column: str) -> Text:
     raise ValueError(f'unknown listing column: {column}')
 
 
-def table(views: list[AppView], column_names: list[str]) -> Table:
-    """Return the borderless table of ``views`` with ``column_names``."""
-    result = Table(box=None, show_edge=False, pad_edge=False, header_style='bold')
+def table(views: list[AppView], column_names: list[str], *, symbols: Symbols | None = None) -> Table:
+    """Return the borderless table of ``views`` with ``column_names``.
+
+    ``symbols`` draws the status marks; by default, Unicode when standard
+    output's encoding supports it. The table is indented one cell, so its first
+    column stays clear of the terminal's edge.
+    """
+    symbols = symbols or Symbols()
+    result = Table(box=None, show_edge=False, pad_edge=True, header_style='bold')
     for name in column_names:
         wraps = name in (METHODS, UNAVAILABLE, TAGS)
-        result.add_column(
-            name,
-            justify='center' if name == INSTALLED else 'left',
-            no_wrap=not wraps,
-            overflow='fold' if wraps else 'ellipsis',
-        )
+        result.add_column(name, no_wrap=not wraps, overflow='fold' if wraps else 'ellipsis')
     for view in views:
-        result.add_row(*(_cell(view, name) for name in column_names))
+        result.add_row(*(_cell(view, name, symbols) for name in column_names))
     return result
 
 
@@ -438,9 +449,10 @@ def installed_versions_label(entries, *, installed: bool) -> str:
     return ', '.join(parts)
 
 
-def plain_rows(views: list[AppView], column_names: list[str]) -> list[str]:
-    """Return one tab-separated line per view, without header or colors."""
-    return ['\t'.join(_cell(view, name).plain for name in column_names) for view in views]
+def plain_rows(views: list[AppView], column_names: list[str], *, symbols: Symbols | None = None) -> list[str]:
+    """Return one tab-separated line per view, without header or colors; ``symbols`` as for :func:`table`."""
+    symbols = symbols or Symbols()
+    return ['\t'.join(_cell(view, name, symbols).plain for name in column_names) for view in views]
 
 
 def record_label(record) -> str:
@@ -669,24 +681,51 @@ def orphan_note(orphans: list[OrphanView]) -> str | None:
     return f"[!] {_plural(len(orphans), 'orphaned app')}: {items}"
 
 
-def legend(views: list[AppView], column_names: list[str] | None = None) -> str | None:
-    """Return the legend for the ``x:`` and ``+`` markers the listing shows, or ``None``.
+def legend_entries(
+    views: list[AppView], column_names: list[str] | None = None, *, symbols: Symbols | None = None,
+) -> list[tuple[Text, str]]:
+    """Return the ``(marker, meaning)`` pairs of the markers the listing shows, styled as in the table.
 
-    With ``column_names`` (a table), only the methods shown in those columns
-    count; without it (detail blocks), every method does.
+    The status marks come first when ``column_names`` holds :data:`STATUS`
+    (drawn with ``symbols``, as for :func:`table`), each only when a row shows
+    it. Then the ``x:`` and ``+`` method markers, each with the first label
+    shown as its example (``x:linux``, ``+flatpak``). With ``column_names``
+    (a table), only the methods shown in those columns count; without it
+    (detail blocks), every method does.
     """
-    shown: list[str] = []
+    entries: list[tuple[Text, str]] = []
+    if column_names is not None and STATUS in column_names:
+        symbols = symbols or Symbols()
+        if any(view.installed for view in views):
+            entries.append((Text(symbols['installed'], style='green'), 'installed'))
+        if any(not view.installed for view in views):
+            entries.append((Text(symbols['not installed'], style='dim'), 'not installed'))
+    shown: list[Text] = []
     for view in views:
         if column_names is None or METHODS in column_names:
-            shown.extend(_method_label(view, name) for name in (*view.methods, *view.unavailable_methods))
+            shown.extend(_method_text(view, name) for name in (*view.methods, *view.unavailable_methods))
         elif METHOD in column_names and view.method:
-            shown.append(_method_label(view, view.method))
-    parts = []
-    if any(label.startswith('x:') for label in shown):
-        parts.append('x: custom installer or uninstaller')
-    if any(label.startswith('+') for label in shown):
-        parts.append('+: manager Aplet installs first')
-    return '   '.join(parts) or None
+            shown.append(_method_text(view, view.method))
+    for prefix, meaning in (('x:', 'custom installer or uninstaller'), ('+', 'manager Aplet installs first')):
+        example = next((label for label in shown if label.plain.startswith(prefix)), None)
+        if example is not None:
+            entries.append((example, meaning))
+    return entries
+
+
+def legend(
+    views: list[AppView], column_names: list[str] | None = None, *, symbols: Symbols | None = None,
+) -> Panel | None:
+    """Return the ``Legend`` panel of :func:`legend_entries`, one marker per line, or ``None`` without markers."""
+    entries = legend_entries(views, column_names, symbols=symbols)
+    if not entries:
+        return None
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True)
+    grid.add_column(style='dim')
+    for marker, meaning in entries:
+        grid.add_row(marker, meaning)
+    return Panel(grid, title='Legend', title_align='left', expand=False, border_style='dim', box=box.ROUNDED)
 
 
 RECORD_KEYS = ('source', 'method', 'package', 'venv', 'version', 'version_value')
