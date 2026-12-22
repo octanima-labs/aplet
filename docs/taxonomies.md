@@ -65,6 +65,7 @@ development
     tooling
   terminal
     multiplexers
+    recording
   reverse-engineering
   version-control
   web

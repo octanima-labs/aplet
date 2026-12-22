@@ -455,6 +455,27 @@ class TestBundledRustup:
 
         assert inventory._ordered_available_methods(inventory.get_app('rustup')) == [installer]
 
+    @pytest.mark.parametrize('tokens, managers, method', [
+        # apt ships asciinema 2.x: the upstream 3.x binary wins over a cargo build.
+        ({'linux', 'debian', 'glibc'}, ['apt', 'cargo'], 'ubuntu_debian_kali'),
+        ({'linux', 'ubuntu', 'glibc'}, ['apt'], 'ubuntu_debian_kali'),
+        ({'linux', 'arch', 'glibc'}, ['pacman', 'cargo'], 'pacman'),
+        ({'linux', 'glibc'}, ['cargo'], 'cargo'),
+    ])
+    def test_asciinema_method_per_host(self, modules, inventory, monkeypatch, tokens, managers, method):
+        usable(modules)
+        monkeypatch.setattr(modules.utils.Platform, 'host_install_tokens', classmethod(lambda cls: set(tokens)))
+        monkeypatch.setattr(modules.utils.Platform, 'detect_package_managers', lambda *args, **kwargs: managers)
+        monkeypatch.setattr(modules.managers.Pacman, 'available_on_host', classmethod(lambda cls: 'pacman' in managers))
+
+        assert inventory._ordered_available_methods(inventory.get_app('asciinema'))[0] == method
+
+    def test_asciinema_never_installs_the_2x_line(self, inventory):
+        asciinema = inventory.get_app('asciinema')
+
+        assert not {'apt', 'pip', 'pipx'} & set(asciinema.managers)
+        assert 'releases/latest/download/asciinema-$target' in asciinema.installers['ubuntu_debian_kali'].to_data()[0]['cmd']
+
     def test_uninstallers_and_probes(self, inventory):
         rustup = inventory.get_app('rustup')
 

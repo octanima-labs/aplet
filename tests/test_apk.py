@@ -427,7 +427,7 @@ class TestInstallThroughInventory:
 
 class TestBundledInventory:
     APK_APPS = {
-        'bat': None, 'caddy': None, 'docker': 'docker docker-cli-compose', 'fd': None, 'firefox': None,
+        'asciinema': None, 'bat': None, 'caddy': None, 'docker': 'docker docker-cli-compose', 'fd': None, 'firefox': None,
         'flameshot': None, 'flatpak': None, 'fzf': None, 'gdu': None, 'git': None, 'github-cli': 'github-cli',
         'httpie': None, 'keepassxc': None, 'krita': None, 'lazygit': None, 'lynx': None, 'ncdu': None,
         'neovim': None, 'niri': 'niri xwayland-satellite', 'obs': None, 'pipx': None, 'ripgrep': None,

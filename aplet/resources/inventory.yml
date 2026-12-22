@@ -620,6 +620,49 @@ apps:
       zypper:
       apk:
       brew:
+  asciinema:
+    description: Record terminal sessions as lightweight text recordings, and share or stream them.
+    homepage: https://asciinema.org
+    category: [development, terminal, recording]
+    tags: [cli, terminal, recording]
+    # asciinema 3 is a Rust rewrite. apt (Debian, Ubuntu, Kali) still ships the
+    # Python 2.x line, and so does PyPI, so neither apt nor pipx is listed:
+    # Debian-based hosts get the upstream 3.x binary, ahead of a cargo build.
+    # gitnest 0.7.0 cannot install the release assets (bare executables with no
+    # file extension); a gitnest entry can replace the installer once it does.
+    # No Windows method: asciinema does not support Windows.
+    preference:
+      - ubuntu_debian_kali
+    managers:
+      pacman:
+      dnf:
+      zypper:
+      apk:
+      brew:
+      cargo:
+    installers:
+      ubuntu_debian_kali:
+        - cmd: |
+            case "$(uname -m)" in
+              x86_64) target=x86_64-unknown-linux-musl ;;  # static build
+              aarch64|arm64) target=aarch64-unknown-linux-gnu ;;
+              *) echo "asciinema publishes no Linux build for $(uname -m)" >&2; exit 1 ;;
+            esac
+            mkdir -p "$HOME/.local/bin"
+            tmp="$(mktemp "$HOME/.local/bin/.asciinema.XXXXXX")"
+            trap 'rm -f "$tmp"' EXIT
+            curl -fsSL -o "$tmp" "https://github.com/asciinema/asciinema/releases/latest/download/asciinema-$target"
+            chmod 0755 "$tmp"
+            "$tmp" --version
+            mv "$tmp" "$HOME/.local/bin/asciinema"
+    uninstallers:
+      ubuntu_debian_kali:
+        - cmd: rm -f "$HOME/.local/bin/asciinema"
+    # Finds the binary while ~/.local/bin is not on PATH yet. An apt 2.x on
+    # PATH still counts as installed; 'aplet install -f asciinema' replaces it.
+    probes:
+      ubuntu_debian_kali:
+        - cmd: '[ -x "$HOME/.local/bin/asciinema" ]'
   # Release-asset CLIs: native managers first; gitnest installs the upstream
   # build where no native package exists (see the gitnest manager docs).
   ripgrep:
