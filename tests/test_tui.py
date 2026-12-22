@@ -618,6 +618,24 @@ class TestCatalog:
 
         run(scenario())
 
+    def test_detail_bar_buttons_carry_icons(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                screen = catalog(app)
+                await highlight(pilot, app, 'httpie')
+                labels = {
+                    button: str(screen.query_one(f'#{button}').label)
+                    for button in ('do-edit', 'do-switch', 'do-install', 'do-uninstall', 'do-hide')
+                }
+                assert labels == {
+                    'do-edit': '✎ Edit', 'do-switch': '⇅ Switch version', 'do-install': '↓ Install',
+                    'do-uninstall': '✕ Uninstall', 'do-hide': '◐ Hide',
+                }
+
+        run(scenario())
+
     def test_panel_title_counts_apps_and_subtitle_the_selection(self, modules, api):
         async def scenario():
             app = make_app(modules, api)
@@ -641,7 +659,7 @@ class TestCatalog:
         run(scenario())
 
     def test_rows_show_no_action_symbols(self, modules, api):
-        action_symbols = set('↓↺✕✎')
+        action_symbols = set('↓↺✕✎⇅')
 
         async def scenario():
             app = make_app(modules, api)

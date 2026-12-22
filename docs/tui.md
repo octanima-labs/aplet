@@ -15,7 +15,7 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ## Layout
 
 ```text
- APLET       ⇄  ⚠ 2  +  ⚙   🔧 neovim [✎ Edit] [Switch version] [Uninstall] [Hide]
+ APLET       ⇄  ⚠ 2  +  ⚙   🔧 neovim [✎ Edit] [⇅ Switch version] [✕ Uninstall] [◐ Hide]
  [⌕ Search          ] [≡ 1]  Hyperextensible Vim-based text editor.
 ╭─ Apps · 12/36 ───────────╮
 │ ▼ development            │  development › editors
@@ -30,9 +30,9 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ```
 
 - The navigation column, on the left, shows the logo, the view switch `⇄`, a badge with the problems found while loading, the search box, and the filter button `≡` with the number of active filter values. Below them, the catalog panel counts the apps in its title (`12/36` while a search or filters leave out some) and shows the selection, and `… detecting` while detection runs, in its bottom border. Its border lights up while it has the focus.
-- The main panel, on the right, shows the highlighted app under a bar with its name, `✎ Edit`, and the buttons of its actions; see [App details](#app-details).
+- The main panel, on the right, shows the highlighted app under a bar with its name, `✎ Edit`, and the buttons of its actions (`↓ Install`, `⇅ Switch version`, `✕ Uninstall`, `◐ Hide`); see [App details](#app-details). When the panel is narrow, Edit shows only `✎` and the other buttons only their text.
 - The terminal must be at least 80 columns by 24 rows; in a smaller one, the TUI asks you to enlarge it.
-- When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `i` for install and `x` for uninstall).
+- When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `+ Install` and `x Uninstall`).
 
 ## Catalog
 
@@ -50,9 +50,9 @@ The detail panel's buttons and the shortcuts act on the highlighted app; Install
 
 | Action | Key | Offered when |
 |---|---|---|
-| Install | `i` | The app is not installed and a method is usable on this host |
-| Switch version | `s` | The app is installed and another version can be installed |
-| Uninstall | `u` | The app is installed, or is an orphan Aplet can uninstall |
+| `↓ Install` | `i` | The app is not installed and a method is usable on this host |
+| `⇅ Switch version` | `s` | The app is installed and another version can be installed |
+| `✕ Uninstall` | `u` | The app is installed, or is an orphan Aplet can uninstall |
 | `✎ Edit` | `e` | Any app an inventory defines (see [Editing apps](#editing-apps)) |
 
 A `Δ` after the name marks an [override whose upstream definition changed](#reviewing-overrides).

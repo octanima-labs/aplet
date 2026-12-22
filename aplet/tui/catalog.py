@@ -38,7 +38,12 @@ STATE_COLORS = {
 }
 """Theme variable (and fallback color) of each state marker; the other states are dimmed."""
 NARROW_BAR = 72
-"""Width, in cells, under which the detail bar shortens its buttons: ``✎`` and ``Switch``."""
+"""Width, in cells, under which the detail bar shortens its buttons: ``✎``, and text without icons."""
+
+
+def _action_label(symbol: str, text: str) -> str:
+    """Return a detail-bar button label: ``symbol text``, or ``text`` alone when the symbol is empty (ASCII)."""
+    return f'{symbol} {text}' if symbol else text
 
 
 def _truncate_middle(text: str, width: int) -> str:
@@ -268,11 +273,11 @@ class CatalogScreen(Screen):
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')
-                    yield Button(f"{symbols['edit']} Edit", id='do-edit', classes='action', tooltip='Edit the app (e)')
-                    yield Button('Switch version', id='do-switch', classes='action', variant='primary')
-                    yield Button('Install', id='do-install', classes='action', variant='success')
-                    yield Button('Uninstall', id='do-uninstall', classes='action', variant='error')
-                    yield Button('Hide', id='do-hide', classes='action')
+                    yield Button(_action_label(symbols['edit'], 'Edit'), id='do-edit', classes='action', tooltip='Edit the app (e)')
+                    yield Button(_action_label(symbols['switch'], 'Switch version'), id='do-switch', classes='action', variant='primary')
+                    yield Button(_action_label(symbols['install'], 'Install'), id='do-install', classes='action', variant='success')
+                    yield Button(_action_label(symbols['uninstall'], 'Uninstall'), id='do-uninstall', classes='action', variant='error')
+                    yield Button(_action_label(symbols['hidden'], 'Hide'), id='do-hide', classes='action')
                 yield AppDetails(id='detail-body')
 
     def on_mount(self) -> None:
@@ -436,11 +441,9 @@ class CatalogScreen(Screen):
         actions = entry.actions() if entry is not None else ()
         for action in (m.INSTALL, m.SWITCH, m.UNINSTALL):
             self.query_one(f'#do-{action}', Button).display = action in actions
-        hide = self.query_one('#do-hide', Button)
-        hide.display = entry is not None and not entry.is_orphan
-        hide.label = 'Unhide' if entry is not None and entry.hidden_by else 'Hide'
+        self.query_one('#do-hide', Button).display = entry is not None and not entry.is_orphan
         self.query_one('#do-edit', Button).display = entry is not None and not entry.is_orphan
-        self._fit_bar()
+        self._fit_bar(hidden=entry is not None and bool(entry.hidden_by))
         details = self.query_one(AppDetails)
         if entry is None:
             title.update('')
@@ -473,13 +476,25 @@ class CatalogScreen(Screen):
             fields.insert(position, ('installed_versions', Text(f"{self.symbols['detecting']} detecting", style='dim')))
         details.show(self._about(entry.view), self._tags(entry.view), group_fields([*fields, *self._inventory_rows(entry)]))
 
-    def _fit_bar(self) -> None:
-        """Shorten the detail bar's buttons when the panel is narrow, so the title keeps some room."""
+    def _fit_bar(self, *, hidden: bool) -> None:
+        """Label the detail bar's buttons, ``Unhide`` for a ``hidden`` app.
+
+        When the panel is narrow the buttons shorten so the title keeps some
+        room: Edit shows only its icon, and the others only their text.
+        """
         narrow = 0 < self.query_one('#detail').size.width < NARROW_BAR
         self.query_one('#detail-bar').set_class(narrow, '-narrow')
-        edit = self.symbols['edit']
-        self.query_one('#do-edit', Button).label = edit if narrow else f'{edit} Edit'
-        self.query_one('#do-switch', Button).label = 'Switch' if narrow else 'Switch version'
+        symbols = self.symbols
+        hide = 'Unhide' if hidden else 'Hide'
+        labels = {
+            'do-edit': symbols['edit'] if narrow else _action_label(symbols['edit'], 'Edit'),
+            'do-switch': 'Switch' if narrow else _action_label(symbols['switch'], 'Switch version'),
+            'do-install': 'Install' if narrow else _action_label(symbols['install'], 'Install'),
+            'do-uninstall': 'Uninstall' if narrow else _action_label(symbols['uninstall'], 'Uninstall'),
+            'do-hide': hide if narrow else _action_label(symbols['hidden'], hide),
+        }
+        for button, label in labels.items():
+            self.query_one(f'#{button}', Button).label = label
 
     def _about(self, view) -> Text:
         """Return the description, then the category path and the homepage link, one per line."""
