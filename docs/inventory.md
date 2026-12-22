@@ -68,6 +68,7 @@ Supported top-level app fields include:
 - `dependencies`: Other inventory app names to install first when using `aplet install --needed`.
 - `provides`: Package managers this app installs, besides the one named like the app. See [Provided Managers](#provided-managers).
 - `commands`: The executables the app puts on your `PATH`, as one name (`commands: subl`) or a list (`commands: [node, npm, npx]`). Names have no path. Install results report them, and `aplet inv list --details` shows them when they differ from the app name. Without it, an app installed through gitnest reports the names of its gitnest `links`, and any other app reports its own name. Declare it whenever the command differs from the app name, such as `nvim` for `neovim`.
+- `version_check`: A read-only command that prints the installed version, used for apps no package manager reports, such as apps installed by custom installers. See [Version Command](#version-command).
 - `versions`: Versions users can request with `aplet install APP@VERSION`. See [Versions](#versions).
 - `default_version`: Version installed when none is requested; `latest` when absent. See [Versions](#versions).
 - `managers`: Package-manager target definitions. Each entry may carry its own `post_install` and `versions`. See [Install Hooks](#install-hooks) and [Versions](#versions).
@@ -233,6 +234,29 @@ apps:
 - An app recorded as installed that no layer defines without excluding it is **orphaned**. `aplet inv list` names orphans after the listing, marking those a layer still defines but [excludes](configuration.md#filters), and `aplet inv list --json` reports them in `result.orphans`. Orphans installed through a package manager can still be uninstalled, and so can orphans whose recorded layer still defines them but excludes them, with that definition; the others are reported and left untouched.
 - A recorded value takes precedence over detection. Without one, Aplet falls back to probes, manager queries, and `PATH` lookup. `aplet install -f` still bypasses the installed check.
 - The file is machine-written. If it cannot be parsed, Aplet warns, names the file, and continues as if no state were recorded.
+- The state file records the version **name** Aplet installed (such as `latest`), not the version on the host. The versions actually installed are read from the host each time they are shown; see [Installed versions](cli.md#installed-versions).
+
+### Version Command
+
+Package managers tell Aplet which version of an app they installed. For apps that no manager reports, such as those installed by custom installers, declare `version_check`: a read-only command that prints the installed version. Aplet runs it and finds the version in its output; you do not parse it yourself.
+
+```yaml
+apps:
+  pyenv:
+    version_check: pyenv --version          # prints "pyenv 2.4.17"
+  mytool:
+    version_check:
+      cmd: mytool info                       # prints "Release 2024.1-b3"
+      pattern: 'Release (?P<version>\S+)'
+```
+
+- The short form is the command. The extended form takes `cmd` and an optional `pattern`, a regular expression whose `version` group (or whole match, without that group) is the version; use it when the output is unusual.
+- Without `pattern`, the version is the first dotted version in the output, such as `2.47.1`, `v20.11.1`, or `1.3.0-rc1`, with the leading `v` dropped. Standard output is searched first, then standard error, whatever the exit status.
+- The same command runs on every platform, through the shell of [`cmd` actions](custom-installers.md). It may use `{{app:name}}`; other placeholders make the entry invalid, as do an empty command, a mapping without `cmd`, or a pattern that is not a valid regular expression.
+- It runs without elevation, with standard input closed, and stops after 10 seconds. A command that fails to start, times out, or prints no version leaves the version unknown (`?`), without failing anything.
+- It runs only when versions are shown (`aplet inv list -V`, `--details`, `aplet inv show`, the TUI details) for an installed app whose package managers report no version. Keep it read-only: it must not change anything.
+
+[Probes](probes.md) tell whether an app is installed; `version_check` tells which version. Use both when you need both.
 
 ## Editing The Inventory
 

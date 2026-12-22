@@ -355,7 +355,7 @@ class TestCLI:
                 calls.append((names, categories, tags, exclusive))
                 return []
 
-            def prefetch_install_state(self, apps):
+            def prefetch_install_state(self, apps, versions=False):
                 pass
 
         monkeypatch.setattr(sys, 'argv', ['aplet', 'inv', 'search', '-n', 'http', '-c', 'dev > cli', '-t', 'favorite', '-e'])

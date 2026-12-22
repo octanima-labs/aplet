@@ -21,6 +21,10 @@ first ``regex`` match in a fetched URL, or the output of a command.
 :func:`compare_versions` tells whether a requested version upgrades,
 downgrades, or matches the installed one, so installs can switch installed
 apps safely.
+
+:class:`InstalledVersion` is one version of an app found on the host (by a
+package manager or the app's ``version_check`` command), and
+:func:`parse_version_output` finds a version in a command's output.
 """
 
 from dataclasses import dataclass
@@ -137,6 +141,69 @@ def compare_versions(
     if recorded == requested:
         return EQUAL
     return UPGRADE if requested > recorded else DOWNGRADE
+
+
+VERSION_CHECK_SOURCE = 'version_check'
+#: Sources that keep several versions of a package side by side, one active.
+MULTI_VERSION_SOURCES = frozenset({'gitnest'})
+
+#: The first dotted version in a command's output: two or more dot-separated
+#: numbers, optionally preceded by ``v`` and followed by a pre-release or build
+#: suffix (``-rc1``, ``+build5``, ``~beta``). Dates such as ``2023-10-17``,
+#: architectures such as ``x86_64``, and years have no dot, so they never match.
+VERSION_IN_OUTPUT = re.compile(
+    r'(?<![\d.])[vV]?(?P<version>\d+(?:\.\d+)+(?:[-+~][0-9A-Za-z][0-9A-Za-z.+~-]*)?)'
+)
+
+
+@dataclass(frozen=True)
+class InstalledVersion:
+    """One version of an app found on the host.
+
+    Attributes:
+        source: Package manager that reports it, or ``version_check`` for the
+            app's version command.
+        package: Package the manager reports (one per package of a
+            multi-package candidate); ``None`` for ``version_check``.
+        version: The version as the source writes it, or ``None`` when the
+            source finds the package but cannot tell its version.
+        active: Whether it is the version in use. Sources that keep one
+            version per package report every entry as active; gitnest marks
+            only the version whose launchers are in use.
+    """
+
+    source: str
+    package: str | None
+    version: str | None
+    active: bool = True
+
+    def to_json(self) -> dict:
+        """Return the JSON object of this entry: ``source``, ``package``, ``version``, and ``active``."""
+        return {'source': self.source, 'package': self.package, 'version': self.version, 'active': self.active}
+
+
+def parse_version_output(stdout: str | None, stderr: str | None = None, pattern: re.Pattern | None = None) -> str | None:
+    """Return the version a command printed, or ``None`` when its output holds none.
+
+    Standard output is searched first, then standard error.
+
+    Args:
+        stdout: The command's standard output.
+        stderr: The command's standard error.
+        pattern: A declared pattern: the version is its ``version`` group, or
+            the whole match when it has no such group. Without it, the version
+            is the first :data:`VERSION_IN_OUTPUT` match, its leading ``v``
+            dropped.
+    """
+    regex = pattern or VERSION_IN_OUTPUT
+    for text in (stdout, stderr):
+        match = regex.search(text or '')
+        if match is None:
+            continue
+        value = match.group('version') if 'version' in regex.groupindex else match.group(0)
+        if value:
+            return value.strip() or None
+    return None
 
 
 @dataclass(frozen=True)

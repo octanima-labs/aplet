@@ -222,8 +222,8 @@ class TestLayeredCatalog:
         run_cli(modules, monkeypatch, 'inv', 'list', '--details', '--all')
 
         out = capsys.readouterr().out
-        assert '  source        user' in out
-        assert '  overrides     base' in out
+        assert '  source              user' in out
+        assert '  overrides           base' in out
 
     def test_clash_between_sources_warns_on_every_run(self, modules, caplog):
         base = write_inventory(modules.home.joinpath('base.yml'), {'docker': {}})

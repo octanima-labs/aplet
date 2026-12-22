@@ -69,7 +69,7 @@ class TestListing:
             'tmux': {'commands': 'tmux', 'managers': {'pacman': None}},
         })
 
-        assert '  commands      node, npm, npx\n' in details(modules, inventory.get_app('nodejs'), inventory)
+        assert '  commands            node, npm, npx\n' in details(modules, inventory.get_app('nodejs'), inventory)
         assert 'commands' not in details(modules, inventory.get_app('tmux'), inventory)
 
 

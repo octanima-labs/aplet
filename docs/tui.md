@@ -65,14 +65,14 @@ The main panel shows the same fields as `aplet inv show`, arranged for reading:
 
 - First the description, the category path, the homepage (click it to open it in the browser), and the tags.
 - Then one section per kind of field:
-  - **Status**: `installed`, `record`, `versions`, and `hidden`.
+  - **Status**: `installed`, `record`, `installed_versions` (the [versions found on this host](cli.md#installed-versions)), `versions`, and `hidden`.
   - **Methods**: `method`, `methods`, `unavailable`, and `preference`.
   - **Definition**: `managers`, `installers`, `uninstallers`, `post_install`, `probes`, and `commands`.
   - **Relations**: `dependencies` and `provides`.
   - **Inventory**: the inventory that defines the app and whether you can edit it, with **Rename** and **Remove** links when you can, and the [override review](#reviewing-overrides).
   - **Other**: any field no other section shows.
 
-Fields without a value and sections without fields are left out. On a wide panel the sections take two columns. On a narrow one they stack, and the bar shortens its buttons to `✎` and `Switch`. Until an app is highlighted, the panel shows a sleeping cat and the keys to get started.
+The installed versions of an installed app are found in the background the first time you highlight it, so browsing never waits for them; until then the line reads `detecting`. Fields without a value and sections without fields are left out. On a wide panel the sections take two columns. On a narrow one they stack, and the bar shortens its buttons to `✎` and `Switch`. Until an app is highlighted, the panel shows a sleeping cat and the keys to get started.
 
 ### Views
 
@@ -157,7 +157,7 @@ You can edit your user inventory, even before its file exists, and the sources t
 
 The navigation column shows the inventory that saving writes to (also in the tooltip of `Save`), `●` while there are unsaved changes, and the sections in a panel like the catalog's; `ctrl+up` and `ctrl+down` move between them. Above each section, a header explains it with a real example and a link to its documentation; `ⓘ` or `f2` hides or shows it, and the choice holds for the session:
 
-- **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
+- **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, method preference, and the [version command](inventory.md#app-fields) with its optional pattern (an invalid pattern is highlighted on the pattern field). Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
 - **Versions**: one row per version name with its optional value, and the default version. A value such as `{resolve: {github: OWNER/REPO}}` uses a [resolver](custom-installers.md#version-resolvers).
 - **Managers**, **Installers**, **Uninstallers**, **Post-install**, and **Probes**: the field as YAML, with syntax highlighting, starting with its key (`managers:`). Comments are kept as you write them.
 - **Other**: keys the editor has no field for. They are kept.

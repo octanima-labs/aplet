@@ -124,12 +124,13 @@ Open the terminal UI to browse, search, install, uninstall, and switch app versi
 aplet
 ```
 
-List installed apps, or every app in the inventory:
+List installed apps, or every app in the inventory, and the versions installed on this host:
 
 ```bash
 aplet inv
 aplet inv list --all
 aplet inv list --all --all-methods --icons
+aplet inv list -V
 aplet inv list --json
 ```
 

@@ -675,7 +675,7 @@ class TestBundledInventory:
         assert {'apt', 'pacman', 'dnf', 'zypper', 'brew', 'winget'} <= set(api.get_app('neovim').managers)
 
         assert {'brew', 'gitnest'} <= set(api.get_app('joplin').managers)
-        assert list(api.get_app('uv').managers) == ['apk', 'pipx', 'brew', 'winget']
+        assert list(api.get_app('uv').managers) == ['apk', 'pacman', 'pipx', 'brew', 'winget']
         assert 'apt' not in api.get_app('lazygit').managers
         assert {'pacman', 'dnf', 'zypper', 'brew', 'winget', 'gitnest'} <= set(api.get_app('lazygit').managers)
 
@@ -955,3 +955,36 @@ class TestBatchScripts:
         )
 
         assert managers.Gitnest.status().path == '/usr/local/bin/gitnest'
+
+
+class TestInstalledVersions:
+    def test_every_installed_tag_with_the_active_one_first(self, modules, gitnest):
+        gitnest.records = list_document(
+            ('github', 'nodejs', 'node', 'v18.20.4', {'install_id': 'a1', 'kind': 'archive'}),
+            ('github', 'nodejs', 'node', 'v20.18.1', {'install_id': 'a2', 'kind': 'archive', 'active': True}),
+        )
+        InstalledVersion = modules.versions.InstalledVersion
+
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/nodejs/node'}, 'nodejs') == [
+            InstalledVersion('gitnest', 'github/nodejs/node', 'v20.18.1', active=True),
+            InstalledVersion('gitnest', 'github/nodejs/node', 'v18.20.4', active=False),
+        ]
+        assert len(gitnest.commands('list')) == 1
+
+    def test_only_inactive_versions(self, modules, gitnest):
+        gitnest.records = list_document(('github', 'o', 'tool', 'v1.0.0', {'install_id': 'a1', 'kind': 'archive'}))
+
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool') == [
+            modules.versions.InstalledVersion('gitnest', 'github/o/tool', 'v1.0.0', active=False),
+        ]
+
+    def test_not_installed(self, modules, gitnest):
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool') == []
+
+    def test_install_check_and_versions_share_one_list(self, modules, gitnest):
+        gitnest.records = list_document(('github', 'o', 'tool', 'v1', {'install_id': 'a1', 'kind': 'archive', 'active': True}))
+        Gitnest = modules.managers.Gitnest
+
+        assert Gitnest.is_installed_target({'candidate': 'github/o/tool'}, 'tool') is True
+        assert Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool')[0].version == 'v1'
+        assert len(gitnest.commands('list')) == 1

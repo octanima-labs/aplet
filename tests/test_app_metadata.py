@@ -95,15 +95,15 @@ class TestDetailBlock:
 
         assert block.startswith(
             'no-such-tool\n'
-            '  description   Simple terminal UI for git commands\n'
-            '  homepage      https://github.com/jesseduffield/lazygit\n'
-            '  installed     no\n'
+            '  description         Simple terminal UI for git commands\n'
+            '  homepage            https://github.com/jesseduffield/lazygit\n'
+            '  installed           no\n'
         )
 
     def test_without_fields_the_block_starts_with_installed(self, modules):
         block = details(modules, parse(modules, 'tool', {})).plain
 
-        assert block.startswith('tool\n  installed     no\n')
+        assert block.startswith('tool\n  installed           no\n')
         assert 'description' not in block
         assert 'homepage' not in block
 
@@ -112,10 +112,10 @@ class TestDetailBlock:
 
         assert details(modules, app).plain.startswith(
             'tool\n'
-            '  description   First line.\n'
+            '  description         First line.\n'
             '\n'
-            '                Third line.\n'
-            '  installed     no\n'
+            '                      Third line.\n'
+            '  installed           no\n'
         )
 
     def test_homepage_is_a_link(self, modules):
@@ -130,7 +130,7 @@ class TestCli:
 
         out, _ = cli('inv', 'show', 'lazygit')
 
-        assert out.startswith('lazygit\n  description   Simple terminal UI for git commands\n  homepage      https://')
+        assert out.startswith('lazygit\n  description         Simple terminal UI for git commands\n  homepage            https://')
 
     def test_list_json_values_and_nulls(self, cli):
         cli.catalog({'lazygit': LAZYGIT, 'tool': {'managers': {'pacman': None}}})

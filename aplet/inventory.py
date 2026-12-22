@@ -13,7 +13,7 @@ import yaml
 
 from .outcomes import BOOTSTRAP, DEPENDENCY, DEPENDENT, REQUESTED, AppResult, Outcome, RunResult
 from .patterns import METADATA_TOKEN_PATTERN, AppPattern, parse_patterns
-from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, Status, VersionContext
+from .runners import SCRIPT_ERROR, SCRIPT_INTERRUPTED, SCRIPT_OK, InstallContext, Script, Probe, Status, VersionCheck, VersionContext
 from .state import InstallRecord, OverrideStore, StateStore
 from .versions import LATEST, ResolutionCache, ResolutionError, VersionRequest, VersionSpec
 from . import placeholders as ph
@@ -432,6 +432,10 @@ class App:
             when the entry declares none.
         homepage: The app's web page or source repository as an absolute
             ``http(s)`` URL, or ``None`` when the entry declares none.
+        version_check: The read-only command that reports the installed
+            version (``version_check`` in the inventory), or ``None``; it
+            runs only when no package manager reports a version (see
+            :meth:`AppInventory.installed_versions`).
 
     Install hooks have distinct scopes: a custom installer is an install
     method of its own, :attr:`manager_post_install` holds steps that run only
@@ -496,6 +500,7 @@ class App:
         self.versions: dict[str, VersionSpec] = {}
         self.default_version: str = LATEST
         self.manager_versions: dict[str, dict[str, str]] = {}
+        self.version_check: VersionCheck | None = None
         self._inventory = None
         self._managers: dict[str, dict[str, str]] = dict()
         self._installers: dict[str, Script] = dict()
@@ -1049,6 +1054,7 @@ class AppInventory:
     #: others depend on further fields and are checked with the whole entry.
     STANDALONE_FIELDS = (
         'description', 'homepage', 'candidate', 'category', 'tags', 'dependencies', 'provides', 'commands', 'versions',
+        'version_check',
     )
 
     def check_field(self, name: str, key: str, value) -> str | None:
@@ -1582,6 +1588,7 @@ class AppInventory:
         dependencies_data = self._normalize_dependencies(data.get('dependencies'))
         provides_data = self._normalize_provides(name, data.get('provides'))
         commands_data = self._normalize_commands(name, data.get('commands'))
+        version_check = VersionCheck.from_data(name, data['version_check']) if data.get('version_check') is not None else None
         description = self._normalize_description(name, data.get('description'))
         homepage = self._normalize_homepage(name, data.get('homepage'))
         if name in dependencies_data:
@@ -1619,6 +1626,7 @@ class AppInventory:
         )
         app.versions = versions
         app.default_version = default_version
+        app.version_check = version_check
         implemented = _get_implemented()
         for manager_name, manager_data in managers_data.items():
             replacement = REMOVED_MANAGERS.get(manager_name)
@@ -2402,7 +2410,7 @@ class AppInventory:
 
     PREFETCH_WORKERS = 8
 
-    def prefetch_install_state(self, apps) -> None:
+    def prefetch_install_state(self, apps, *, versions: bool = False) -> None:
         """Read, concurrently, the installed-package lists that checking ``apps`` will need.
 
         For apps without a recorded install state, the manager entries are
@@ -2412,6 +2420,11 @@ class AppInventory:
         (:meth:`is_app_installed`) then run no command for those managers.
         Failures are left to those checks, which ask per package as before.
         Only reads the host; meant for listings, not install runs.
+
+        Args:
+            apps: The apps the listing shows.
+            versions: Also read the lists of apps with a recorded install
+                state, which :meth:`installed_versions` asks every manager about.
         """
         import contextvars
         from concurrent.futures import ThreadPoolExecutor
@@ -2421,7 +2434,7 @@ class AppInventory:
         managers = _get_managers()
         groups: dict[tuple[str, object], tuple[object, list[tuple[dict, str]]]] = {}
         for app in apps:
-            if app.installed is not None:
+            if app.installed is not None and not versions:
                 continue
             for manager_name, target_mgr in app.managers.items():
                 manager = managers.get(manager_name)
@@ -2477,6 +2490,48 @@ class AppInventory:
             except Exception:
                 continue
         return self._is_installed_via_path(app)
+
+    def installed_versions(self, app: App, *, installed: bool | None = None) -> list[vs.InstalledVersion]:
+        """Return the versions of ``app`` installed on the host, from every source that finds it.
+
+        Every available manager the app declares contributes the entries it
+        reports (see :meth:`aplet.managers._PackageManager.installed_versions`),
+        whatever the install record says: the recorded install method first,
+        then the methods in preference order, then the other declared
+        managers. When no manager reports a known version, the app's
+        ``version_check`` command runs and adds one entry. An app that is not
+        installed has no installed versions. Nothing is stored.
+
+        Args:
+            app: The app.
+            installed: Whether the app is installed, when the caller already
+                knows; detected with :meth:`is_app_installed` otherwise.
+        """
+        if installed is None:
+            installed = self.is_app_installed(app)
+        if not installed:
+            return []
+        managers = _get_managers()
+        record = self._state.record(app.name)
+        recorded = [record.method] if record is not None and record.installed and record.method else []
+        order = [*recorded, *self._ordered_available_methods(app, include_installers=False), *app.managers]
+        entries: list[vs.InstalledVersion] = []
+        for manager_name in dict.fromkeys(order):
+            manager = managers.get(manager_name)
+            if manager is None or manager_name not in app.managers:
+                continue
+            target_mgr = app.managers[manager_name]
+            try:
+                if not manager.available_on_host():
+                    continue
+                found = manager.installed_versions(target_mgr, self._get_manager_candidate(app, target_mgr))
+            except Exception as exc:  # One manager failing leaves the others' answers.
+                logger.debug(f"Unable to read the installed {manager_name} versions of '{app.name}': {exc}")
+                continue
+            entries.extend(found or [])
+        if app.version_check is not None and not any(entry.version for entry in entries):
+            entries.append(vs.InstalledVersion(vs.VERSION_CHECK_SOURCE, None, app.version_check.run(app.name)))
+        return entries
 
     def _installed_state_for_method(self, app: App, method_name: str) -> bool | None:
         if app.installed is not None:

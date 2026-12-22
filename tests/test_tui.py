@@ -405,6 +405,67 @@ def api(modules, host):
     return load_inventory(modules, APPS)
 
 
+class TestInstalledVersionsDetails:
+    @pytest.fixture
+    def pacman_versions(self, modules, monkeypatch):
+        """Make pacman report ``tmux`` at 3.5a-1; ``gate`` holds the answer until it is set."""
+        import threading
+
+        gate = threading.Event()
+        gate.set()
+        asked = []
+
+        def installed_versions(cls, target_mgr, candidate):
+            asked.append(candidate)
+            gate.wait(10)
+            return [modules.versions.InstalledVersion('pacman', candidate, '3.5a-1')] if candidate == 'tmux' else []
+
+        monkeypatch.setattr(modules.managers.Pacman, 'installed_versions', classmethod(installed_versions))
+        modules.state.StateStore().record_install('tmux', source='user', method='pacman', package='tmux', manager={})
+        return gate, asked
+
+    def test_details_show_the_installed_versions(self, modules, api, pacman_versions):
+        api.reload()
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tmux')
+                await settle(pilot, app)
+                body = catalog(app).query_one('#detail-body').plain
+                assert 'installed_versions  3.5a-1 (pacman)' in body
+                # Highlighting again reuses the versions found.
+                await highlight(pilot, app, 'htop')
+                await highlight(pilot, app, 'tmux')
+                await settle(pilot, app)
+                assert pacman_versions[1] == ['tmux']
+
+        run(scenario())
+
+    def test_slow_detection_keeps_navigation(self, modules, api, pacman_versions):
+        gate, _ = pacman_versions
+        gate.clear()
+        api.reload()
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tmux')
+                body = catalog(app).query_one('#detail-body').plain
+                assert 'installed_versions' in body and 'detecting' in body
+                await highlight(pilot, app, 'httpie')
+                assert 'HTTP client' in catalog(app).query_one('#detail-body').plain
+                gate.set()
+                await highlight(pilot, app, 'tmux')
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tmux')
+                assert '3.5a-1 (pacman)' in catalog(app).query_one('#detail-body').plain
+
+        run(scenario())
+
+
 class TestShell:
     def test_catalog_lists_every_app_with_its_state(self, modules, host, api):
         modules.state.StateStore().record_install('tmux', source='user', method='pacman', package='tmux', manager={})

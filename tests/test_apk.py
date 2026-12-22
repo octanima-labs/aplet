@@ -34,6 +34,7 @@ QUERY_JSON = '''[
     ]
   }, {
     "name": "ripgrep",
+    "version": "14.1.1-r0",
     "provides": [
       "cmd:rg=14.1.1-r0"
     ]
@@ -124,9 +125,16 @@ class TestDetection:
     def test_query_json_lists_names_and_provides_without_versions(self, modules):
         names = modules.managers.Apk.parse_query_json(QUERY_JSON)
 
-        assert {'alpine-baselayout', 'apk-tools', 'ripgrep', 'cmd:rg', 'cmd:apk', 'apk-tools3', '/bin/sh'} <= names
+        assert {'alpine-baselayout', 'apk-tools', 'ripgrep', 'cmd:rg', 'cmd:apk', 'apk-tools3', '/bin/sh'} <= names.keys()
         assert 'so:libapk.so.3.0.0' in names
         assert not any('=' in name for name in names)
+
+    def test_parse_keeps_versions(self, modules):
+        names = modules.managers.Apk.parse_query_json(QUERY_JSON)
+
+        assert names['ripgrep'] == '14.1.1-r0'
+        assert names['cmd:rg'] == '14.1.1-r0'
+        assert names['alpine-baselayout'] is None
 
     @pytest.mark.parametrize('output', ['', 'not json', '{"name": "x"}', '[]', '[\n]\n', '["x"]'])
     def test_malformed_or_empty_query_output_raises(self, modules, output):
@@ -142,7 +150,7 @@ class TestDetection:
 
         names = modules.managers.Apk.read_installed()
 
-        assert calls == [['apk', 'query', '--installed', '--fields', 'name,provides', '--format', 'json', '*']]
+        assert calls == [['apk', 'query', '--installed', '--fields', 'name,version,provides', '--format', 'json', '*']]
         assert 'ripgrep' in names
 
     @pytest.mark.parametrize('candidate, installed', [

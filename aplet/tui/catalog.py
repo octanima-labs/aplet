@@ -465,6 +465,12 @@ class CatalogScreen(Screen):
         if not entry.detected:
             detecting = Text(f"{self.symbols['detecting']} detecting", style='dim')
             fields = [(key, detecting if key == 'installed' else value) for key, value in fields]
+        elif entry.view.installed and entry.view.installed_versions is None:
+            # Installed versions are detected when the app is first highlighted, in the background.
+            self.app.request_versions(entry.name)
+            after = 'record' if any(key == 'record' for key, _ in fields) else 'installed'
+            position = next(index for index, (key, _) in enumerate(fields) if key == after) + 1
+            fields.insert(position, ('installed_versions', Text(f"{self.symbols['detecting']} detecting", style='dim')))
         details.show(self._about(entry.view), self._tags(entry.view), group_fields([*fields, *self._inventory_rows(entry)]))
 
     def _fit_bar(self) -> None:

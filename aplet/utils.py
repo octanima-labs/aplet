@@ -539,7 +539,8 @@ class Shell:
         Args:
             cmd: Command or multi-line script.
             check: Raise :class:`CommandError` on a non-zero exit status (default).
-            timeout: Seconds to wait before killing the command.
+            timeout: Seconds to wait before killing the command; with
+                ``start_new_session``, the processes it started are killed too.
             input: Text written to the command's standard input.
             capture_output: ``False`` leaves the output on the terminal,
                 unread and unreported.
@@ -652,6 +653,8 @@ class Shell:
             started.finish()
             raise
         except subprocess.TimeoutExpired as exc:
+            if kwargs.get('start_new_session') is True:
+                _kill_process_tree(process, use_process_group)
             process.kill()
             process.wait()
             result = started.finish()
@@ -726,6 +729,24 @@ class _StartedCommand:
             self.process.args, returncode, self._readers[0].text(), self._readers[1].text()
         )
         return self._finished
+
+
+def _kill_process_tree(process: subprocess.Popen, use_process_group: bool) -> None:
+    """Kill ``process`` and the processes it started: its process group on POSIX, ``taskkill /T`` on Windows.
+
+    Commands that outlive their time limit may have started programs that
+    keep the output pipes open; killing only the shell would leave them running.
+    """
+    if use_process_group:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    elif platform.system() == 'Windows':
+        subprocess.run(
+            ['taskkill', '/T', '/F', '/PID', str(process.pid)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
 
 
 #: Seconds between checks for a cancelled run while a command runs.

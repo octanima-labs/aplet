@@ -30,7 +30,7 @@ INVENTORY = 'Inventory'
 OTHER = 'Other'
 
 SECTIONS: dict[str, tuple[str, ...]] = {
-    STATUS: ('installed', 'record', 'versions', 'hidden'),
+    STATUS: ('installed', 'record', 'installed_versions', 'versions', 'hidden'),
     METHODS: ('method', 'methods', 'unavailable', 'preference'),
     DEFINITION: ('managers', 'installers', 'uninstallers', 'post_install', 'probes', 'commands'),
     RELATIONS: ('dependencies', 'provides'),

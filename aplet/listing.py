@@ -11,6 +11,10 @@ agree:
   ``key  value`` lines per app.
 - :func:`to_json` for ``--json``.
 
+Installed versions (what the host has, unlike the declared ``versions``) are
+detected only when asked for (``-V/--installed-versions``, ``--details``,
+``inv show``): see :func:`installed_versions_label` and :func:`primary_installed_version`.
+
 ``aplet inv show`` uses the detail blocks with the ``record`` line
 (``record=True``), :func:`orphan_block` for orphaned apps, and :func:`show_json`.
 
@@ -26,6 +30,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .state import InstallRecord
+from .versions import MULTI_VERSION_SOURCES, InstalledVersion
 
 
 INSTALLED = 'INSTALLED'
@@ -34,16 +39,20 @@ NAME = 'NAME'
 METHOD = 'METHOD'
 METHODS = 'METHODS'
 UNAVAILABLE = 'UNAVAILABLE METHODS'
+INSTALLED_VERSION = 'INSTALLED VERSION'
 TAGS = 'TAGS'
 HIDDEN_BY = 'HIDDEN BY'
 
 INSTALLED_MARK = '✓'
 NONE = 'none'
+UNKNOWN = 'unknown'
+UNKNOWN_VERSION = '?'
 # U+FE0F asks for the emoji presentation; terminals disagree on its width.
 VARIATION_SELECTOR = '️'
 
 DETAIL_KEYS = (
-    'description', 'homepage', 'installed', 'record', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
+    'description', 'homepage', 'installed', 'record', 'installed_versions', 'method', 'methods', 'unavailable', 'versions',
+    'managers', 'installers',
     'uninstallers', 'post_install', 'probes', 'dependencies', 'provides', 'preference',
     'category', 'tags', 'commands', 'source', 'overrides',
 )
@@ -92,6 +101,9 @@ class AppView:
         detected: ``False`` for a view built without probing the host (see
             :func:`build_static_view`): ``installed`` and the method fields
             are then unknown and left empty.
+        installed_versions: The versions found on the host (see
+            :meth:`aplet.inventory.AppInventory.installed_versions`), or
+            ``None`` when they were not detected for this view.
     """
 
     name: str
@@ -126,6 +138,7 @@ class AppView:
     record: InstallRecord | None = None
     hidden_by: str | None = None
     detected: bool = True
+    installed_versions: tuple[InstalledVersion, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -211,10 +224,16 @@ def build_static_view(inventory, app, *, icon_resolver=None) -> AppView:
     )
 
 
-def build_view(inventory, app, *, icon_resolver=None) -> AppView:
-    """Return the :class:`AppView` of ``app``, probing whether it is installed."""
+def build_view(inventory, app, *, icon_resolver=None, versions: bool = False) -> AppView:
+    """Return the :class:`AppView` of ``app``, probing whether it is installed.
+
+    With ``versions``, also detect its installed versions (see
+    :meth:`aplet.inventory.AppInventory.installed_versions`).
+    """
     static = build_static_view(inventory, app, icon_resolver=icon_resolver)
     installed = inventory.is_app_installed(app)
+    if versions:
+        static = replace(static, installed_versions=tuple(inventory.installed_versions(app, installed=installed)))
     choice, methods, unavailable, bootstrap = inventory.method_overview(app, installed)
     custom = set(app.uninstallers if installed else app.installers)
     return replace(
@@ -231,9 +250,9 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
     )
 
 
-def build_views(inventory, apps, *, icon_resolver=None) -> list[AppView]:
-    """Return the views of ``apps`` sorted by name, case-insensitively."""
-    views = [build_view(inventory, app, icon_resolver=icon_resolver) for app in apps]
+def build_views(inventory, apps, *, icon_resolver=None, versions: bool = False) -> list[AppView]:
+    """Return the views of ``apps`` sorted by name, case-insensitively; ``versions`` as for :func:`build_view`."""
+    views = [build_view(inventory, app, icon_resolver=icon_resolver, versions=versions) for app in apps]
     return sorted(views, key=lambda view: (view.name.casefold(), view.name))
 
 
@@ -258,6 +277,7 @@ def build_orphans(records: list[InstallRecord], excluded_by=None) -> list[Orphan
 
 def columns(
     *, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
+    versions: bool = False,
 ) -> list[str]:
     """Return the table columns, in display order, for the given options.
 
@@ -267,6 +287,7 @@ def columns(
         all_methods: Show ``METHODS`` and ``UNAVAILABLE METHODS`` instead of ``METHOD``.
         tags: Show the ``TAGS`` column (search ``--show-tags``).
         hidden: Show the ``HIDDEN BY`` column (``inv list --hidden``).
+        versions: Show the ``INSTALLED VERSION`` column (``-V/--installed-versions``).
     """
     result = []
     if installed:
@@ -275,6 +296,8 @@ def columns(
         result.append(ICON)
     result.append(NAME)
     result.extend([METHODS, UNAVAILABLE] if all_methods else [METHOD])
+    if versions:
+        result.append(INSTALLED_VERSION)
     if tags:
         result.append(TAGS)
     if hidden:
@@ -323,6 +346,8 @@ def _cell(view: AppView, column: str) -> Text:
         return _join([_method_text(view, name) for name in view.methods])
     if column == UNAVAILABLE:
         return _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
+    if column == INSTALLED_VERSION:
+        return Text(installed_version_cell(view))
     if column == TAGS:
         return Text(', '.join(view.tags), style='green')
     if column == HIDDEN_BY:
@@ -344,6 +369,73 @@ def table(views: list[AppView], column_names: list[str]) -> Table:
     for view in views:
         result.add_row(*(_cell(view, name) for name in column_names))
     return result
+
+
+def _version_text(version: str | None) -> str:
+    return version if version else UNKNOWN_VERSION
+
+
+def primary_installed_version(entries) -> tuple[InstalledVersion | None, int]:
+    """Return the installed version to show where only one fits, and how many other sources report the app.
+
+    ``entries`` come in source order (the recorded method first, then the
+    preference order, then ``version_check``; see
+    :meth:`aplet.inventory.AppInventory.installed_versions`). The primary
+    entry is the first source's active entry, its first package for a
+    multi-package candidate.
+    """
+    entries = list(entries or ())
+    if not entries:
+        return None, 0
+    source = entries[0].source
+    own = [entry for entry in entries if entry.source == source]
+    primary = next((entry for entry in own if entry.active), own[0])
+    return primary, len({entry.source for entry in entries} - {source})
+
+
+def installed_version_cell(view: AppView) -> str:
+    """Return the ``INSTALLED VERSION`` cell: the primary version, ``+N`` for other sources, ``?`` when unknown.
+
+    Empty for an app that is not installed.
+    """
+    if not view.installed:
+        return ''
+    primary, others = primary_installed_version(view.installed_versions)
+    text = _version_text(primary.version if primary is not None else None)
+    return f'{text} +{others}' if others else text
+
+
+def installed_versions_label(entries, *, installed: bool) -> str:
+    """Return the installed versions as text, such as ``1.2.4-1 (apt), 1.3.0 (snap)``.
+
+    Each source appears once with its version when all its packages share
+    it; otherwise as ``PACKAGE VERSION, PACKAGE VERSION (SOURCE)``. Sources
+    that keep several versions write each one, the active one as
+    ``VERSION (SOURCE, active)``. ``?`` stands for an unknown version,
+    ``unknown`` for an installed app without entries, and ``none`` for an app
+    that is not installed.
+    """
+    if not installed:
+        return NONE
+    entries = list(entries or ())
+    if not entries:
+        return UNKNOWN
+    groups: dict[str, list[InstalledVersion]] = {}
+    for entry in entries:
+        groups.setdefault(entry.source, []).append(entry)
+    parts: list[str] = []
+    for source, items in groups.items():
+        if source in MULTI_VERSION_SOURCES or any(not item.active for item in items):
+            parts.extend(
+                f"{_version_text(item.version)} ({source}, active)" if item.active else f"{_version_text(item.version)} ({source})"
+                for item in items
+            )
+        elif len({item.version for item in items}) == 1:
+            parts.append(f"{_version_text(items[0].version)} ({source})")
+        else:
+            packages = ', '.join(f"{item.package} {_version_text(item.version)}" for item in items)
+            parts.append(f"{packages} ({source})")
+    return ', '.join(parts)
 
 
 def plain_rows(views: list[AppView], column_names: list[str]) -> list[str]:
@@ -394,6 +486,9 @@ def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) ->
         empty: Keep the fields without a value, shown as ``none``; with
             ``False`` they are left out. ``installed`` and ``versions`` always
             have a value.
+
+    ``installed_versions`` follows ``installed`` (and ``record``) when the
+    view's installed versions were detected.
     """
     method = None
     if view.method:
@@ -417,6 +512,8 @@ def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) ->
     fields += [
         ('installed', Text('yes', style='green') if view.installed else Text('no')),
         *([('record', Text(record_label(view.record)) if view.record is not None else None)] if record else []),
+        *([('installed_versions', Text(installed_versions_label(view.installed_versions, installed=view.installed)))]
+          if view.installed_versions is not None else []),
         ('method', method),
         ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else None),
         ('unavailable', _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
@@ -606,7 +703,9 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
 
     With ``record`` (``aplet inv show``), the object also holds ``record``:
     the install record's ``source``, ``method``, ``package``, ``venv``,
-    ``version`` and ``version_value``, or ``None`` without a record.
+    ``version`` and ``version_value``, or ``None`` without a record. When
+    the view's installed versions were detected, ``installed_versions``
+    lists them (``source``, ``package``, ``version``, ``active``).
     """
     result = {
         'name': view.name,
@@ -639,6 +738,8 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
         'overrides': list(view.overrides),
         'hidden': view.hidden_by,
     }
+    if view.installed_versions is not None:
+        result['installed_versions'] = [entry.to_json() for entry in view.installed_versions]
     if record:
         result['record'] = _record_json(view.record)
     return result

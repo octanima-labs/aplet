@@ -42,6 +42,12 @@ def cli(modules, host, monkeypatch, capsys):
         lambda self, app, name: app.name in detected,
     )
     monkeypatch.setattr(modules.inventory.AppInventory, '_is_installed_via_path', lambda self, app: app.name in detected)
+    # Managers report version 1.0 of the detected apps' packages, and nothing else, on every platform.
+    for manager in modules.managers.MANAGERS.values():
+        monkeypatch.setattr(manager, 'installed_versions', classmethod(
+            lambda cls, target_mgr, candidate: [modules.versions.InstalledVersion(cls.NAME, candidate, '1.0')]
+            if candidate in detected else []
+        ))
     state = modules.state.StateStore()
     state.record_install('tmux', source='user', method='pacman', package='tmux', manager={})
 
@@ -210,23 +216,23 @@ class TestDetails:
         blocks = {block.split('\n', 1)[0]: block for block in out.strip().split('\n\n')}
 
         assert list(blocks) == ['aptonly', 'Bat', 'tmux']
-        assert '  installed     yes' in blocks['tmux']
-        assert '  method        pacman (recorded)' in blocks['tmux']
-        assert '  method        none' in blocks['aptonly']
-        assert '  unavailable   apt' in blocks['Bat']
-        assert '  source        user' in blocks['tmux']
+        assert '  installed           yes' in blocks['tmux']
+        assert '  method              pacman (recorded)' in blocks['tmux']
+        assert '  method              none' in blocks['aptonly']
+        assert '  unavailable         apt' in blocks['Bat']
+        assert '  source              user' in blocks['tmux']
 
     def test_blocks_of_the_whole_catalog(self, cli):
         out, _ = cli('inv', 'list', '--details', '--all')
         blocks = {block.split('\n', 1)[0]: block for block in out.strip().split('\n\n')}
 
-        assert '  installed     no' in blocks['steam']
-        assert "  managers      gitnest (installs 'gitnest' first)" in blocks['tool']
+        assert '  installed           no' in blocks['steam']
+        assert "  managers            gitnest (installs 'gitnest' first)" in blocks['tool']
 
     def test_search_details(self, cli):
         out, _ = cli('inv', 'search', '-d', '-n', 'tmux')
 
-        assert out.startswith('tmux\n  installed     yes\n')
+        assert out.startswith('tmux\n  installed           yes\n')
 
 
 class TestDetailBlock:
@@ -238,22 +244,22 @@ class TestDetailBlock:
 
         assert block == (
             'demo\n'
-            '  installed     no\n'
-            '  method        none\n'
-            '  methods       none\n'
-            '  unavailable   none\n'
-            '  versions      latest (default)\n'
-            '  managers      none\n'
-            '  installers    none\n'
-            '  uninstallers  none\n'
-            '  post_install  none\n'
-            '  probes        none\n'
-            '  dependencies  none\n'
-            '  provides      none\n'
-            '  preference    none\n'
-            '  category      none\n'
-            '  tags          none\n'
-            '  source        none'
+            '  installed           no\n'
+            '  method              none\n'
+            '  methods             none\n'
+            '  unavailable         none\n'
+            '  versions            latest (default)\n'
+            '  managers            none\n'
+            '  installers          none\n'
+            '  uninstallers        none\n'
+            '  post_install        none\n'
+            '  probes              none\n'
+            '  dependencies        none\n'
+            '  provides            none\n'
+            '  preference          none\n'
+            '  category            none\n'
+            '  tags                none\n'
+            '  source              none'
         )
 
 
@@ -347,10 +353,11 @@ class TestShow:
     def test_record_line_follows_installed(self, cli):
         lines = show_blocks(cli('inv', 'show', 'tmux')[0])['tmux']
 
-        assert lines[:3] == [
-            '  installed     yes',
-            "  record        pacman, package tmux, from 'user'",
-            '  method        pacman (recorded)',
+        assert lines[:4] == [
+            '  installed           yes',
+            "  record              pacman, package tmux, from 'user'",
+            '  installed_versions  unknown',
+            '  method              pacman (recorded)',
         ]
 
     def test_record_with_version_value(self, cli, modules):
@@ -361,19 +368,19 @@ class TestShow:
 
         lines = show_blocks(cli('inv', 'show', 'nodejs')[0])['nodejs']
 
-        assert "  record        gitnest, version 20 (v20.18.1), from 'builtin'" in lines
+        assert "  record              gitnest, version 20 (v20.18.1), from 'builtin'" in lines
 
     def test_version_value_equal_to_the_name_is_omitted(self, cli, modules):
         modules.state.StateStore().record_install('steam', source=None, method='pacman', version='1.0', version_value='1.0', venv='.venv')
 
         lines = show_blocks(cli('inv', 'show', 'steam')[0])['steam']
 
-        assert '  record        pacman, version 1.0, venv .venv' in lines
+        assert '  record              pacman, version 1.0, venv .venv' in lines
 
     def test_without_record(self, cli):
         lines = show_blocks(cli('inv', 'show', 'Bat')[0])['Bat']
 
-        assert lines[:2] == ['  installed     yes', '  record        none']
+        assert lines[:2] == ['  installed           yes', '  record              none']
 
     def test_record_without_details(self, modules):
         record = modules.state.InstallRecord('demo', installed=True)
@@ -386,8 +393,8 @@ class TestShow:
         out, err = cli('inv', 'show', 'neovim')
 
         assert show_blocks(out) == {'neovim': [
-            '  installed     yes (orphaned: no inventory defines it)',
-            "  record        apt, package neovim, from 'alice'",
+            '  installed           yes (orphaned: no inventory defines it)',
+            "  record              apt, package neovim, from 'alice'",
         ]}
         assert cli.code == 0
         assert '[!]' not in err
@@ -531,3 +538,94 @@ class TestStaticView:
         assert view.method is None
         assert view.category == ('system',)
         assert view.tags == ('cli',)
+
+
+class TestInstalledVersions:
+    def test_column_after_the_method(self, cli):
+        rows = [row.split('\t') for row in cli('inv', 'list', '-V')[0].splitlines()]
+
+        assert rows == [['aptonly', 'none', '?'], ['Bat', 'pacman', '1.0'], ['tmux', 'pacman', '?']]
+
+    def test_every_column_in_order(self, cli):
+        out, _ = cli('inv', 'list', '--all', '--icons', '--all-methods', '--installed-versions', tty=True)
+
+        header = plain(out).splitlines()[1].split()
+        assert header == ['INSTALLED', 'ICON', 'NAME', 'METHODS', 'UNAVAILABLE', 'METHODS', 'INSTALLED', 'VERSION']
+
+    def test_other_managers_are_counted(self, cli, host):
+        host.tool('apt')
+
+        rows = {row.split('\t')[0]: row.split('\t')[-1] for row in cli('inv', 'list', '-V')[0].splitlines()}
+
+        assert rows['Bat'] == '1.0 +1'
+        assert rows['aptonly'] == '1.0'
+
+    def test_column_is_empty_for_apps_not_installed(self, cli):
+        rows = {row.split('\t')[1]: row.split('\t')[-1] for row in cli('inv', 'list', '--all', '-V')[0].splitlines()}
+
+        assert rows['steam'] == ''
+
+    def test_search_column_before_tags(self, cli):
+        out, _ = cli('inv', 'search', '-n', 'tmux', '-V', '--show-tags', tty=True)
+
+        assert plain(out).splitlines()[1].split() == ['INSTALLED', 'NAME', 'METHOD', 'INSTALLED', 'VERSION', 'TAGS']
+
+    def test_details_show_the_line(self, cli):
+        blocks = show_blocks(cli('inv', 'list', '--details')[0])
+
+        assert blocks['Bat'][:2] == ['  installed           yes', '  installed_versions  1.0 (pacman)']
+
+    def test_details_of_an_app_not_installed(self, cli):
+        blocks = show_blocks(cli('inv', 'list', '--details', '--all')[0])
+
+        assert '  installed_versions  none' in blocks['steam']
+
+    def test_details_with_installed_versions(self, cli):
+        assert cli('inv', 'list', '--details', '-V')[0] == cli('inv', 'list', '--details')[0]
+
+    def test_without_versions_no_manager_is_asked(self, cli, modules, monkeypatch):
+        asked = []
+        monkeypatch.setattr(modules.inventory.AppInventory, 'installed_versions', lambda self, app, **kwargs: asked.append(app.name) or [])
+
+        cli('inv', 'list', '--all')
+        cli('inv', 'search', '-n', 'tmux')
+        cli('inv', 'list', '--json', '--details')
+
+        assert asked == []
+
+    def test_json_only_with_the_option(self, cli):
+        without = json.loads(cli('inv', 'list', '--json')[0])['result']['apps']
+        with_versions = {app['name']: app for app in json.loads(cli('inv', 'list', '--json', '-V')[0])['result']['apps']}
+
+        assert all('installed_versions' not in app for app in without)
+        assert with_versions['Bat']['installed_versions'] == [
+            {'source': 'pacman', 'package': 'Bat', 'version': '1.0', 'active': True},
+        ]
+        assert with_versions['tmux']['installed_versions'] == []
+
+    def test_search_json(self, cli):
+        apps = json.loads(cli('inv', 'search', '-n', 'Bat', '--json', '-V')[0])['result']['apps']
+
+        assert apps[0]['installed_versions'][0]['version'] == '1.0'
+
+    def test_show_always_has_them(self, cli):
+        app = json.loads(cli('inv', 'show', '--json', 'Bat')[0])['result']['apps'][0]
+        block = show_blocks(cli('inv', 'show', 'Bat')[0])['Bat']
+
+        assert app['installed_versions'] == [{'source': 'pacman', 'package': 'Bat', 'version': '1.0', 'active': True}]
+        assert block[:3] == ['  installed           yes', '  record              none', '  installed_versions  1.0 (pacman)']
+
+    def test_state_file_unchanged(self, cli, modules):
+        before = modules.state_path.read_bytes()
+
+        cli('inv', 'list', '-V')
+
+        assert modules.state_path.read_bytes() == before
+
+    def test_help_tells_installed_from_declared_versions(self, cli, capsys):
+        with pytest.raises(SystemExit):
+            cli('inv', 'list', '--help')
+
+        help_text = ' '.join(capsys.readouterr().out.split())
+        assert '-V, --installed-versions' in help_text
+        assert 'not the declared versions' in help_text

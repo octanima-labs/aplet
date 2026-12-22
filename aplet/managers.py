@@ -16,6 +16,7 @@ import yaml
 from . import elevation
 from . import session
 from . import utils as ut
+from .versions import InstalledVersion
 import re
 
 
@@ -122,6 +123,7 @@ class DetectionCache:
     _entries: dict[tuple[str, Hashable], object] = {}
     _key_locks: dict[tuple[str, Hashable], threading.Lock] = {}
     _answers: dict[tuple[str, Hashable], bool | None] = {}
+    _versions: dict[tuple[str, Hashable], str | None] = {}
     _lock = threading.Lock()
 
     @classmethod
@@ -174,6 +176,20 @@ class DetectionCache:
             return True, cls._answers[(manager.NAME, key)]
 
     @classmethod
+    def store_versions(cls, manager: type['_PackageManager'], versions: dict[Hashable, str | None]) -> None:
+        """Remember the installed version per package of ``manager``, for managers without a list (see :meth:`version`)."""
+        with cls._lock:
+            cls._versions.update(((manager.NAME, key), value) for key, value in versions.items())
+
+    @classmethod
+    def version(cls, manager: type['_PackageManager'], key: Hashable) -> tuple[bool, str | None]:
+        """Return ``(found, version)`` for the per-package version stored for ``key``."""
+        with cls._lock:
+            if (manager.NAME, key) not in cls._versions:
+                return False, None
+            return True, cls._versions[(manager.NAME, key)]
+
+    @classmethod
     def is_cached(cls, manager: type['_PackageManager'], scope: Hashable = None) -> bool:
         """Return whether ``manager`` and ``scope`` were already looked up in this command."""
         with cls._lock:
@@ -189,6 +205,7 @@ class DetectionCache:
             cls._entries.clear()
             cls._key_locks.clear()
             cls._answers.clear()
+            cls._versions.clear()
         Gitnest.clear_cache()
         ut.Platform.forget_package_managers()
 
@@ -451,9 +468,12 @@ class _PackageManager:
     def read_installed(cls, scope: Hashable = None) -> object | None:
         """Read the installed packages of ``scope`` with one command.
 
-        Returns a manager-specific collection that :meth:`installed_in`
-        understands, or ``None`` when the manager offers no such list. Raising
-        means the list could not be read; checks then ask per package.
+        Returns a manager-specific collection that :meth:`installed_in` and
+        :meth:`installed_versions_in` understand, or ``None`` when the manager
+        offers no such list. Lists map each package name to its installed
+        version (``None`` when the manager does not tell it), so membership
+        tests answer :meth:`installed_in`. Raising means the list could not be
+        read; checks then ask per package.
         """
         return None
 
@@ -475,6 +495,71 @@ class _PackageManager:
         """Return whether every whitespace-separated package of ``candidate`` is in ``names``."""
         tokens = shlex.split(candidate)
         return bool(tokens) and all(token in names for token in tokens)
+
+    # Installed versions
+
+    @classmethod
+    def installed_versions(cls, target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion] | None:
+        """Return the installed versions of ``candidate``'s packages, or ``None`` when unknown.
+
+        Answers from the same installed-package list as
+        :meth:`is_installed_target` (read once per command through
+        :class:`DetectionCache`), and otherwise asks the manager
+        (:meth:`_query_installed_versions`). An empty list means the packages
+        are not installed.
+        """
+        packages = DetectionCache.packages(cls, cls.snapshot_scope(target_mgr, candidate))
+        if packages is not None:
+            return cls.installed_versions_in(packages, target_mgr, candidate)
+        return cls._query_installed_versions(target_mgr, candidate)
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the package names of ``candidate`` that get one installed-version entry each.
+
+        The default is every whitespace-separated token that is not an option.
+        """
+        return [token for token in shlex.split(candidate) if not token.startswith('-')]
+
+    @classmethod
+    def package_version(cls, packages: object, target_mgr: dict[str, str], package: str) -> str | None:
+        """Return the version ``packages`` (from :meth:`read_installed`) records for ``package``, or ``None``."""
+        if isinstance(packages, dict):
+            value = packages.get(package)
+            return value if isinstance(value, str) and value else None
+        return None
+
+    @classmethod
+    def installed_versions_in(cls, packages: object, target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion]:
+        """Return one active entry per package of ``candidate`` when ``packages`` holds it installed, else ``[]``."""
+        if not cls.installed_in(packages, target_mgr, candidate):
+            return []
+        return [
+            InstalledVersion(cls.NAME, package, cls.package_version(packages, target_mgr, package))
+            for package in cls.version_packages(target_mgr, candidate)
+        ]
+
+    @classmethod
+    def _query_installed_versions(cls, target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion] | None:
+        """Ask the manager about ``candidate`` when it has no list: entries without versions when installed.
+
+        Managers that can tell the version of one package override
+        :meth:`_query_package_version`.
+        """
+        installed = cls.is_installed_target(target_mgr, candidate)
+        if installed is None:
+            return None
+        if not installed:
+            return []
+        return [
+            InstalledVersion(cls.NAME, package, cls._query_package_version(target_mgr, package))
+            for package in cls.version_packages(target_mgr, candidate)
+        ]
+
+    @classmethod
+    def _query_package_version(cls, target_mgr: dict[str, str], package: str) -> str | None:
+        """Return the installed version of one package, asking the manager; ``None`` when it cannot tell."""
+        return None
 
     @classmethod
     def exact_version_reason(cls, target_mgr: dict) -> str | None:
@@ -677,27 +762,35 @@ class Apt(_PackageManager):
         return result.returncode == 0 and 'install ok installed' in result.stdout
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the installed package names, plain and architecture-qualified."""
+    def _query_package_version(cls, target_mgr: dict[str, str], package: str) -> str | None:
+        """Ask ``dpkg-query -W -f='${Version}' PACKAGE`` for the installed version."""
+        result = cls._run_read_cmd(f"dpkg-query -W -f='${{Version}}' {ut.Shell.quote(package)}", check=False)
+        return ((result.stdout or '').strip() or None) if result.returncode == 0 else None
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the installed packages, plain and architecture-qualified names, with their versions."""
         result = cls._run_read_cmd(
-            "dpkg-query -W -f='${Package}\\t${binary:Package}\\t${Status}\\n'", check=False
+            "dpkg-query -W -f='${Package}\\t${binary:Package}\\t${Status}\\t${Version}\\n'", check=False
         )
         if result.returncode != 0:
             raise RuntimeError(f"dpkg-query exited with {result.returncode}")
         return cls.parse_dpkg_query(result.stdout)
 
     @staticmethod
-    def parse_dpkg_query(output: str) -> set[str]:
-        """Return the names of packages whose status is ``install ok installed`` in ``dpkg-query -W`` output.
+    def parse_dpkg_query(output: str) -> dict[str, str | None]:
+        """Return the packages whose status is ``install ok installed`` in ``dpkg-query -W`` output, with their versions.
 
-        Each line holds ``Package``, ``binary:Package`` and ``Status``,
-        separated by tabs; both names are kept.
+        Each line holds ``Package``, ``binary:Package``, ``Status`` and
+        ``Version``, separated by tabs; both names are kept and map to the
+        version (``None`` when the line has none).
         """
-        names: set[str] = set()
+        names: dict[str, str | None] = {}
         for line in (output or '').splitlines():
             fields = line.split('\t')
-            if len(fields) == 3 and fields[2].strip() == 'install ok installed':
-                names.update(name for name in fields[:2] if name)
+            if len(fields) in (3, 4) and fields[2].strip() == 'install ok installed':
+                version = fields[3].strip() if len(fields) == 4 else ''
+                names.update((name, version or None) for name in fields[:2] if name)
         return names
 
     @classmethod
@@ -967,21 +1060,34 @@ class Pacman(_PackageManager):
         return cls._run_read_cmd(f'pacman -Q {candidate}', check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the installed package names plus the names they provide (``pacman -Q NAME`` accepts both)."""
+    def _query_package_version(cls, target_mgr: dict[str, str], package: str) -> str | None:
+        """Ask ``pacman -Q PACKAGE`` (``NAME VERSION``) for the installed version."""
+        result = cls._run_read_cmd(f'pacman -Q {ut.Shell.quote(package)}', check=False)
+        fields = (result.stdout or '').split()
+        return fields[1] if result.returncode == 0 and len(fields) >= 2 else None
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the installed package names plus the names they provide (``pacman -Q NAME`` accepts both), with versions."""
         result = cls._run_read_cmd('LC_ALL=C pacman -Qi', check=False)
         if result.returncode != 0:
             raise RuntimeError(f"pacman -Qi exited with {result.returncode}")
         return cls.parse_query_info(result.stdout)
 
     @staticmethod
-    def parse_query_info(output: str) -> set[str]:
-        """Return the ``Name`` and ``Provides`` names in ``pacman -Qi`` output, versions removed.
+    def parse_query_info(output: str) -> dict[str, str | None]:
+        """Return the ``Name`` and ``Provides`` names in ``pacman -Qi`` output, each with an installed version.
+
+        A package name maps to its ``Version``; a provided name (its own
+        version constraint removed) maps to the version of the package that
+        provides it, unless a package has that name.
 
         Raises:
             ValueError: The output lists no package.
         """
-        names: set[str] = set()
+        packages: dict[str, str | None] = {}
+        provided: dict[str, str | None] = {}
+        current = None
         key = None
         for line in (output or '').splitlines():
             if line[:1].isspace() and key == 'Provides':
@@ -990,14 +1096,22 @@ class Pacman(_PackageManager):
                 key, _, value = line.partition(':')
                 key = key.strip()
                 if key == 'Name':
-                    names.add(value.strip())
+                    current = value.strip()
+                    packages[current] = None
+                    continue
+                if key == 'Version' and current is not None:
+                    packages[current] = value.strip() or None
                     continue
                 values = value.split() if key == 'Provides' else []
             else:
                 continue
-            names.update(item.split('=', 1)[0] for item in values if item != 'None')
-        if not names:
+            for item in values:
+                if item != 'None':
+                    provided.setdefault(item.split('=', 1)[0], current)
+        if not packages and not provided:
             raise ValueError('pacman -Qi listed no package')
+        names = {name: packages.get(provider) if provider is not None else None for name, provider in provided.items()}
+        names.update(packages)
         return names
 
     @classmethod
@@ -1101,6 +1215,10 @@ class Yay(_PackageManager):
     @classmethod
     def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
         return Pacman.installed_in(packages, target_mgr, candidate)
+
+    @classmethod
+    def _query_package_version(cls, target_mgr: dict[str, str], package: str) -> str | None:
+        return Pacman._query_package_version(target_mgr, package)
 
 
 class _RpmRepoManager(_PackageManager):
@@ -1316,12 +1434,33 @@ class _RpmRepoManager(_PackageManager):
         return cls._run_read_cmd(f'rpm -q {candidate}', check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the installed package names (``rpm -q NAME`` matches names, not provides)."""
-        result = cls._run_read_cmd("rpm -qa --qf '%{NAME}\\n'", check=False)
+    def _query_package_version(cls, target_mgr: dict[str, str], package: str) -> str | None:
+        """Ask ``rpm -q --qf '%{VERSION}-%{RELEASE}' PACKAGE`` for the installed version."""
+        result = cls._run_read_cmd(f"rpm -q --qf '%{{VERSION}}-%{{RELEASE}}\\n' {ut.Shell.quote(package)}", check=False)
+        lines = (result.stdout or '').split()
+        return lines[-1] if result.returncode == 0 and lines else None
+
+    @classmethod
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the installed package names (``rpm -q NAME`` matches names, not provides) with their versions."""
+        result = cls._run_read_cmd("rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\n'", check=False)
         if result.returncode != 0:
             raise RuntimeError(f"rpm -qa exited with {result.returncode}")
-        return {line.strip() for line in (result.stdout or '').splitlines() if line.strip()}
+        return cls.parse_query_all(result.stdout)
+
+    @staticmethod
+    def parse_query_all(output: str) -> dict[str, str | None]:
+        """Return ``NAME`` to ``VERSION-RELEASE`` from ``rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\n'`` output.
+
+        A package installed in several versions (such as ``kernel``) keeps
+        the last one listed.
+        """
+        names: dict[str, str | None] = {}
+        for line in (output or '').splitlines():
+            name, _, version = line.strip().partition('\t')
+            if name:
+                names[name] = version.strip() or None
+        return names
 
     @classmethod
     def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
@@ -1481,7 +1620,7 @@ class Apk(_PackageManager):
     REPOSITORIES_FILE: Path = Path('/etc/apk/repositories')
     REPOSITORIES_DIR: Path = Path('/etc/apk/repositories.d')
     KEYS_DIR: Path = Path('/etc/apk/keys')
-    QUERY_ARGS = ('apk', 'query', '--installed', '--fields', 'name,provides', '--format', 'json', '*')
+    QUERY_ARGS = ('apk', 'query', '--installed', '--fields', 'name,version,provides', '--format', 'json', '*')
     _status: ApkStatus | None = None
 
     @classmethod
@@ -1620,19 +1759,21 @@ class Apk(_PackageManager):
         return cls._run_read_cmd(f"{cls.NAME} info -e {candidate}", check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the installed package names plus the names they provide (``apk query``)."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the installed package names plus the names they provide (``apk query``), with versions."""
         result = cls._run_read_args(list(cls.QUERY_ARGS), check=False)
         if result.returncode != 0:
             raise RuntimeError(f"apk query exited with {result.returncode}")
         return cls.parse_query_json(result.stdout)
 
     @staticmethod
-    def parse_query_json(output: str) -> set[str]:
-        """Return the ``name`` and ``provides`` names in ``apk query --format json`` output.
+    def parse_query_json(output: str) -> dict[str, str | None]:
+        """Return the ``name`` and ``provides`` names in ``apk query --format json`` output, with versions.
 
         Provided names lose their version constraint (``cmd:apk=3.0.8-r0``
-        becomes ``cmd:apk``), split at the first of ``=<>~``.
+        becomes ``cmd:apk``), split at the first of ``=<>~``. A package name
+        maps to its ``version``; a provided name maps to the version of the
+        package that provides it, unless a package has that name.
 
         Raises:
             ValueError: The output is not a JSON list of packages, or lists none.
@@ -1643,19 +1784,22 @@ class Apk(_PackageManager):
             raise ValueError(f"apk query printed no JSON: {exc}") from exc
         if not isinstance(document, list) or not all(isinstance(item, dict) for item in document):
             raise ValueError('apk query printed no list of packages')
-        names: set[str] = set()
+        packages: dict[str, str | None] = {}
+        provided_names: dict[str, str | None] = {}
         for item in document:
             name = item.get('name')
+            version = item.get('version')
+            version = version if isinstance(version, str) and version else None
             if isinstance(name, str) and name:
-                names.add(name)
+                packages[name] = version
             for provided in item.get('provides') or []:
                 if isinstance(provided, str):
                     bare = re.split(r'[=<>~]', provided, maxsplit=1)[0]
                     if bare:
-                        names.add(bare)
-        if not names:
+                        provided_names.setdefault(bare, version)
+        if not packages and not provided_names:
             raise ValueError('apk query listed no package')
-        return names
+        return {**provided_names, **packages}
 
     @classmethod
     def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
@@ -1745,19 +1889,21 @@ class Brew(_PackageManager):
         return cls._run_cmd(f'brew list --formula {target}', check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> dict[str, set[str]]:
-        """Return the names ``brew list`` accepts for installed formulae and casks."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, dict[str, str | None]]:
+        """Return the names ``brew list`` accepts for installed formulae and casks, with their installed versions."""
         result = cls._run_read_cmd('brew info --json=v2 --installed', check=False)
         if result.returncode != 0:
             raise RuntimeError(f"brew info exited with {result.returncode}")
         return cls.parse_info_json(result.stdout)
 
     @staticmethod
-    def parse_info_json(output: str) -> dict[str, set[str]]:
-        """Return ``{'formula': names, 'cask': names}`` from ``brew info --json=v2 --installed``.
+    def parse_info_json(output: str) -> dict[str, dict[str, str | None]]:
+        """Return ``{'formula': {name: version}, 'cask': {name: version}}`` from ``brew info --json=v2 --installed``.
 
         Formula names include full (tap-qualified) names, aliases and old
-        names; cask names include full tokens and old tokens.
+        names; cask names include full tokens and old tokens. A formula's
+        version is its linked keg, otherwise the last installed version; a
+        cask's is its ``installed`` version. ``None`` when brew tells none.
 
         Raises:
             ValueError: The output is not the expected JSON document.
@@ -1765,24 +1911,46 @@ class Brew(_PackageManager):
         data = json.loads(output or '')
         if not isinstance(data, dict):
             raise ValueError('brew info returned no JSON object')
-        formulae: set[str] = set()
+        formulae: dict[str, str | None] = {}
         for formula in data.get('formulae') or []:
-            formulae.update(filter(None, (formula.get('name'), formula.get('full_name'), formula.get('oldname'))))
-            formulae.update(formula.get('aliases') or [])
-            formulae.update(formula.get('oldnames') or [])
-        casks: set[str] = set()
+            kegs = [item.get('version') for item in formula.get('installed') or [] if isinstance(item, dict)]
+            version = formula.get('linked_keg') or next((keg for keg in reversed(kegs) if keg), None)
+            version = str(version) if version else None
+            names = [*filter(None, (formula.get('name'), formula.get('full_name'), formula.get('oldname')))]
+            names += [*(formula.get('aliases') or []), *(formula.get('oldnames') or [])]
+            formulae.update((name, version) for name in names)
+        casks: dict[str, str | None] = {}
         for cask in data.get('casks') or []:
-            casks.update(filter(None, (cask.get('token'), cask.get('full_token'))))
-            casks.update(cask.get('old_tokens') or [])
+            version = cask.get('installed')
+            version = str(version) if version else None
+            names = [*filter(None, (cask.get('token'), cask.get('full_token'))), *(cask.get('old_tokens') or [])]
+            casks.update((name, version) for name in names)
         return {'formula': formulae, 'cask': casks}
 
     @classmethod
-    def installed_in(cls, packages: dict[str, set[str]], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, dict[str, str | None]], target_mgr: dict[str, str], candidate: str) -> bool:
+        kind, target = cls._kind_and_name(candidate)
+        return target in packages[kind]
+
+    @staticmethod
+    def _kind_and_name(candidate: str) -> tuple[str, str]:
+        """Return ``('cask', TOKEN)`` for ``--cask TOKEN``, otherwise ``('formula', NAME)`` with the last token."""
         tokens = shlex.split(candidate)
         if tokens and tokens[0] == '--cask' and len(tokens) > 1:
-            return tokens[1] in packages['cask']
-        target = tokens[-1] if tokens else candidate
-        return target in packages['formula']
+            return 'cask', tokens[1]
+        return 'formula', tokens[-1] if tokens else candidate
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the formula or cask ``candidate`` names: one package."""
+        return [cls._kind_and_name(candidate)[1]]
+
+    @classmethod
+    def installed_versions_in(cls, packages: dict[str, dict[str, str | None]], target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion]:
+        kind, name = cls._kind_and_name(candidate)
+        if name not in packages[kind]:
+            return []
+        return [InstalledVersion(cls.NAME, name, packages[kind][name])]
 
 
 class _WindowsPackageManager(_PackageManager):
@@ -1912,25 +2080,34 @@ class Choco(_WindowsPackageManager):
         return any(line.split('|', 1)[0].strip().lower() == candidate.lower() for line in result.stdout.splitlines() if line.strip())
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the lower-case names of the installed packages."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the lower-case names of the installed packages with their versions."""
         result = cls._run_read_cmd('choco list --local-only --limit-output', check=False)
         if result.returncode != 0:
             raise RuntimeError(f"choco list exited with {result.returncode}")
         return cls.parse_limit_output(result.stdout)
 
     @staticmethod
-    def parse_limit_output(output: str) -> set[str]:
-        """Return the lower-case package names of ``choco list --limit-output`` (``name|version`` lines)."""
-        return {
-            line.split('|', 1)[0].strip().lower()
-            for line in (output or '').splitlines()
-            if '|' in line and line.split('|', 1)[0].strip()
-        }
+    def parse_limit_output(output: str) -> dict[str, str | None]:
+        """Return the lower-case package names of ``choco list --limit-output`` (``name|version`` lines) with their versions."""
+        packages: dict[str, str | None] = {}
+        for line in (output or '').splitlines():
+            name, separator, version = line.partition('|')
+            if separator and name.strip():
+                packages[name.strip().lower()] = version.strip() or None
+        return packages
 
     @classmethod
-    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, str | None], target_mgr: dict[str, str], candidate: str) -> bool:
         return candidate.lower() in packages
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        return [candidate]
+
+    @classmethod
+    def package_version(cls, packages: object, target_mgr: dict[str, str], package: str) -> str | None:
+        return super().package_version(packages, target_mgr, package.lower())
 
 
 class Scoop(_WindowsPackageManager):
@@ -2019,16 +2196,16 @@ class Scoop(_WindowsPackageManager):
         return cls._run_cmd(f'scoop list {candidate}', check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[tuple[str, str]]:
-        """Return ``(name, bucket)`` pairs, lower-case, of the installed apps."""
+    def read_installed(cls, scope: Hashable = None) -> dict[tuple[str, str], str | None]:
+        """Return ``(name, bucket)`` pairs, lower-case, of the installed apps, with their versions."""
         result = cls._run_read_cmd('scoop export', check=False)
         if result.returncode != 0:
             raise RuntimeError(f"scoop export exited with {result.returncode}")
         return cls.parse_export(result.stdout)
 
     @staticmethod
-    def parse_export(output: str) -> set[tuple[str, str]]:
-        """Return ``(name, bucket)`` pairs from ``scoop export`` JSON (``apps`` entries with ``Name`` and ``Source``).
+    def parse_export(output: str) -> dict[tuple[str, str], str | None]:
+        """Return ``(name, bucket)`` pairs from ``scoop export`` JSON (``apps`` entries with ``Name`` and ``Source``), with their ``Version``.
 
         Raises:
             ValueError: The output is not the JSON document of current Scoop versions.
@@ -2038,15 +2215,27 @@ class Scoop(_WindowsPackageManager):
         if not isinstance(apps, list):
             raise ValueError("scoop export returned no 'apps' list")
         return {
-            (str(app.get('Name') or '').lower(), str(app.get('Source') or '').lower())
+            (str(app.get('Name') or '').lower(), str(app.get('Source') or '').lower()): (str(app['Version']) if app.get('Version') else None)
             for app in apps
             if isinstance(app, dict) and app.get('Name')
         }
 
     @classmethod
-    def installed_in(cls, packages: set[tuple[str, str]], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[tuple[str, str], str | None], target_mgr: dict[str, str], candidate: str) -> bool:
+        return cls._matching_app(packages, candidate) is not None
+
+    @staticmethod
+    def _matching_app(packages: dict[tuple[str, str], str | None], candidate: str) -> tuple[str, str] | None:
+        """Return the ``(name, bucket)`` key of ``packages`` that ``candidate`` (``[BUCKET/]NAME``) names, or ``None``."""
         bucket, _, name = candidate.lower().rpartition('/')
-        return any(app == name and (not bucket or source == bucket) for app, source in packages)
+        return next((key for key in packages if key[0] == name and (not bucket or key[1] == bucket)), None)
+
+    @classmethod
+    def installed_versions_in(cls, packages: dict[tuple[str, str], str | None], target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion]:
+        key = cls._matching_app(packages, candidate)
+        if key is None:
+            return []
+        return [InstalledVersion(cls.NAME, candidate, packages[key])]
 
 
 class WingetError(subprocess.CalledProcessError):
@@ -2289,15 +2478,49 @@ class Winget(_WindowsPackageManager):
         ``winget.exe`` runs directly, without a PowerShell wrapper, so its
         exit code arrives unchanged: ``0`` means installed,
         :attr:`NO_APPLICATIONS_FOUND` not installed, anything else ``None``.
+        The installed version read from the table (:meth:`parse_list_version`)
+        is stored in :class:`DetectionCache`.
         """
         args = ['winget', 'list', '--id', package_id, '--exact', '--disable-interactivity', '--accept-source-agreements']
-        code = cls._run_read_args(args, check=False).returncode & 0xFFFFFFFF
+        result = cls._run_read_args(args, check=False)
+        code = result.returncode & 0xFFFFFFFF
         if code == 0:
+            DetectionCache.store_versions(cls, {package_id: cls.parse_list_version(result.stdout, package_id)})
             return True
         if code == cls.NO_APPLICATIONS_FOUND:
             return False
         logger.debug(f"Unable to query winget for '{package_id}': exit code 0x{code:08X}")
         return None
+
+    @staticmethod
+    def parse_list_version(output: str | None, package_id: str) -> str | None:
+        """Return the ``Version`` cell of ``package_id``'s row in ``winget list`` table output, or ``None``.
+
+        The row is the line holding the ID as a whole word (case-insensitively);
+        the version is the next word. A truncated ID (``…``) or a row without
+        a following word yields ``None``.
+        """
+        wanted = package_id.casefold()
+        for line in (output or '').splitlines():
+            words = line.split()
+            for index, word in enumerate(words[:-1]):
+                if word.casefold() == wanted:
+                    return words[index + 1]
+        return None
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict, candidate: str) -> list[str]:
+        """Return the entry's exact package ID (the app-level candidate is ignored)."""
+        return [str(target_mgr['candidate'])]
+
+    @classmethod
+    def _query_package_version(cls, target_mgr: dict, package: str) -> str | None:
+        """Return the version a listing prefetched or the install check read, asking ``winget list`` otherwise."""
+        found, version = DetectionCache.version(cls, package)
+        if not found:
+            cls._query_package_id(package)
+            found, version = DetectionCache.version(cls, package)
+        return version
 
     # Listing prefetch through the WinGet PowerShell module
 
@@ -2322,9 +2545,10 @@ class Winget(_WindowsPackageManager):
         ids = [package_id for package_id in ids if not DetectionCache.answer(cls, package_id)[0]]
         if not ids:
             return
-        answers = cls._query_module(ids) if len(ids) >= cls.BATCH_MIN_IDS else None
-        if answers is not None:
-            DetectionCache.store_answers(cls, answers)
+        found = cls._query_module(ids) if len(ids) >= cls.BATCH_MIN_IDS else None
+        if found is not None:
+            DetectionCache.store_answers(cls, {package_id: package_id in found for package_id in ids})
+            DetectionCache.store_versions(cls, found)
             return
         for package_id in ids:
             DetectionCache.store_answers(cls, {package_id: cls._query_package_id(package_id)})
@@ -2336,7 +2560,10 @@ class Winget(_WindowsPackageManager):
 
     @classmethod
     def module_query_args(cls, ids: list[str]) -> list[str]:
-        """Return the PowerShell command that prints, as a JSON array, which of ``ids`` are installed.
+        """Return the PowerShell command that prints, as a JSON array, which of ``ids`` are installed and their versions.
+
+        Each installed ID is printed as an object with ``Id`` and ``Version``
+        (the installed version, possibly empty).
 
         Each ID is matched exactly and case-sensitively, like
         ``winget list --id ID --exact``. Runs in ``pwsh`` when it is on
@@ -2348,49 +2575,74 @@ class Winget(_WindowsPackageManager):
             "$ProgressPreference = 'SilentlyContinue'; "
             f"Import-Module {cls.MODULE} -ErrorAction Stop; "
             f"$found = foreach ($id in @({quoted})) {{ "
-            "if (Get-WinGetPackage -Id $id -MatchOption Equals -ErrorAction SilentlyContinue | Where-Object Id -ceq $id) { $id } "
-            "}; ConvertTo-Json -Compress @($found)"
+            "$package = Get-WinGetPackage -Id $id -MatchOption Equals -ErrorAction SilentlyContinue | Where-Object Id -ceq $id "
+            "| Select-Object -First 1; "
+            "if ($package) { [pscustomobject]@{ Id = $id; Version = [string]$package.InstalledVersion } } "
+            "}; ConvertTo-Json -Compress -InputObject @($found)"
         )
         executable = 'pwsh' if shutil.which('pwsh') else 'powershell.exe'
         return [executable, '-NoProfile', '-NonInteractive', '-Command', script]
 
     @classmethod
-    def _query_module(cls, ids: list[str]) -> dict[str, bool] | None:
+    def _query_module(cls, ids: list[str]) -> dict[str, str | None] | None:
         """Ask about ``ids`` in one query through the WinGet PowerShell module.
 
         Returns:
-            Whether each ID is installed, or ``None`` when the module is
-            missing, cannot be loaded, or the query fails in any other way.
+            The installed IDs among ``ids`` with their versions, or ``None``
+            when the module is missing, cannot be loaded, or the query fails
+            in any other way.
         """
         try:
             result = cls._run_read_args(cls.module_query_args(ids), check=False, timeout=cls.MODULE_TIMEOUT)
             if result.returncode != 0:
                 raise RuntimeError(f"exit code {result.returncode}: {(result.stderr or '').strip()[:200]}")
-            return cls.parse_module_output(result.stdout, ids)
+            return cls.parse_module_versions(result.stdout, ids)
         except Exception as exc:  # Any failure means asking winget.exe about each ID, as before.
             logger.debug(f"The {cls.MODULE} query failed ({exc}); asking winget about each package")
             return None
 
-    @staticmethod
-    def parse_module_output(output: str, ids: list[str]) -> dict[str, bool]:
+    @classmethod
+    def parse_module_output(cls, output: str, ids: list[str]) -> dict[str, bool]:
         """Return whether each of ``ids`` is in the JSON array printed by :meth:`module_query_args`.
 
-        The last non-empty line holds the array; a byte-order mark and a bare
-        string (one ID) are accepted. Matching is case-sensitive.
+        See :meth:`parse_module_versions` for the accepted output.
 
         Raises:
-            ValueError: The output holds no JSON array of strings.
+            ValueError: The output holds no such JSON array.
+        """
+        found = cls.parse_module_versions(output, ids)
+        return {package_id: package_id in found for package_id in ids}
+
+    @staticmethod
+    def parse_module_versions(output: str, ids: list[str]) -> dict[str, str | None]:
+        """Return the installed IDs among ``ids`` in the output of :meth:`module_query_args`, with their versions.
+
+        The last non-empty line holds a JSON array whose items are IDs or
+        ``{"Id": ..., "Version": ...}`` objects; a byte-order mark and a bare
+        item (one ID) are accepted. An ID without a version, or with an empty
+        one, maps to ``None``. Matching is case-sensitive.
+
+        Raises:
+            ValueError: The output holds no JSON array of such items.
         """
         lines = [line.strip().lstrip('﻿') for line in (output or '').splitlines() if line.strip().lstrip('﻿')]
         if not lines:
             raise ValueError('the module query printed nothing')
         data = json.loads(lines[-1])
-        if isinstance(data, str):
+        if isinstance(data, str) or (isinstance(data, dict) and {'Id', 'Version'} <= data.keys()):
             data = [data]
-        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+        if not isinstance(data, list):
             raise ValueError('the module query printed no JSON array of IDs')
-        found = set(data)
-        return {package_id: package_id in found for package_id in ids}
+        found: dict[str, str | None] = {}
+        for item in data:
+            if isinstance(item, str):
+                found[item] = None
+            elif isinstance(item, dict) and isinstance(item.get('Id'), str):
+                version = item.get('Version')
+                found[item['Id']] = str(version) if version else None
+            else:
+                raise ValueError('the module query printed no JSON array of IDs')
+        return {package_id: found[package_id] for package_id in ids if package_id in found}
 
     # Sources, upgrades, and repos
 
@@ -2686,18 +2938,39 @@ class Flatpak(_PackageManager):
         return bool(cls._normalize_target_mgr(target_mgr, candidate=candidate)['user'])
 
     @classmethod
-    def read_installed(cls, scope: Hashable = False) -> set[str]:
-        """Return the application IDs installed in the user (``scope`` true) or system installation."""
+    def read_installed(cls, scope: Hashable = False) -> dict[str, str | None]:
+        """Return the application IDs installed in the user (``scope`` true) or system installation, with versions."""
         output = cls._run_flatpak_cmd(
-            f"flatpak list --app {cls._scope_flag(bool(scope))} --columns=application",
+            f"flatpak list --app {cls._scope_flag(bool(scope))} --columns=application,version",
             user=bool(scope),
             mutate=False,
         ).stdout
-        return {line.strip() for line in output.splitlines() if line.strip() and line.strip().lower() != 'application'}
+        return cls.parse_list(output)
+
+    @staticmethod
+    def parse_list(output: str | None) -> dict[str, str | None]:
+        """Return application ID to version from ``flatpak list --columns=application,version`` output.
+
+        Columns are separated by tabs; a header row is skipped, and an
+        application without a version maps to ``None``.
+        """
+        apps: dict[str, str | None] = {}
+        for line in (output or '').splitlines():
+            app_id, _, version = line.strip().partition('\t')
+            app_id = app_id.strip()
+            if not app_id or app_id.lower() in ('application', 'application id'):
+                continue
+            apps[app_id] = version.strip() or None
+        return apps
 
     @classmethod
-    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, str | None], target_mgr: dict[str, str], candidate: str) -> bool:
         return str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate']) in packages
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the entry's application ID."""
+        return [str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate'])]
 
 
 class Npm(_PackageManager):
@@ -2821,16 +3094,30 @@ class Npm(_PackageManager):
         return cls.installed_in(cls.read_installed(), target_mgr, candidate)
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the names of the globally installed packages (``npm ls -g --depth=0 --json``)."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the names of the globally installed packages (``npm ls -g --depth=0 --json``) with their versions."""
         cmd = f"npm ls {cls._global_flag(True)}--depth=0 --json"
         result = cls._run_cmd(cmd.rstrip(), check=False)
-        data = json.loads(result.stdout or '{}')
-        return set(data.get('dependencies') or {})
+        return cls.parse_ls_json(result.stdout)
+
+    @staticmethod
+    def parse_ls_json(output: str | None) -> dict[str, str | None]:
+        """Return each ``dependencies`` name of ``npm ls --json`` output with its ``version`` (``None`` when missing)."""
+        data = json.loads(output or '{}')
+        dependencies = data.get('dependencies') or {}
+        return {
+            name: (str(info['version']) if isinstance(info, dict) and info.get('version') else None)
+            for name, info in dependencies.items()
+        }
 
     @classmethod
-    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, str | None], target_mgr: dict[str, str], candidate: str) -> bool:
         return cls._installed_name(candidate) in packages
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the package name of ``candidate``, without its version or range."""
+        return [cls._installed_name(candidate)]
 
 
 class Pip(_PackageManager):
@@ -3058,8 +3345,8 @@ class Pip(_PackageManager):
         return str(venv) if venv is not None else None
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the normalized names of the packages installed in the ``scope`` virtual environment."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the normalized names of the packages installed in the ``scope`` virtual environment, with versions."""
         result = cls._run_pip_cmd('pip list --format=json', venv=scope, ensure_venv=False, check=False)
         if result.returncode != 0:
             raise RuntimeError(f"pip list exited with {result.returncode}")
@@ -3071,8 +3358,8 @@ class Pip(_PackageManager):
         return re.sub(r'[-_.]+', '-', name).lower()
 
     @classmethod
-    def parse_list_json(cls, output: str) -> set[str]:
-        """Return the normalized package names of ``pip list --format=json``.
+    def parse_list_json(cls, output: str) -> dict[str, str | None]:
+        """Return the normalized package names of ``pip list --format=json`` with their versions.
 
         Raises:
             ValueError: The output is not a JSON list.
@@ -3080,14 +3367,28 @@ class Pip(_PackageManager):
         data = json.loads(output or '')
         if not isinstance(data, list):
             raise ValueError('pip list returned no JSON list')
-        return {cls.normalize_name(str(item['name'])) for item in data if isinstance(item, dict) and item.get('name')}
+        return {
+            cls.normalize_name(str(item['name'])): (str(item['version']) if item.get('version') else None)
+            for item in data
+            if isinstance(item, dict) and item.get('name')
+        }
 
     @classmethod
-    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, str | None], target_mgr: dict[str, str], candidate: str) -> bool:
         config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
         package_name = cls._package_name_for_show(str(config['candidate']))
         # 'pip show NAME[extra]' finds nothing, so the extras are part of the name it looks up.
         return bool(package_name) and cls.normalize_name(package_name) in packages
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the entry's package name, without its version specifier."""
+        config = cls._normalize_target_mgr(target_mgr, candidate=candidate)
+        return [cls._package_name_for_show(str(config['candidate']))]
+
+    @classmethod
+    def package_version(cls, packages: object, target_mgr: dict[str, str], package: str) -> str | None:
+        return super().package_version(packages, target_mgr, cls.normalize_name(package))
 
 
 class Snap(_PackageManager):
@@ -3186,23 +3487,23 @@ class Snap(_PackageManager):
         return cls._run_read_cmd(f'snap list {candidate}', check=False).returncode == 0
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the names of the installed snaps."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the names of the installed snaps with their versions."""
         result = cls._run_read_cmd('snap list', check=False)
         if result.returncode != 0:
             raise RuntimeError(f"snap list exited with {result.returncode}")
         return cls.parse_list(result.stdout)
 
     @staticmethod
-    def parse_list(output: str) -> set[str]:
-        """Return the first column of ``snap list`` output, without the ``Name`` header.
+    def parse_list(output: str) -> dict[str, str | None]:
+        """Return the ``Name`` and ``Version`` columns of ``snap list`` output, without the header.
 
-        An empty output (no snaps installed) yields an empty set.
+        An empty output (no snaps installed) yields an empty mapping.
         """
         lines = [line for line in (output or '').splitlines() if line.strip()]
         if lines and lines[0].split()[0] == 'Name':
             lines = lines[1:]
-        return {line.split()[0] for line in lines}
+        return {fields[0]: (fields[1] if len(fields) > 1 else None) for fields in (line.split() for line in lines)}
 
     @classmethod
     def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
@@ -3470,13 +3771,22 @@ class Pipx(_PackageManager):
         return bool(cls._normalize_target_mgr(target_mgr, candidate=candidate)['global'])
 
     @classmethod
-    def read_installed(cls, scope: Hashable = False) -> set[str]:
-        """Return the installed package names; ``pipx list --short`` prints ``NAME VERSION`` lines."""
-        return {line.split()[0] for line in cls._list_installed_names(global_install=bool(scope)) if line.split()}
+    def read_installed(cls, scope: Hashable = False) -> dict[str, str | None]:
+        """Return the installed package names with their versions; ``pipx list --short`` prints ``NAME VERSION`` lines."""
+        return {
+            fields[0]: (fields[1] if len(fields) > 1 else None)
+            for fields in (line.split() for line in cls._list_installed_names(global_install=bool(scope)))
+            if fields
+        }
 
     @classmethod
-    def installed_in(cls, packages: set[str], target_mgr: dict[str, str], candidate: str) -> bool:
+    def installed_in(cls, packages: dict[str, str | None], target_mgr: dict[str, str], candidate: str) -> bool:
         return str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate']) in packages
+
+    @classmethod
+    def version_packages(cls, target_mgr: dict[str, str], candidate: str) -> list[str]:
+        """Return the entry's package name."""
+        return [str(cls._normalize_target_mgr(target_mgr, candidate=candidate)['candidate'])]
 
 
 @dataclass(frozen=True)
@@ -3533,7 +3843,7 @@ class Cargo(_PackageManager):
     BOOL_FIELDS = ('locked', 'no_default_features')
     NO_TOOLCHAIN_REASON = "rustup has no default toolchain; run 'rustup default stable'"
     # 'NAME vVERSION:' or 'NAME vVERSION (SOURCE):' starts each crate of 'cargo install --list'.
-    LIST_LINE = re.compile(r'^(?P<name>[A-Za-z0-9_-]+) v\S+?(?: \(.*\))?:$')
+    LIST_LINE = re.compile(r'^(?P<name>[A-Za-z0-9_-]+) v(?P<version>\S+?)(?: \(.*\))?:$')
     _status: CargoStatus | None = None
 
     @classmethod
@@ -3745,8 +4055,8 @@ class Cargo(_PackageManager):
     # Installed-state detection
 
     @classmethod
-    def parse_install_list(cls, output: str) -> set[str]:
-        """Return the crate names of ``cargo install --list`` output.
+    def parse_install_list(cls, output: str) -> dict[str, str | None]:
+        """Return the crate names of ``cargo install --list`` output with their versions (``v`` dropped).
 
         Each crate starts an unindented ``NAME vVERSION:`` line (with
         `` (SOURCE)`` before the colon for Git and path installs), followed by
@@ -3755,19 +4065,19 @@ class Cargo(_PackageManager):
         Raises:
             ValueError: An unindented line is not a crate line.
         """
-        names: set[str] = set()
+        names: dict[str, str | None] = {}
         for line in (output or '').splitlines():
             if not line.strip() or line[0].isspace():
                 continue
             match = cls.LIST_LINE.match(line.rstrip())
             if match is None:
                 raise ValueError(f"[-] Unexpected 'cargo install --list' line: {line.strip()!r}")
-            names.add(match.group('name'))
+            names[match.group('name')] = match.group('version')
         return names
 
     @classmethod
-    def read_installed(cls, scope: Hashable = None) -> set[str]:
-        """Return the installed crate names, from one ``cargo install --list``."""
+    def read_installed(cls, scope: Hashable = None) -> dict[str, str | None]:
+        """Return the installed crate names with their versions, from one ``cargo install --list``."""
         result = cls._run_read_args([cls.status().path or cls.NAME, 'install', '--list'])
         return cls.parse_install_list(result.stdout)
 
@@ -4148,7 +4458,7 @@ class Gitnest(_PackageManager):
                     for tag in repo.get('tags') or []:
                         for item in tag.get('items') or []:
                             if item.get('installed'):
-                                records.setdefault(key, []).append(item)
+                                records.setdefault(key, []).append({'name': tag.get('name'), **item})
         cls._records = records
         return records
 
@@ -4172,6 +4482,24 @@ class Gitnest(_PackageManager):
     def prefetch_installed(cls, entries: list[tuple[dict, str]]) -> None:
         """Load gitnest's install records, which answer every gitnest check (see :meth:`_load_records`)."""
         cls._load_records()
+
+    @classmethod
+    def installed_versions(cls, target_mgr: dict, candidate: str) -> list[InstalledVersion] | None:
+        """Return one entry per installed tag of the entry's repository, the active one first.
+
+        The package is the ``PROVIDER/OWNER/REPO`` repository and the version
+        the tag as gitnest writes it. Reuses the records read to tell whether
+        the app is installed, so no other gitnest command runs.
+        """
+        key = cls.split_candidate(str(target_mgr.get('candidate') or candidate))
+        package = '/'.join(key)
+        tags: dict[str, bool] = {}
+        for item in cls._load_records().get(key) or []:
+            tag = str(item.get('name') or '')
+            if tag:
+                tags[tag] = tags.get(tag, False) or bool(item.get('active'))
+        ordered = [tag for tag, active in tags.items() if active] + [tag for tag, active in tags.items() if not active]
+        return [InstalledVersion(cls.NAME, package, tag, active=tags[tag]) for tag in ordered]
 
     # Install and uninstall
 

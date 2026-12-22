@@ -309,6 +309,55 @@ class TestListingPrefetch:
 
         assert list(result.values()) == expected
 
+    @pytest.mark.parametrize('output, expected', [
+        ('[{"Id":"Git.Git","Version":"2.47.1"},{"Id":"Mozilla.Firefox","Version":""}]', {'Git.Git': '2.47.1', 'Mozilla.Firefox': None}),
+        ('{"Id":"Git.Git","Version":"2.47.1"}', {'Git.Git': '2.47.1'}),
+        ('["Git.Git"]', {'Git.Git': None}),
+        ('[]', {}),
+    ])
+    def test_parse_module_versions(self, modules, output, expected):
+        assert modules.managers.Winget.parse_module_versions(output, ['Git.Git', 'Mozilla.Firefox']) == expected
+
+    def test_module_query_versions_are_reused(self, modules, module_query):
+        module_query['module'] = completed(stdout='[{"Id":"Git.Git","Version":"2.47.1"}]\r\n')
+        Winget = modules.managers.Winget
+
+        Winget.prefetch_installed(entries(*IDS))
+
+        assert Winget.installed_versions({'candidate': 'Git.Git'}, 'git') == [
+            modules.versions.InstalledVersion('winget', 'Git.Git', '2.47.1'),
+        ]
+        assert Winget.installed_versions({'candidate': 'Mozilla.Firefox'}, 'firefox') == []
+        assert len(module_query['calls']) == 1
+
+
+class TestListVersion:
+    TABLE = (
+        'Name    Id       Version  Available Source\n'
+        '-------------------------------------------\n'
+        'Git     Git.Git  2.47.1   2.48.0    winget\n'
+    )
+
+    def test_version_follows_the_id(self, modules):
+        assert modules.managers.Winget.parse_list_version(self.TABLE, 'git.git') == '2.47.1'
+
+    def test_truncated_id_has_no_version(self, modules):
+        assert modules.managers.Winget.parse_list_version('Git  Git.G…  2.47.1\n', 'Git.Git') is None
+
+    def test_installed_versions_read_the_list_once(self, modules, monkeypatch):
+        calls = []
+
+        def fake_run_args(args, **kwargs):
+            calls.append(list(args))
+            return completed(stdout=self.TABLE)
+
+        monkeypatch.setattr(modules.managers.ut.Shell, 'run_args', fake_run_args)
+
+        assert modules.managers.Winget.installed_versions({'candidate': 'Git.Git'}, 'git') == [
+            modules.versions.InstalledVersion('winget', 'Git.Git', '2.47.1'),
+        ]
+        assert len(calls) == 1
+
 
 class TestUpdateAndUpgrade:
     def test_update_refreshes_sources(self, modules, shell):

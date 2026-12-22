@@ -533,8 +533,8 @@ class TestListings:
         details = listed('search', '-d', '-n', 'tool')['tool']
         nodejs = listed('search', '-d', '-n', 'nodejs')['nodejs']
 
-        assert "  managers      gitnest (installs 'gitnest' first)" in details
-        assert '  provides      npm' in nodejs
+        assert "  managers            gitnest (installs 'gitnest' first)" in details
+        assert '  provides            npm' in nodejs
 
 
 class TestUninstallWithoutManager:
