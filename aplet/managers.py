@@ -4161,6 +4161,22 @@ class GitnestStatus:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class GitnestTag:
+    """One installed tag of a repository, as gitnest records it.
+
+    Attributes:
+        active: Whether it owns the launchers.
+        switchable: Whether gitnest can switch to and from it: every record
+            of the tag is an archive, AppImage, or standalone executable.
+        destination: Directory the tag is installed in, when recorded.
+    """
+
+    active: bool
+    switchable: bool
+    destination: str | None = None
+
+
 class Gitnest(_PackageManager):
     """Install release assets from GitHub, GitLab, and other forges through the gitnest CLI.
 
@@ -4194,7 +4210,8 @@ class Gitnest(_PackageManager):
     Aplet checks that gitnest recorded the repository. gitnest keeps several
     installed versions per app; an app counts as installed with any of them,
     active or inactive, and uninstalling removes all of them in one
-    ``gitnest uninstall -y`` call. Programs installed by Windows installers stay
+    ``gitnest uninstall -y`` call. Installing another version keeps the
+    installed ones (:attr:`SWITCH_IN_PLACE`): see :meth:`install_target`. Programs installed by Windows installers stay
     on the system, which is reported as a warning.
 
     On Windows, a ``gitnest`` batch script (``.bat``/``.cmd``, such as a
@@ -4215,6 +4232,10 @@ class Gitnest(_PackageManager):
     # new executable is scanned before it runs); later queries take under a second.
     VERSION_TIMEOUT = 30
     SUPPORTS_VERSION = True
+    # Switches act on gitnest's installed versions (see install_target()).
+    SWITCH_IN_PLACE = True
+    # Install kinds that gitnest can switch between; other kinds are removed before another version installs.
+    SWITCHABLE_KINDS = frozenset({'archive', 'appimage', 'windows_executable'})
     ENTRY_KEYS = frozenset({'candidate', 'asset', 'asset_name', 'links', 'windows_installer'})
     WINDOWS_INSTALLER_KEYS = frozenset({'asset', 'args', 'program'})
     # Seconds Aplet waits for a Windows installer before stopping it.
@@ -4361,7 +4382,7 @@ class Gitnest(_PackageManager):
     # Running gitnest
 
     @classmethod
-    def _run(cls, *args: str, trace: str | None = None) -> dict:
+    def _run(cls, *args: str, trace: str | None = None, leading_yaml: bool = False) -> dict | list:
         """Run ``gitnest ARGS --yaml -q`` and return the parsed YAML document.
 
         stdin is closed so gitnest never waits for an answer. gitnest's stderr
@@ -4369,12 +4390,21 @@ class Gitnest(_PackageManager):
         its last line is part of the error. A call with ``trace`` changes the
         system; one without it is a read-only check.
 
+        Args:
+            leading_yaml: Pass ``--yaml`` before the command, for commands
+                without their own option (``release latest``), which print a
+                YAML list.
+
         Raises:
             aplet.utils.CommandError: gitnest exited with a non-zero status.
-            ValueError: gitnest printed no YAML mapping.
+            ValueError: gitnest printed no YAML mapping (no YAML list either,
+                with ``leading_yaml``).
         """
         status = cls.status()
-        cmd = [status.path or 'gitnest', *args, '--yaml', '-q']
+        if leading_yaml:
+            cmd = [status.path or 'gitnest', '--yaml', *args, '-q']
+        else:
+            cmd = [status.path or 'gitnest', *args, '--yaml', '-q']
         display = shlex.join(['gitnest', *args])
         if trace:
             logger.info(f"{trace} ({display})")
@@ -4390,7 +4420,7 @@ class Gitnest(_PackageManager):
                 result.returncode, cmd, output=result.stdout, stderr=getattr(result, 'stderr', None), display=display
             )
         document = ut.Yaml.loads(result.stdout or '')
-        if not isinstance(document, dict):
+        if not isinstance(document, (dict, list) if leading_yaml else dict):
             raise ValueError(f"[-] gitnest returned no YAML document for '{display}'")
         return document
 
@@ -4648,6 +4678,7 @@ class Gitnest(_PackageManager):
         *,
         repo_key: tuple[str, str, str] | None = None,
         windows_installer: dict | None = None,
+        update: bool = False,
     ) -> InstallResult:
         """Run ``gitnest install -D TARGET`` and complete a handoff.
 
@@ -4663,6 +4694,8 @@ class Gitnest(_PackageManager):
             repo_key: ``(provider, owner, repo)`` that gitnest must record; taken
                 from ``target`` when ``None``.
             windows_installer: The entry's ``windows_installer`` mapping, if any.
+            update: Install beside the repository's installed versions and
+                make the new one active (``gitnest install --update -D``).
 
         Raises:
             subprocess.CalledProcessError: A gitnest or package manager command failed.
@@ -4675,7 +4708,8 @@ class Gitnest(_PackageManager):
         key = repo_key or cls._repo_key_of_target(target)
         try:
             document = cls._run(
-                'install', '-D', target, *filters, *cls._link_args(links), trace=f"Installing {target}"
+                'install', *(['--update'] if update else []), '-D', target, *filters, *cls._link_args(links),
+                trace=f"Installing {target}",
             )
             handoff = document.get('handoff')
             result = InstallResult()
@@ -4710,15 +4744,115 @@ class Gitnest(_PackageManager):
         """Install the entry's release asset; ``version`` is the release tag (latest stable when ``None``).
 
         The entry's ``asset_name`` filters and ``links`` are passed to gitnest
-        unchanged; on Windows, ``windows_installer`` requests and runs the installer.
+        unchanged; on Windows, ``windows_installer`` requests and runs the
+        installer. When gitnest already has versions of the repository, the
+        install acts on them instead of installing over them, whatever
+        ``replace`` says:
+
+        - the requested tag is installed but inactive: ``gitnest switch``
+          makes it active, with the entry's links (nothing to do for entries
+          without links, which have no active version);
+        - it is not installed: ``gitnest install --update -D`` installs it
+          beside the others and makes it active;
+        - it is the active tag: nothing to do, unless ``force``, which removes
+          that tag (``gitnest uninstall --tag``) and installs it again.
+
+        Without ``version``, the requested tag is the newest stable release
+        (``gitnest release latest``). Versions that gitnest cannot switch
+        between (system packages, Windows installers) are all removed first,
+        then the requested one is installed. Afterwards the requested tag
+        must be installed, and active when the entry has links.
+
+        Raises:
+            subprocess.CalledProcessError: A gitnest or package manager command failed.
+            ManagerError: An installer failed, a manual step is needed, or
+                gitnest's records do not show the requested tag afterwards.
         """
-        return cls._install(
-            cls.release_target(target_mgr, tag=version),
-            target_mgr.get('links'),
-            target_mgr.get('asset_name'),
-            repo_key=cls.split_candidate(str(target_mgr['candidate'])),
-            windows_installer=target_mgr.get('windows_installer'),
-        )
+        key = cls.split_candidate(str(target_mgr['candidate']))
+        links = target_mgr.get('links')
+
+        def install(tag: str | None, *, update: bool = False) -> InstallResult:
+            return cls._install(
+                cls.release_target(target_mgr, tag=tag),
+                links,
+                target_mgr.get('asset_name'),
+                repo_key=key,
+                windows_installer=target_mgr.get('windows_installer'),
+                update=update,
+            )
+
+        installed = cls._installed_tags(key)
+        if not installed:
+            return install(version)
+        if not all(tag.switchable for tag in installed.values()):
+            cls._uninstall_repo(*key)
+            return install(version)
+        repo_key = '/'.join(key)
+        tag = version or cls._latest_tag(target_mgr)
+        current = installed.get(tag)
+        result = InstallResult()
+        if current is None:
+            result = install(tag, update=True)
+        elif not current.active and links:
+            try:
+                cls._run('switch', repo_key, tag, *cls._link_args(links), trace=f"Activating {repo_key} {tag}")
+            finally:
+                cls.clear_cache()
+        elif current.active and force:
+            try:
+                cls._run('uninstall', repo_key, '--tag', tag, '-y', trace=f"Removing {repo_key} {tag} to reinstall it")
+            finally:
+                cls.clear_cache()
+            result = install(tag, update=len(installed) > 1)
+        checked = cls._check_tag(key, tag, active=bool(links))
+        if result.destination is None and checked.destination:
+            result = InstallResult(Path(checked.destination))
+        return result
+
+    @classmethod
+    def _installed_tags(cls, key: tuple[str, str, str]) -> dict[str, 'GitnestTag']:
+        """Return the installed tags of repository ``key`` from gitnest's records (read once per command)."""
+        tags: dict[str, GitnestTag] = {}
+        for item in cls._load_records().get(key) or []:
+            name = str(item.get('name') or '')
+            if not name:
+                continue
+            seen = tags.get(name, GitnestTag(active=False, switchable=True))
+            tags[name] = GitnestTag(
+                active=seen.active or bool(item.get('active')),
+                switchable=seen.switchable and item.get('kind') in cls.SWITCHABLE_KINDS,
+                destination=seen.destination or item.get('destination') or None,
+            )
+        return tags
+
+    @classmethod
+    def _latest_tag(cls, target_mgr: dict) -> str:
+        """Return the tag of the newest stable release of the entry's repository (``gitnest release latest``).
+
+        Raises:
+            aplet.utils.CommandError: gitnest could not tell it.
+            ValueError: gitnest's answer names no tag.
+        """
+        target = f"{str(target_mgr['candidate']).strip().strip('/')}/-"
+        document = cls._run('release', 'latest', target, leading_yaml=True)
+        releases = document if isinstance(document, list) else [document]
+        tag = releases[0].get('tag_name') if releases and isinstance(releases[0], dict) else None
+        if not tag:
+            raise ValueError(f"[-] gitnest named no latest release for '{target}'")
+        return str(tag)
+
+    @classmethod
+    def _check_tag(cls, key: tuple[str, str, str], tag: str, *, active: bool) -> 'GitnestTag':
+        """Return ``tag`` of repository ``key`` from gitnest's records; it must be installed, and active when ``active``.
+
+        Raises:
+            ManagerError: The records do not show it so.
+        """
+        current = cls._installed_tags(key).get(tag)
+        if current is None or (active and not current.active):
+            state = 'installed' if current is None else 'active'
+            raise ManagerError(f"[-] gitnest does not show '{'/'.join(key)}' {tag} as {state} after the install")
+        return current
 
     @classmethod
     def install(cls, *targets: str) -> None:

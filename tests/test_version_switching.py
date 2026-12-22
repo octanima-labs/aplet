@@ -3,6 +3,7 @@
 import pytest
 
 from tests.test_app_versions import host, load  # noqa: F401  (fixture and helper)
+from tests.test_gitnest import versions  # noqa: F401  (fixture)
 
 
 @pytest.fixture
@@ -368,3 +369,50 @@ class TestSwitchExecution:
         stored = modules.state.StateStore().record('htop')
         assert (stored.installed, stored.version_value) == (True, '3.2.0')
         assert "'htop' was not switched: removing the installed version failed" in caplog.text
+
+
+class TestGitnestSwitching:
+    """Switches through the real gitnest adapter, against a fake gitnest that keeps several versions."""
+
+    @pytest.fixture
+    def fd(self, modules, versions, monkeypatch):
+        from tests.test_gitnest import FD_ENTRY
+
+        monkeypatch.setattr(modules.inventory.shutil, 'which', lambda name: None)
+        api = load(modules, {'fd': {'managers': {'gitnest': FD_ENTRY}}})
+        return api
+
+    def recorded(self, modules, version):
+        modules.state.StateStore().record_install(
+            'fd', source='user', method='gitnest', package='github/sharkdp/fd', manager={}, version=version,
+            version_value=version,
+        )
+
+    def test_switch_keeps_the_previous_version(self, modules, versions, fd):
+        versions.add('v10.1.0', active=True)
+        self.recorded(modules, 'v10.1.0')
+
+        assert fd.install('fd@v10.2.0', yes=True).exit_code == 0
+
+        assert versions.active() == ['v10.2.0'] and 'v10.1.0' in versions.tags
+        assert versions.commands('uninstall') == []
+        assert modules.state.StateStore().record('fd').version_value == 'v10.2.0'
+
+    def test_switch_back_activates_without_a_download(self, modules, versions, fd):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+        self.recorded(modules, 'v10.2.0')
+
+        assert fd.install('fd@v10.1.0', force=True, yes=True).exit_code == 0
+
+        assert versions.downloads() == [] and versions.commands('switch')
+        assert versions.active() == ['v10.1.0'] and 'v10.2.0' in versions.tags
+        assert modules.state.StateStore().record('fd').version_value == 'v10.1.0'
+
+    def test_force_on_the_recorded_tag_made_inactive_outside_aplet(self, modules, versions, fd):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+        self.recorded(modules, 'v10.1.0')
+
+        assert fd.install('fd@v10.1.0', force=True, yes=True).exit_code == 0
+
+        assert versions.downloads() == []
+        assert versions.active() == ['v10.1.0'] and 'v10.2.0' in versions.tags

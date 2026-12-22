@@ -451,7 +451,7 @@ class TestVersionChecks:
             "'gitnest' reports version 'v22.11.0', but Aplet installed version '20' (v20.18.1); "
             "'v20.18.1' is still installed but inactive"
         )
-        assert finding.hint == f"Make it active again with 'gitnest switch {self.GITNEST} v20.18.1'"
+        assert finding.hint == "Return to it with 'aplet install --force nodejs@20'"
 
     def test_pin_not_applied(self, doctor, modules, host, detected, gitnest):
         write_config(modules, NO_BUILTIN + "VERSIONS:\n  nodejs: '20'\n")

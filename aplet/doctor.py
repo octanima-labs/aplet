@@ -627,18 +627,14 @@ def _version_findings(inventory: AppInventory, app, record, via_manager: bool, e
             message = f"'{method}' reports version '{detected}', but Aplet installed version {label}"
         else:
             message = f"its version command reports '{detected}', but Aplet installed version {label} with '{method}'"
-        inactive = next((
-            entry for entry in own
-            if not entry.active and vs.versions_match(record.version_value, entry.version, manager=method)
-        ), None)
-        if inactive is not None:
+        if any(not entry.active and vs.versions_match(record.version_value, entry.version, manager=method) for entry in own):
             message += f"; '{record.version_value}' is still installed but inactive"
-            # gitnest refuses to install a tag it already has: activate it instead.
-            hint = f"Make it active again with 'gitnest switch {inactive.package} {inactive.version}'"
-        else:
+        yield Finding(
+            'state', WARNING, name, message,
             # --force: version switching compares with the record, which still says this version.
-            hint = f"Return to it with 'aplet install --force {name}@{record.version or record.version_value}'"
-        yield Finding('state', WARNING, name, message, hint)
+            # For a gitnest tag that is still installed, the install makes it active again without a download.
+            f"Return to it with 'aplet install --force {name}@{record.version or record.version_value}'",
+        )
 
     # Pin drift
     pin = ut.Config.version_pin(name)

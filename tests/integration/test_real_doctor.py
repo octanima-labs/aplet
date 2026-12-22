@@ -12,6 +12,9 @@ Two kinds of scenario drive the real CLI and read ``aplet doctor --json``:
   ``APLET_TEST_DOCTOR=1``; Debian with apt and pipx): an upgrade with pipx,
   a pin, an apt package removed with apt, a second copy from another manager,
   and a gitnest switch. Each suggested fix is run and must clear its warning.
+  The same target checks gitnest version switching with real fd releases:
+  switches keep the previous versions, an installed tag is activated without
+  a download, and ``--force`` reinstalls the active tag.
 
 Every doctor run must leave the config, inventory, and state files
 byte-identical.
@@ -251,28 +254,92 @@ def test_removed_and_installed_twice(aplet):
     assert aplet.doctor() == {}
 
 
+FD_REPO = 'github/sharkdp/fd'
+FD_INVENTORY = (
+    'apps:\n'
+    '  gitnest:\n    managers:\n      pipx: {}\n'
+    '  fd:\n'
+    '    version_check: fd --version\n'
+    '    managers:\n'
+    f'      gitnest:\n        candidate: {FD_REPO}\n        asset: .tar.gz\n        asset_name: [musl]\n        links: ["fd:fd"]\n'
+)
+
+
+def _fd_tags(aplet) -> dict[str, tuple[str, bool]]:
+    """Return gitnest's installed fd tags as ``{tag: (install_id, active)}``; a new install ID means a new download."""
+    import yaml
+
+    document = yaml.safe_load(aplet.host('gitnest', 'list', '--installed', '--yaml', '-q').stdout) or {}
+    return {
+        tag['name']: (item['install_id'], bool(item.get('active')))
+        for provider in document.get('providers') or [] for owner in provider.get('owners') or []
+        for repo in owner.get('repos') or [] if f"{provider['name']}/{owner['name']}/{repo['name']}" == FD_REPO
+        for tag in repo.get('tags') or [] for item in tag.get('items') or [] if item.get('installed')
+    }
+
+
+def _fd_version(aplet) -> str:
+    return aplet.host('fd', '--version').stdout.split()[-1]
+
+
 @needs_doctor_target
 def test_gitnest_switch_outside_aplet(aplet):
-    repo = 'github/sharkdp/fd'
-    aplet.write(inventory=(
-        'apps:\n'
-        '  gitnest:\n    managers:\n      pipx: {}\n'
-        '  fd:\n'
-        '    version_check: fd --version\n'
-        '    managers:\n'
-        f'      gitnest:\n        candidate: {repo}\n        asset: .tar.gz\n        asset_name: [musl]\n        links: ["fd:fd"]\n'
-    ))
+    aplet.write(inventory=FD_INVENTORY)
     aplet.install('--needed', 'fd@v10.1.0')
     assert shutil.which('fd', path=aplet.env['PATH'])
     assert aplet.doctor() == {}
 
-    aplet.host('gitnest', 'install', '--update', '-D', f'{repo}/v10.2.0', '-q')
+    aplet.host('gitnest', 'install', '--update', '-D', f'{FD_REPO}/v10.2.0', '-q')
     [drift] = aplet.doctor()['fd']
     assert drift['message'] == (
         "'gitnest' reports version 'v10.2.0', but Aplet installed version 'v10.1.0'; "
         "'v10.1.0' is still installed but inactive"
     )
-    assert drift['hint'] == f"Make it active again with 'gitnest switch {repo} v10.1.0'"
+    assert drift['hint'] == "Return to it with 'aplet install --force fd@v10.1.0'"
 
-    aplet.host('gitnest', 'switch', repo, 'v10.1.0', '-q')
+    before = _fd_tags(aplet)
+    aplet.install('--force', 'fd@v10.1.0')
+    assert aplet.doctor() == {}
+    after = _fd_tags(aplet)
+    assert after['v10.1.0'] == (before['v10.1.0'][0], True), 'v10.1.0 was downloaded again'
+    assert 'v10.2.0' in after
+
+
+@needs_doctor_target
+def test_gitnest_switching_keeps_versions(aplet):
+    aplet.write(inventory=FD_INVENTORY)
+    aplet.install('--needed', 'fd@v10.1.0')
+    first = _fd_tags(aplet)['v10.1.0'][0]
+
+    # Up: installed beside, the old version kept.
+    aplet.install('fd@v10.2.0')
+    tags = _fd_tags(aplet)
+    assert tags['v10.2.0'][1] and tags['v10.1.0'] == (first, False)
+    assert _fd_version(aplet) == '10.2.0'
+
+    # Back down: activated, not downloaded again.
+    aplet.install('--force', 'fd@v10.1.0')
+    tags = _fd_tags(aplet)
+    assert tags['v10.1.0'] == (first, True) and 'v10.2.0' in tags
+    assert _fd_version(aplet) == '10.1.0'
+
+    # Forced reinstall of the active tag: downloaded again, the other kept.
+    aplet.install('--force', 'fd@v10.1.0')
+    tags = _fd_tags(aplet)
+    assert tags['v10.1.0'][1] and tags['v10.1.0'][0] != first and 'v10.2.0' in tags
+
+    # --force without a tag: the newest release, installed beside.
+    aplet.install('--force', 'fd')
+    tags = _fd_tags(aplet)
+    [latest] = [tag for tag, (_, active) in tags.items() if active]
+    assert latest not in ('v10.1.0', 'v10.2.0') and {'v10.1.0', 'v10.2.0'} <= set(tags)
+    assert _fd_version(aplet) == latest.lstrip('v')
+
+    # Forced reinstall of the only version.
+    for tag in ('v10.1.0', 'v10.2.0'):
+        aplet.host('gitnest', 'uninstall', FD_REPO, '--tag', tag, '-y', '-q')
+    only = _fd_tags(aplet)[latest][0]
+    aplet.install('--force', 'fd')
+    tags = _fd_tags(aplet)
+    assert list(tags) == [latest] and tags[latest][1] and tags[latest][0] != only
     assert aplet.doctor() == {}
