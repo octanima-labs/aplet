@@ -656,7 +656,7 @@ class TestBundledInventory:
         }
         assert all(entry.get('links') for entry in entries.values())
         assert {name: entry['links'] for name, entry in entries.items()} == {
-            'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd'],
+            'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd:fd'],
             'bat': ['bat'], 'lazygit': ['lazygit'], 'fzf': ['fzf'], 'github-cli': ['gh'], 'rscode': ['rscode'],
             'obsidian': ['obsidian'], 'orca-ide': ['orca-ide'], 'artcraft-launcher': ['artcraft-launcher'],
         }

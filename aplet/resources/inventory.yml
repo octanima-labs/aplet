@@ -716,7 +716,9 @@ apps:
         candidate: sharkdp.fd
       gitnest:
         candidate: github/sharkdp/fd
-        links: [fd]
+        # 'fd' alone also matches autocomplete/fd.ps1 (gitnest 0.7.0 counts .ps1 as
+        # executable on every OS); the path picks the binary on Linux and macOS.
+        links: ['fd:fd']
   bat:
     description: cat clone with syntax highlighting and Git integration.
     homepage: https://github.com/sharkdp/bat
