@@ -51,8 +51,47 @@ def doctor(modules):
 
 
 @pytest.fixture
-def host(modules, monkeypatch, fake_platform):
-    """Linux host outside WSL and virtual environments with only ``pacman`` 7.1.0; returns the ``which`` map."""
+def detected(modules, monkeypatch):
+    """Installed packages and version commands as doctor sees them, without running anything.
+
+    ``detected.packages[(MANAGER, CANDIDATE)]`` lists the ``(package, version)``
+    or ``(package, version, active)`` entries that manager reports;
+    ``detected.commands[APP]`` is what the app's ``version_check`` prints.
+    ``detected.asked`` records every manager asked about a candidate, and
+    ``detected.prefetched`` every manager whose list was read.
+    """
+    state = {'packages': {}, 'commands': {}, 'asked': [], 'prefetched': []}
+    InstalledVersion = modules.versions.InstalledVersion
+    for manager in modules.managers.MANAGERS.values():
+        def installed_versions(cls, target_mgr, candidate):
+            state['asked'].append((cls.NAME, candidate))
+            return [InstalledVersion(cls.NAME, *entry) for entry in state['packages'].get((cls.NAME, candidate), [])]
+
+        def is_installed_target(cls, target_mgr, candidate):
+            state['asked'].append((cls.NAME, candidate))
+            return (cls.NAME, candidate) in state['packages']
+
+        def prefetch_installed(cls, entries):
+            state['prefetched'].append(cls.NAME)
+
+        monkeypatch.setattr(manager, 'installed_versions', classmethod(installed_versions))
+        monkeypatch.setattr(manager, 'is_installed_target', classmethod(is_installed_target))
+        monkeypatch.setattr(manager, 'prefetch_installed', classmethod(prefetch_installed))
+    monkeypatch.setattr(modules.runners.VersionCheck, 'run', lambda self, app_name: state['commands'].get(app_name))
+
+    class Detected:
+        def __getattr__(self, name):
+            return state[name]
+
+    return Detected()
+
+
+@pytest.fixture
+def host(modules, monkeypatch, fake_platform, detected):
+    """Linux host outside WSL and virtual environments with only ``pacman`` 7.1.0; returns the ``which`` map.
+
+    Installed packages come from :func:`detected`, so no manager runs.
+    """
     sysinfo = importlib.import_module('aplet.sysinfo')
     fake_platform('Linux')
     monkeypatch.setattr(sysinfo.platform, 'release', lambda: '6.18.65-1-lts')
@@ -337,11 +376,264 @@ class TestStateChecks:
         assert (finding.severity, finding.subject) == ('warning', 'slack')
         assert "'snap'" in finding.message
 
-    def test_recorded_manager_available(self, doctor, modules, host):
+    def test_recorded_manager_available(self, doctor, modules, host, detected):
+        detected.packages[('pacman', 'htop')] = [('htop', '3.3.0-3')]
         write_inventory(modules.inventory_path, {'htop': {'managers': {'pacman': {}}}})
         write_state(modules, {'htop': {'installed': True, 'source': 'user', 'method': 'pacman', 'package': 'htop', 'manager': {}}})
 
         assert findings(doctor.run(), 'state') == []
+
+
+def record(name, method, version='latest', value=None, **extra):
+    """Return the state entry of ``name`` installed through ``method`` at ``version`` (value ``value``)."""
+    entry = {'installed': True, 'source': 'user', 'method': method, 'version': version, **extra}
+    if value is not None:
+        entry['version_value'] = value
+    return entry
+
+
+def managed(name, method, version='latest', value=None):
+    return record(name, method, version, value, package=name, manager={})
+
+
+class TestVersionChecks:
+    GITNEST = 'github/nodejs/node'
+
+    @pytest.fixture
+    def gitnest(self, modules, host):
+        host['gitnest'] = '/usr/bin/gitnest'
+        modules.managers.Gitnest._status = modules.managers.GitnestStatus(path='/usr/bin/gitnest', version='0.9.0', reason=None)
+
+    def nodejs(self, modules):
+        write_inventory(modules.inventory_path, {'nodejs': {'managers': {'gitnest': {'candidate': self.GITNEST}}}})
+
+    def test_upgraded_past_the_recorded_version(self, doctor, modules, host, detected):
+        host['pipx'] = '/usr/bin/pipx'
+        write_inventory(modules.inventory_path, {'httpie': {'managers': {'pipx': {}}}})
+        write_state(modules, {'httpie': managed('httpie', 'pipx', '3.2.3', '3.2.3')})
+        detected.packages[('pipx', 'httpie')] = [('httpie', '3.2.4')]
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert (finding.severity, finding.subject) == ('warning', 'httpie')
+        assert finding.message == "'pipx' reports version '3.2.4', but Aplet installed version '3.2.3'"
+        assert finding.hint == "Return to it with 'aplet install --force httpie@3.2.3'"
+
+    def test_recorded_latest(self, doctor, modules, host, detected):
+        write_inventory(modules.inventory_path, {'git': {'managers': {'pacman': {}}}})
+        write_state(modules, {'git': managed('git', 'pacman')})
+        detected.packages[('pacman', 'git')] = [('git', '2.48.0-1')]
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_matching_packaging_revision(self, doctor, modules, host, detected):
+        write_inventory(modules.inventory_path, {'git': {'managers': {'pacman': {}}}})
+        write_state(modules, {'git': managed('git', 'pacman', '2.47.1', '2.47.1')})
+        detected.packages[('pacman', 'git')] = [('git', '1:2.47.1-2')]
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_unknown_detected_version(self, doctor, modules, host, detected):
+        write_inventory(modules.inventory_path, {'git': {'managers': {'pacman': {}}}})
+        write_state(modules, {'git': managed('git', 'pacman', '2.47.1', '2.47.1')})
+        detected.packages[('pacman', 'git')] = [('git', None)]
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_gitnest_switched_outside_aplet(self, doctor, modules, host, detected, gitnest):
+        self.nodejs(modules)
+        write_state(modules, {'nodejs': managed('nodejs', 'gitnest', '20', 'v20.18.1')})
+        detected.packages[('gitnest', self.GITNEST)] = [(self.GITNEST, 'v22.11.0', True), (self.GITNEST, 'v20.18.1', False)]
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == (
+            "'gitnest' reports version 'v22.11.0', but Aplet installed version '20' (v20.18.1); "
+            "'v20.18.1' is still installed but inactive"
+        )
+        assert finding.hint == f"Make it active again with 'gitnest switch {self.GITNEST} v20.18.1'"
+
+    def test_pin_not_applied(self, doctor, modules, host, detected, gitnest):
+        write_config(modules, NO_BUILTIN + "VERSIONS:\n  nodejs: '20'\n")
+        self.nodejs(modules)
+        write_state(modules, {'nodejs': managed('nodejs', 'gitnest', '22', '22')})
+        detected.packages[('gitnest', self.GITNEST)] = [(self.GITNEST, 'v22.11.0', True)]
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == "VERSIONS pins it to version '20', but the installed version is 'v22.11.0'"
+        assert finding.hint == "Apply the pin with 'aplet install --force nodejs'"
+
+    def test_pin_matches_the_recorded_version(self, doctor, modules, host, detected):
+        host['pipx'] = '/usr/bin/pipx'
+        write_config(modules, NO_BUILTIN + "VERSIONS:\n  httpie: 3.2.3\n")
+        write_inventory(modules.inventory_path, {'httpie': {'managers': {'pipx': {}}}})
+        write_state(modules, {'httpie': managed('httpie', 'pipx', '3.2.3', '3.2.3')})
+        detected.packages[('pipx', 'httpie')] = [('httpie', '3.2.4')]
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message.startswith("'pipx' reports version '3.2.4'")
+
+    def test_pin_with_a_resolver_is_not_checked(self, doctor, modules, host, detected, monkeypatch):
+        def offline(*args, **kwargs):
+            raise AssertionError('doctor must not resolve versions')
+
+        monkeypatch.setattr(modules.versions, '_http_get', offline)
+        write_config(modules, NO_BUILTIN + "VERSIONS:\n  pyenv: newest\n")
+        write_inventory(modules.inventory_path, {'pyenv': {
+            'versions': {'newest': {'resolve': {'github': 'pyenv/pyenv'}}, '2.4.16': None},
+            'default_version': '2.4.16',
+            'version_check': 'pyenv --version',
+            'installers': {'linux': [{'cmd': 'true {{app:version}}'}]},
+        }})
+        write_state(modules, {'pyenv': record('pyenv', 'linux', '2.4.16', '2.4.16')})
+        detected.commands['pyenv'] = '2.4.16'
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_custom_installer_drift(self, doctor, modules, host, detected):
+        write_inventory(modules.inventory_path, {'pyenv': {
+            'versions': ['2.4.16'],
+            'default_version': '2.4.16',
+            'version_check': 'pyenv --version',
+            'installers': {'linux': [{'cmd': 'true {{app:version}}'}]},
+        }})
+        write_state(modules, {'pyenv': record('pyenv', 'linux', '2.4.16', '2.4.16')})
+        detected.commands['pyenv'] = '2.4.17'
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == "its version command reports '2.4.17', but Aplet installed version '2.4.16' with 'linux'"
+        assert finding.hint == "Return to it with 'aplet install --force pyenv@2.4.16'"
+
+    def test_two_managers(self, doctor, modules, host, detected):
+        host.update({'apt': '/usr/bin/apt', 'snap': '/usr/bin/snap'})
+        write_inventory(modules.inventory_path, {'foo': {'managers': {'apt': {}, 'snap': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+        detected.packages[('apt', 'foo')] = [('foo', '1.2.4-1')]
+        detected.packages[('snap', 'foo')] = [('foo', '1.3.0')]
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == "installed by several package managers: 'apt' (1.2.4-1), 'snap' (1.3.0)"
+        assert finding.hint == "Remove the copies you do not want with their package managers (Aplet installed it with 'apt')"
+
+    def test_removed_outside_aplet(self, doctor, modules, host, detected):
+        host['apt'] = '/usr/bin/apt'
+        write_inventory(modules.inventory_path, {'foo': {'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == "recorded as installed through 'apt', but 'apt' does not find it"
+        assert finding.hint == "Install it again with 'aplet install --force foo'"
+
+    def test_manager_that_cannot_tell_reports_nothing(self, doctor, modules, host, detected, monkeypatch):
+        host['apt'] = '/usr/bin/apt'
+        monkeypatch.setattr(modules.managers.Apt, 'is_installed_target', classmethod(lambda cls, target_mgr, candidate: None))
+        write_inventory(modules.inventory_path, {'foo': {'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_shadowing_copy(self, doctor, modules, host, detected):
+        host['apt'] = '/usr/bin/apt'
+        write_inventory(modules.inventory_path, {'foo': {'version_check': 'foo --version', 'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+        detected.packages[('apt', 'foo')] = [('foo', '1.2.4-1')]
+        detected.commands['foo'] = '1.5.0'
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert finding.message == (
+            "its command reports version '1.5.0', but 'apt' reports '1.2.4-1'; "
+            "another copy of the command probably comes first on PATH"
+        )
+        assert 'first on PATH' in finding.hint
+
+    def test_command_agrees_with_the_package(self, doctor, modules, host, detected):
+        host['apt'] = '/usr/bin/apt'
+        write_inventory(modules.inventory_path, {'foo': {'version_check': 'foo --version', 'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt', '2.47.1', '2.47.1')})
+        detected.packages[('apt', 'foo')] = [('foo', '1:2.47.1-1ubuntu2')]
+        detected.commands['foo'] = '2.47.1'
+
+        assert findings(doctor.run(), 'state') == []
+
+    def test_app_installed_outside_aplet(self, doctor, modules, host, detected):
+        host['flatpak'] = '/usr/bin/flatpak'
+        write_inventory(modules.inventory_path, {'git': {'version_check': 'git --version', 'managers': {'pacman': {}, 'flatpak': {}}}})
+        detected.packages[('pacman', 'git')] = [('git', '2.47.1-1')]
+        detected.packages[('flatpak', 'git')] = [('git', '2.40.0')]
+        detected.commands['git'] = '9.9.9'
+
+        assert findings(doctor.run(), 'state') == []
+        assert detected.asked == [] and detected.prefetched == []
+
+    def test_reads_only_the_managers_of_managed_apps(self, doctor, modules, host, detected):
+        host.update({'apt': '/usr/bin/apt', 'snap': '/usr/bin/snap', 'flatpak': '/usr/bin/flatpak'})
+        write_inventory(modules.inventory_path, {
+            'foo': {'managers': {'apt': {}, 'snap': {}}},
+            'bar': {'managers': {'flatpak': {}}},
+        })
+        write_state(modules, {'foo': managed('foo', 'apt')})
+        detected.packages[('apt', 'foo')] = [('foo', '1.2.4-1')]
+
+        doctor.run()
+
+        assert sorted(set(detected.prefetched)) == ['apt', 'snap']
+        assert {manager for manager, _ in detected.asked} == {'apt', 'snap'}
+
+    def test_manager_gone_is_left_to_its_own_warning(self, doctor, modules, host, detected):
+        write_inventory(modules.inventory_path, {'slack': {'version_check': 'slack --version', 'managers': {'snap': {}}}})
+        write_state(modules, {'slack': managed('slack', 'snap', '4.41', '4.41')})
+        detected.commands['slack'] = '4.40.0'
+
+        [finding] = findings(doctor.run(), 'state')
+
+        assert 'not available on this host' in finding.message
+        assert detected.asked == []
+
+    def test_read_only(self, doctor, modules, host, detected):
+        host['pipx'] = '/usr/bin/pipx'
+        config = write_config(modules, NO_BUILTIN + "VERSIONS:\n  httpie: 3.2.5\n")
+        write_inventory(modules.inventory_path, {'httpie': {'version_check': 'http --version', 'managers': {'pipx': {}}}})
+        write_state(modules, {'httpie': managed('httpie', 'pipx', '3.2.3', '3.2.3')})
+        detected.packages[('pipx', 'httpie')] = [('httpie', '3.2.4')]
+        detected.commands['httpie'] = '3.1.0'
+        files = [config, modules.inventory_path, modules.state_path]
+        before = [path.read_bytes() for path in files]
+
+        assert len(findings(doctor.run(), 'state')) == 3
+
+        assert [path.read_bytes() for path in files] == before
+
+    def test_json_shape(self, doctor, modules, host, detected, capsys):
+        host['apt'] = '/usr/bin/apt'
+        write_inventory(modules.inventory_path, {'foo': {'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+
+        assert modules.main.main(['doctor', '--json']) == 0
+
+        [finding] = json.loads(capsys.readouterr().out)['result']['findings']
+        assert finding == {
+            'group': 'state', 'severity': 'warning', 'subject': 'foo',
+            'message': "recorded as installed through 'apt', but 'apt' does not find it",
+            'hint': "Install it again with 'aplet install --force foo'", 'locations': [],
+        }
+
+    def test_single_inventory_skips_the_version_checks(self, doctor, modules, host, detected):
+        host['apt'] = '/usr/bin/apt'
+        shared = write_inventory(modules.home.joinpath('shared.yml'), {'foo': {'managers': {'apt': {}}}})
+        write_inventory(modules.inventory_path, {'foo': {'managers': {'apt': {}}}})
+        write_state(modules, {'foo': managed('foo', 'apt')})
+
+        report = doctor.run(shared)
+
+        assert report.groups == ('inventories',)
+        assert report.findings == []
+        assert detected.asked == [] and detected.prefetched == []
 
 
 class TestManagerChecks:

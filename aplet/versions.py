@@ -20,7 +20,8 @@ first ``regex`` match in a fetched URL, or the output of a command.
 
 :func:`compare_versions` tells whether a requested version upgrades,
 downgrades, or matches the installed one, so installs can switch installed
-apps safely.
+apps safely. :func:`versions_match` tells whether a version found on the host
+is the expected one, tolerating packaging differences, for ``aplet doctor``.
 
 :class:`InstalledVersion` is one version of an app found on the host (by a
 package manager or the app's ``version_check`` command), and
@@ -141,6 +142,65 @@ def compare_versions(
     if recorded == requested:
         return EQUAL
     return UPGRADE if requested > recorded else DOWNGRADE
+
+
+EPOCH_PREFIX = re.compile(r'^\d+:')
+
+
+def _strip_packaging(value: str, manager) -> str:
+    """Return ``value`` without one leading ``v``/``V``, a leading ``DIGITS:`` epoch, and ``manager``'s revision."""
+    text = value[1:] if value[:1] in ('v', 'V') else value
+    text = EPOCH_PREFIX.sub('', text, count=1)
+    if isinstance(manager, str):
+        from .managers import MANAGERS
+
+        manager = MANAGERS.get(manager)
+    strip = getattr(manager, 'strip_revision', None)
+    return strip(text) if strip is not None else text
+
+
+def versions_match(expected: str | None, detected: str | None, *, manager=None) -> bool | None:
+    """Tell whether a detected version is the expected one, tolerating packaging differences.
+
+    The versions match when any of these holds:
+
+    - they are equal as :func:`compare_versions` tells;
+    - after dropping, from each, one leading ``v`` or ``V``, a leading epoch
+      (``DIGITS:``), and ``manager``'s packaging revision (see
+      :meth:`aplet.managers._PackageManager.strip_revision`), they are equal
+      as above;
+    - the parts of the expected version, split on ``.``, ``-``, ``_``, and
+      ``+``, are the leading parts of the detected version, compared as text
+      without regard to case (``20`` matches ``v20.18.1``).
+
+    Otherwise they differ when both, so normalized, are made only of numeric
+    parts. When either is unknown or has a part that is not numeric (such as
+    ``1.3.0-rc1``), the comparison cannot tell.
+
+    Args:
+        expected: The version Aplet expects, such as the recorded value.
+        detected: The version found on the host.
+        manager: Package manager (name or adapter class) whose packaging
+            revision to drop; ``None`` drops none.
+
+    Returns:
+        ``True`` when they match, ``False`` when they differ, ``None`` when
+        the comparison cannot tell.
+    """
+    if not expected or not detected:
+        return None
+    if compare_versions(expected, detected) == EQUAL:
+        return True
+    expected_text, detected_text = _strip_packaging(expected, manager), _strip_packaging(detected, manager)
+    if compare_versions(expected_text, detected_text) == EQUAL:
+        return True
+    expected_parts = VERSION_SEPARATORS.split(expected_text.casefold())
+    detected_parts = VERSION_SEPARATORS.split(detected_text.casefold())
+    if detected_parts[:len(expected_parts)] == expected_parts:
+        return True
+    if _numeric_parts(expected_text) is not None and _numeric_parts(detected_text) is not None:
+        return False
+    return None
 
 
 VERSION_CHECK_SOURCE = 'version_check'

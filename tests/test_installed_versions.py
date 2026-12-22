@@ -351,6 +351,24 @@ class TestDetection:
         assert [entry.source for entry in inventory.installed_versions(inventory.get_app('foo'))] == ['apt']
         assert runs == []
 
+    def test_command_always_runs_when_asked(self, modules, versions_host, monkeypatch):
+        runs = []
+        monkeypatch.setattr(modules.runners.VersionCheck, 'run', lambda self, app_name: runs.append(app_name) or '1.5.0')
+        versions_host.use('apt')
+        versions_host.packages[('apt', 'foo')] = [('foo', '1.2.4-1')]
+        inventory = load(modules, {'foo': {'version_check': 'foo --version', 'managers': {'apt': None}}})
+
+        entries = inventory.installed_versions(inventory.get_app('foo'), run_version_check='always')
+
+        assert [(entry.source, entry.version) for entry in entries] == [('apt', '1.2.4-1'), ('version_check', '1.5.0')]
+        assert runs == ['foo']
+
+    def test_unknown_version_check_mode(self, modules, versions_host):
+        inventory = load(modules, {'foo': {'managers': {'apt': None}}})
+
+        with pytest.raises(ValueError, match='version_check mode'):
+            inventory.installed_versions(inventory.get_app('foo'), installed=True, run_version_check='never')
+
     def test_command_runs_when_the_manager_cannot_tell(self, modules, versions_host, monkeypatch):
         monkeypatch.setattr(modules.runners.VersionCheck, 'run', lambda self, app_name: '1.5.0')
         versions_host.use('apt')

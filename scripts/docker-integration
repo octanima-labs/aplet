@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 DOCKER_BIN="${DOCKER:-docker}"
 
-DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge doas cargo)
+DEFAULT_TARGETS=(apt-debian apt-ubuntu dnf yum zypper pacman apk apk-edge doas cargo doctor)
 
 declare -A TARGET_MANAGERS=(
   [apt-debian]=apt
@@ -18,13 +18,16 @@ declare -A TARGET_MANAGERS=(
   [apk-edge]=apk
   [doas]=apk
   [cargo]=apt
+  [doctor]=apt
 )
 
 # Extra environment per target: `doas` also runs the doas elevation tests,
-# `cargo` the rustup bootstrap and provider uninstall tests.
+# `cargo` the rustup bootstrap and provider uninstall tests, `doctor` the
+# doctor tests that install for real and change apps outside Aplet.
 declare -A TARGET_ENV=(
   [doas]=APLET_TEST_ELEVATION=doas
   [cargo]=APLET_TEST_CARGO=1
+  [doctor]=APLET_TEST_DOCTOR=1
 )
 
 expand_targets() {
@@ -81,6 +84,7 @@ for target in "${TARGETS[@]}"; do
     -e PYTHONDONTWRITEBYTECODE=1 \
     -e APLET_REAL_INSTALL_TESTS=1 \
     -e APLET_TEST_MANAGER="$manager" \
+    -e GITHUB_TOKEN \
     "${extra_env[@]}" \
     "$image" \
     sh -c 'python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install --upgrade pip && pip install "/src[dev]" && pytest -m integration /src/tests/integration -o cache_dir=/tmp/pytest-cache'

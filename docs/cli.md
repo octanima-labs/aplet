@@ -517,7 +517,7 @@ aplet doctor --inventory ./team.yml --strict
 aplet doctor --json
 ```
 
-`aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file, installs, removes, or bootstraps nothing, and never asks a question. It runs even when your config file is invalid.
+`aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file other than the diagnostic log every command writes (`aplet.log` in the user log directory), installs, removes, or bootstraps nothing, and never asks a question. It only reads the host, including the package managers and [`version_check`](inventory.md#version-command) commands of the apps Aplet installed (see [Version checks](#version-checks)). It runs even when your config file is invalid.
 
 Findings are grouped, and each one is an **error** (a configured part of Aplet is unusable) or a **warning** (Aplet works around it, or only some apps are affected). Each names its subject (a file, a source, an app, a pattern, or a package manager), describes the problem, and gives a hint such as a command to run. Findings about app entries end with where each entry starts, such as `(~/shared/alice.yml:12, :88)` for an app defined twice in one file.
 
@@ -525,7 +525,7 @@ Findings are grouped, and each one is an **error** (a configured part of Aplet i
 |---|---|---|
 | `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
 | `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries, including apps defined more than once in a file and entries that repeat a key (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
-| `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
+| `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail; [version checks](#version-checks): version drift, pin drift, installed twice, record without install, shadowed command |
 | `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; `ELEVATION_TOOL` names a tool that is not installed; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
 
 A missing user inventory is not a problem. The managers group also lists the available managers in preference order with their versions, marking the default one; it runs one command per manager, like `aplet info --versions`.
@@ -561,6 +561,20 @@ The severity words carry the meaning; colors only reinforce them and are left ou
 The exit status is 0 when doctor finds no error and 1 when it finds at least one. With `--strict`, warnings also give exit status 1, for CI pipelines that validate shared inventories.
 
 `--json` prints the findings in the [JSON envelope](json-output.md#doctor).
+
+### Version Checks
+
+For each app Aplet recorded as installed, the `state` group compares the [versions found on the host](#installed-versions) with the install record and the [pin](configuration.md#version-pins). Apps without an install record are not checked, so doctor reads only the package managers those apps declare, once each, and runs their `version_check` commands even when a manager reports a version. Apps installed through a manager that is not available get only the warning about that manager. Each problem is a warning naming the app:
+
+| Warning | When | Hint |
+|---|---|---|
+| Version drift | The install method reports a version other than the recorded one, such as after an upgrade outside Aplet. For gitnest, the active tag counts, and the message says when the recorded tag is still installed but inactive. For custom installers, `version_check` reports the version. Apps recorded at a version without a value, such as `latest`, are not checked. | `aplet install --force NAME@VERSION`, with the recorded version, to return to it (the record already holds that version, so a plain install would do nothing); for a gitnest tag that is still installed, `gitnest switch REPOSITORY TAG` |
+| Pin drift | `VERSIONS` pins a version other than the recorded one, and the installed version does not match the pin. Pins whose value a [resolver](inventory.md#versions) computes are not checked, so doctor needs no network. | `aplet install --force NAME` to apply the pin (the switch may be a downgrade, or of unknown direction) |
+| Installed twice | More than one package manager has the app; the message names each with its version. | Remove the copies you do not want with their package managers |
+| Record without install | The recorded package manager is available but no longer finds the app, such as after removing it with that manager directly. | `aplet install --force NAME` |
+| Shadowed command | The app's `version_check` reports a version other than the one its package manager reports: another copy of the command probably comes first on `PATH`. | Remove the other copy, or put the directory of the manager's copy first on `PATH` |
+
+Versions match when they are equal as [version switching](#switching-versions) compares them, or when they are equal after dropping a leading `v`, an epoch (`1:`), and the revision the package manager adds (the Debian or RPM release after the last `-`, pacman's `pkgrel`, apk's `-rN`, Homebrew's `_N`), or when the expected version's parts (split on `.`, `-`, `_`, and `+`, ignoring case) start the detected version: `20` matches `v20.18.1`, and `2.47.1` matches apt's `1:2.47.1-1ubuntu2`. Versions made only of numbers that match none of these differ. A version that is unknown or has other parts, such as `1.3.0-rc1`, never produces a warning.
 
 ## Config
 

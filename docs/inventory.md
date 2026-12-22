@@ -254,7 +254,7 @@ apps:
 - Without `pattern`, the version is the first dotted version in the output, such as `2.47.1`, `v20.11.1`, or `1.3.0-rc1`, with the leading `v` dropped. Standard output is searched first, then standard error, whatever the exit status.
 - The same command runs on every platform, through the shell of [`cmd` actions](custom-installers.md). It may use `{{app:name}}`; other placeholders make the entry invalid, as do an empty command, a mapping without `cmd`, or a pattern that is not a valid regular expression.
 - It runs without elevation, with standard input closed, and stops after 10 seconds. A command that fails to start, times out, or prints no version leaves the version unknown (`?`), without failing anything.
-- It runs only when versions are shown (`aplet inv list -V`, `--details`, `aplet inv show`, the TUI details) for an installed app whose package managers report no version. Keep it read-only: it must not change anything.
+- It runs when versions are shown (`aplet inv list -V`, `--details`, `aplet inv show`, the TUI details) for an installed app whose package managers report no version, and in `aplet doctor` for every app Aplet installed, to find [version drift and shadowed commands](cli.md#version-checks). Keep it read-only: it must not change anything.
 
 [Probes](probes.md) tell whether an app is installed; `version_check` tells which version. Use both when you need both.
 

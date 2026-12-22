@@ -2378,6 +2378,25 @@ class AppInventory:
             message += f". Skipped methods: {'; '.join(skipped)}"
         return message
 
+    def installed_via_manager(self, app: App, manager_name: str) -> bool | None:
+        """Return whether package manager ``manager_name`` finds ``app`` installed, or ``None`` when it cannot tell.
+
+        Asks only that manager, from its installed-package list when one was
+        read (see :meth:`prefetch_install_state`). ``None`` also when the app
+        does not declare the manager, the manager is not available, or asking
+        it fails. Only reads the host.
+        """
+        manager = _get_managers().get(manager_name)
+        if manager is None or manager_name not in app.managers:
+            return None
+        try:
+            if not manager.available_on_host():
+                return None
+            return self._is_installed_via_named_manager(app, manager_name)
+        except Exception as exc:  # Unknown, not "not installed".
+            logger.debug(f"Unable to ask {manager_name} whether '{app.name}' is installed: {exc}")
+            return None
+
     def _is_installed_via_named_manager(self, app: App, manager_name: str) -> bool | None:
         managers = _get_managers()
         target_mgr = app.managers[manager_name]
@@ -2491,22 +2510,37 @@ class AppInventory:
                 continue
         return self._is_installed_via_path(app)
 
-    def installed_versions(self, app: App, *, installed: bool | None = None) -> list[vs.InstalledVersion]:
+    def installed_versions(
+        self,
+        app: App,
+        *,
+        installed: bool | None = None,
+        run_version_check: str = 'fallback',
+    ) -> list[vs.InstalledVersion]:
         """Return the versions of ``app`` installed on the host, from every source that finds it.
 
         Every available manager the app declares contributes the entries it
         reports (see :meth:`aplet.managers._PackageManager.installed_versions`),
         whatever the install record says: the recorded install method first,
         then the methods in preference order, then the other declared
-        managers. When no manager reports a known version, the app's
-        ``version_check`` command runs and adds one entry. An app that is not
-        installed has no installed versions. Nothing is stored.
+        managers. The app's ``version_check`` command then runs and adds one
+        entry, as ``run_version_check`` says. An app that is not installed
+        has no installed versions. Nothing is stored.
 
         Args:
             app: The app.
             installed: Whether the app is installed, when the caller already
                 knows; detected with :meth:`is_app_installed` otherwise.
+            run_version_check: ``fallback`` runs ``version_check`` only when no
+                manager reports a known version (listings); ``always`` runs it
+                whenever the app declares it (``aplet doctor``, which compares
+                both).
+
+        Raises:
+            ValueError: ``run_version_check`` is neither ``fallback`` nor ``always``.
         """
+        if run_version_check not in ('fallback', 'always'):
+            raise ValueError(f"[-] Unknown version_check mode '{run_version_check}'; expected 'fallback' or 'always'")
         if installed is None:
             installed = self.is_app_installed(app)
         if not installed:
@@ -2529,7 +2563,9 @@ class AppInventory:
                 logger.debug(f"Unable to read the installed {manager_name} versions of '{app.name}': {exc}")
                 continue
             entries.extend(found or [])
-        if app.version_check is not None and not any(entry.version for entry in entries):
+        if app.version_check is not None and (
+            run_version_check == 'always' or not any(entry.version for entry in entries)
+        ):
             entries.append(vs.InstalledVersion(vs.VERSION_CHECK_SOURCE, None, app.version_check.run(app.name)))
         return entries
 

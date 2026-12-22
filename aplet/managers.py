@@ -230,6 +230,9 @@ class _PackageManager:
     # Whether install_target(replace=True) moves an installed package to another
     # version, older ones included, without removing it first.
     SWITCH_IN_PLACE: bool = False
+    # The packaging revision the manager appends to upstream versions (see
+    # strip_revision()); None when it appends none.
+    REVISION_PATTERN: re.Pattern | None = None
 
     @classmethod
     def _final_cmd(cls, cmd: str) -> str:
@@ -530,6 +533,20 @@ class _PackageManager:
         return None
 
     @classmethod
+    def strip_revision(cls, version: str) -> str:
+        """Return ``version`` without the packaging revision this manager appends to upstream versions.
+
+        The revision is the part :attr:`REVISION_PATTERN` matches at the end,
+        such as Debian's ``-1ubuntu2``, an RPM release, pacman's ``-pkgrel``,
+        apk's ``-rN``, or Homebrew's ``_N``. Managers without a revision
+        return ``version`` unchanged. Used to compare a detected version with
+        the one Aplet recorded (see :func:`aplet.versions.versions_match`).
+        """
+        if cls.REVISION_PATTERN is None:
+            return version
+        return cls.REVISION_PATTERN.sub('', version, count=1) or version
+
+    @classmethod
     def installed_versions_in(cls, packages: object, target_mgr: dict[str, str], candidate: str) -> list[InstalledVersion]:
         """Return one active entry per package of ``candidate`` when ``packages`` holds it installed, else ``[]``."""
         if not cls.installed_in(packages, target_mgr, candidate):
@@ -647,6 +664,8 @@ class Apt(_PackageManager):
     UPDATE_BEFORE_INSTALL = 'always'
     SUPPORTS_VERSION = True
     SWITCH_IN_PLACE = True
+    # Debian revision: the text after the last '-' (1:2.47.1-1ubuntu2).
+    REVISION_PATTERN = re.compile(r'-[^-]*$')
     KEYRING_DIR: Path = Path('/etc/apt/keyrings')
     SOURCES_DIR: Path = Path('/etc/apt/sources.list.d')
 
@@ -808,6 +827,8 @@ class Pacman(_PackageManager):
     UPDATE_BEFORE_INSTALL = 'repo_changed'
     # The banner also prints the libalpm version; anchor on pacman's own.
     VERSION_PATTERN: re.Pattern = re.compile(r'Pacman v(?P<version>\S+)')
+    # pkgrel: the text after the last '-' (1:2.47.1-2).
+    REVISION_PATTERN = re.compile(r'-[^-]*$')
     CONF_FILE: Path = Path('/etc/pacman.conf')
     REPO_INCLUDE_FILE: Path = Path('/etc/pacman.d/aplet.conf')
     LEGACY_REPO_INCLUDE_FILE: Path = Path('/etc/pacman.d/applet.conf')
@@ -1125,6 +1146,8 @@ class Yay(_PackageManager):
     NAME: str = 'yay'
     # Output also carries the libalpm version; anchor on yay's own.
     VERSION_PATTERN: re.Pattern = re.compile(r'^yay v(?P<version>\S+)', re.MULTILINE)
+    # pkgrel, as pacman writes it: the text after the last '-'.
+    REVISION_PATTERN = re.compile(r'-[^-]*$')
 
     @classmethod
     def list_gpg(cls) -> list[str]:
@@ -1224,6 +1247,8 @@ class Yay(_PackageManager):
 class _RpmRepoManager(_PackageManager):
 
     REQUIRES_ELEVATION: bool = True
+    # RPM release: the text after the last '-' (2.47.1-1.fc41).
+    REVISION_PATTERN = re.compile(r'-[^-]*$')
     REPO_DIR: Path = Path('/etc/yum.repos.d')
     REPO_FILE_PREFIX: str = 'aplet-'
     LEGACY_REPO_FILE_PREFIX: str = 'applet-'
@@ -1614,6 +1639,8 @@ class Apk(_PackageManager):
     UPDATE_BEFORE_INSTALL = 'never'
     SUPPORTS_VERSION = False
     SWITCH_IN_PLACE = False
+    # Package release: '-rN' (2.47.1-r0).
+    REVISION_PATTERN = re.compile(r'-r\d+$')
     MIN_VERSION = (3, 0)
     OPTIONS = '--no-interactive --no-progress'
     WORLD_FILE: Path = Path('/etc/apk/world')
@@ -1810,6 +1837,8 @@ class Brew(_PackageManager):
 
     TARGET_PLARFORMS: list[str] = ['macOS', 'Linux']
     NAME: str = 'brew'
+    # Homebrew revision: '_N' (2.47.1_1).
+    REVISION_PATTERN = re.compile(r'_\d+$')
 
     def _list_taps() -> list[str]:
         return sorted(line.strip() for line in Brew._run_cmd('brew tap').stdout.splitlines() if line.strip())
