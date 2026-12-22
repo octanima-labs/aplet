@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/_static/full_logo.png" alt="Aplet" width="360">
+  <img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/full_logo.png" alt="Aplet" width="360">
 </p>
 
 # An Application Library Easibily Tunable
@@ -60,24 +60,38 @@ Important local pages:
 
 ## Supported Managers
 
-- `apt`
-- `pacman`
-- `yay`
-- `yum`
-- `dnf`
-- `zypper`
-- `apk` (Alpine Linux 3.23 or later)
-- `brew`
-- `choco`
-- `scoop`
-- `winget`
-- `gitnest` (release assets from GitHub, GitLab, and other forges)
-- `flatpak`
-- `snap`
-- `npm`
-- `pip`
-- `pipx`
-- `cargo` (Rust crates; the bundled `rustup` app installs the toolchain)
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="25%"><a href="https://wiki.debian.org/Apt"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/debian.svg" alt="Debian" height="48"><br><code>apt</code></a></td>
+    <td align="center" width="25%"><a href="https://pacman.archlinux.page/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/archlinux.svg" alt="Arch Linux" height="48"><br><code>pacman</code></a></td>
+    <td align="center" width="25%"><a href="https://github.com/Jguer/yay"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/archlinux.svg" alt="Arch Linux" height="48"><br><code>yay</code></a></td>
+    <td align="center" width="25%"><a href="https://github.com/rpm-software-management/yum"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/redhat.svg" alt="Red Hat" height="48"><br><code>yum</code></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://dnf.readthedocs.io/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/fedora.svg" alt="Fedora" height="48"><br><code>dnf</code></a></td>
+    <td align="center" width="25%"><a href="https://en.opensuse.org/Portal:Zypper"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/opensuse.svg" alt="openSUSE" height="48"><br><code>zypper</code></a></td>
+    <td align="center" width="25%"><a href="https://wiki.alpinelinux.org/wiki/Alpine_Package_Keeper"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/alpinelinux.svg" alt="Alpine Linux" height="48"><br><code>apk</code></a></td>
+    <td align="center" width="25%"><a href="https://brew.sh/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/homebrew.svg" alt="Homebrew" height="48"><br><code>brew</code></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://chocolatey.org/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/chocolatey.svg" alt="Chocolatey" height="48"><br><code>choco</code></a></td>
+    <td align="center" width="25%"><a href="https://scoop.sh/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/scoop.svg" alt="Scoop" height="48"><br><code>scoop</code></a></td>
+    <td align="center" width="25%"><a href="https://learn.microsoft.com/windows/package-manager/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/windows.svg" alt="Windows" height="48"><br><code>winget</code></a></td>
+    <td align="center" width="25%"><a href="https://github.com/octanima-labs/gitnest"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/gitnest-dark.png"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/gitnest.png" alt="gitnest" height="48"></picture><br><code>gitnest</code></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://flatpak.org/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/flatpak.svg" alt="Flatpak" height="48"><br><code>flatpak</code></a></td>
+    <td align="center" width="25%"><a href="https://snapcraft.io/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/snapcraft.svg" alt="Snapcraft" height="48"><br><code>snap</code></a></td>
+    <td align="center" width="25%"><a href="https://www.npmjs.com/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/npm.svg" alt="npm" height="48"><br><code>npm</code></a></td>
+    <td align="center" width="25%"><a href="https://pip.pypa.io/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/pypi.svg" alt="PyPI" height="48"><br><code>pip</code></a></td>
+  </tr>
+  <tr>
+    <td align="center" width="25%"><a href="https://pipx.pypa.io/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/pipx.svg" alt="pipx" height="48"><br><code>pipx</code></a></td>
+    <td align="center" width="25%"><a href="https://doc.rust-lang.org/cargo/"><img src="https://raw.githubusercontent.com/octanima-labs/aplet/main/docs/_static/managers/cargo.png" alt="Cargo" height="48"><br><code>cargo</code></a></td>
+  </tr>
+</table>
+</div>
 
 On Alpine, install Aplet with pipx, enable the community repository, and give regular users `sudo`; see [Alpine Linux](https://octanima-labs.github.io/aplet/getting-started.html#alpine-linux).
 

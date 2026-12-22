@@ -159,7 +159,7 @@ Aplet currently has adapters for:
 - `choco`
 - `scoop`
 - `winget`
-- `gitnest` (release assets from GitHub, GitLab, and other forges)
+- `gitnest`
 - `flatpak`
 - `snap`
 - `npm`
