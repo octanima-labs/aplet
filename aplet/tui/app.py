@@ -293,7 +293,9 @@ class AppletApp(App):
     #nav { width: 1fr; min-width: 36; max-width: 60; }
     #detail { width: 3fr; }
     #nav-title { width: 1fr; text-style: bold; }
-    #detail-title { width: 1fr; min-width: 6; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-title { width: auto; min-width: 6; max-width: 60%; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-homepage { width: 1fr; min-width: 0; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-homepage:hover { color: $accent; }
     #detail-bar Button.action { min-width: 3; width: auto; }
     #detail-bar.-narrow Button.action { padding: 0; }
     Button.icon { min-width: 5; width: auto; }
@@ -335,13 +337,14 @@ class AppletApp(App):
     #detail-body { height: 1fr; }
     #detail-empty { height: 1fr; content-align: center middle; color: $text-muted; }
     #detail-scroll { height: 1fr; padding: 0 2; }
-    #detail-about { height: auto; margin-bottom: 1; }
-    #detail-tags { height: auto; margin-bottom: 1; }
-    DetailSections { height: auto; }
+    #detail-meta { margin-bottom: 1; }
+    #detail-category { text-style: bold; }
+    #detail-description { height: auto; margin-bottom: 1; }
+    .detail-columns { height: auto; }
     .detail-column { width: 1fr; height: auto; }
     .detail-column:first-child { margin-right: 3; }
-    DetailSections.-narrow { layout: vertical; }
-    DetailSections.-narrow > .detail-column:first-child { margin-right: 0; }
+    .detail-columns.-narrow { layout: vertical; }
+    .detail-columns.-narrow > .detail-column:first-child { margin-right: 0; }
     .detail-section { height: auto; margin-bottom: 1; }
     .detail-section-title { width: 1fr; text-style: bold; color: $accent; border-bottom: solid $panel-lighten-2; }
     .detail-section.-warning .detail-section-title { color: $warning; }

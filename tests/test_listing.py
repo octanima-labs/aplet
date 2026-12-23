@@ -201,7 +201,9 @@ class TestTerminal:
         default_lines = plain(cli('inv', 'list', tty=True)[0]).splitlines()
 
         assert legend_rows(all_lines) == [
-            '● installed', '○ not installed', 'x:linux custom installer or uninstaller', '+gitnest manager Aplet installs first',
+            '● installed', '○ not installed',
+            "x:linux custom installer or uninstaller: the inventory's own commands, no package manager",
+            '+gitnest manager not on this host yet: Aplet installs it first, then the app',
         ]
         assert all_lines[-1].startswith('╰')
         assert legend_rows(default_lines) is None
@@ -386,12 +388,12 @@ class TestShow:
 
         assert list(show_blocks(out)) == ['tmux', 'Bat']
 
-    def test_record_line_follows_installed(self, cli):
+    def test_managed_line_follows_installed(self, cli):
         lines = show_blocks(cli('inv', 'show', 'tmux')[0])['tmux']
 
         assert lines[:4] == [
             '  installed           yes',
-            "  record              pacman, package tmux, from 'user'",
+            "  managed             yes: pacman, package tmux, from 'user'",
             '  installed_versions  unknown',
             '  method              pacman (recorded)',
         ]
@@ -404,24 +406,30 @@ class TestShow:
 
         lines = show_blocks(cli('inv', 'show', 'nodejs')[0])['nodejs']
 
-        assert "  record              gitnest, version 20 (v20.18.1), from 'builtin'" in lines
+        assert "  managed             yes: gitnest, version 20 (v20.18.1), from 'builtin'" in lines
 
     def test_version_value_equal_to_the_name_is_omitted(self, cli, modules):
         modules.state.StateStore().record_install('steam', source=None, method='pacman', version='1.0', version_value='1.0', venv='.venv')
 
         lines = show_blocks(cli('inv', 'show', 'steam')[0])['steam']
 
-        assert '  record              pacman, version 1.0, venv .venv' in lines
+        assert '  managed             yes: pacman, version 1.0, venv .venv' in lines
 
-    def test_without_record(self, cli):
+    def test_installed_without_record(self, cli):
         lines = show_blocks(cli('inv', 'show', 'Bat')[0])['Bat']
 
-        assert lines[:2] == ['  installed           yes', '  record              none']
+        assert lines[:2] == ['  installed           yes', '  managed             no (installed outside Aplet)']
+
+    def test_not_installed(self, cli):
+        lines = show_blocks(cli('inv', 'show', 'steam')[0])['steam']
+
+        assert lines[:2] == ['  installed           no', '  managed             no']
 
     def test_record_without_details(self, modules):
         record = modules.state.InstallRecord('demo', installed=True)
 
         assert modules.main.listing.record_label(record) == 'yes'
+        assert modules.main.listing.managed_label(record, installed=True) == 'yes'
 
     def test_orphan_block(self, cli, modules):
         modules.state.StateStore().record_install('neovim', source='alice', method='apt', package='neovim', manager={})
@@ -430,7 +438,7 @@ class TestShow:
 
         assert show_blocks(out) == {'neovim': [
             '  installed           yes (orphaned: no inventory defines it)',
-            "  record              apt, package neovim, from 'alice'",
+            "  managed             yes: apt, package neovim, from 'alice'",
         ]}
         assert cli.code == 0
         assert '[!]' not in err
@@ -460,13 +468,13 @@ class TestShow:
         lines = plain(cli('inv', 'show', 'tool', tty=True)[0]).splitlines()
 
         assert lines[0] == 'tool'
-        assert legend_rows(lines) == ['+gitnest manager Aplet installs first']
+        assert legend_rows(lines) == ['+gitnest manager not on this host yet: Aplet installs it first, then the app']
 
     def test_plain_output_has_no_colors_or_legend(self, cli):
         out, _ = cli('inv', 'show', 'tool', env={'FORCE_COLOR': '1'})
 
         assert ANSI.search(out) is None
-        assert 'manager Aplet installs first' not in out
+        assert 'Aplet installs it first' not in out
 
     def test_icons_prefix_the_name(self, cli, modules):
         modules.utils.Config.data['ICON_OVERRIDES']['apps'] = {'tmux': '⚙'}
@@ -649,7 +657,7 @@ class TestInstalledVersions:
         block = show_blocks(cli('inv', 'show', 'Bat')[0])['Bat']
 
         assert app['installed_versions'] == [{'source': 'pacman', 'package': 'Bat', 'version': '1.0', 'active': True}]
-        assert block[:3] == ['  installed           yes', '  record              none', '  installed_versions  1.0 (pacman)']
+        assert block[:3] == ['  installed           yes', '  managed             no (installed outside Aplet)', '  installed_versions  1.0 (pacman)']
 
     def test_state_file_unchanged(self, cli, modules):
         before = modules.state_path.read_bytes()

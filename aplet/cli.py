@@ -603,10 +603,10 @@ def cli_parser() -> ArgumentParser:
             'Show one detail block per named app, in the order given. Names match '
             'app names exactly (use `aplet inventory search` for partial matches).\n'
             '\n'
-            'The block has the lines of `aplet inventory list --details` plus `record`: '
-            'what Aplet recorded when it installed the app (method, package, version, '
-            'venv, and the inventory layer it came from), or `none` when Aplet has no '
-            'install record, for example for apps installed outside Aplet. The '
+            'The block has the lines of `aplet inventory list --details` plus `managed`: '
+            '`yes` and what Aplet recorded when it installed the app (method, package, '
+            'version, venv, and the inventory layer it came from); `no (installed outside '
+            'Aplet)` for an installed app Aplet has no install record of; `no` otherwise. The '
             '`installed_versions` line that follows lists the versions found on this host '
             'by every package manager (or the app\'s version_check command). An orphaned '
             'app (recorded as installed but defined by no inventory) gets a short block '
@@ -1075,7 +1075,7 @@ def _show_suggestions(name: str) -> list[str]:
 
 
 def _handle_show(args) -> int:
-    """Show ``aplet inv show``: one detail block, with the ``record`` line, per named app.
+    """Show ``aplet inv show``: one detail block, with the ``managed`` line, per named app.
 
     Names match exactly and are shown in the order given, each once. A name
     that only an orphaned install record carries gets an orphan block. Unknown

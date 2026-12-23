@@ -303,9 +303,11 @@ class TestEditInPlace:
                 await settle(pilot, app)
                 catalog = await highlight(pilot, app, 'mytool')
                 body = catalog.query_one('#detail-body').plain
-                assert 'user (editable)  Rename  Remove' in body
+                assert 'inventory  user (rw)  Rename  Remove' in body
                 catalog = await highlight(pilot, app, 'pyenv')
-                assert 'builtin (read-only' in catalog.query_one('#detail-body').plain
+                assert 'inventory  builtin (ro)' in catalog.query_one('#detail-body').plain.splitlines()
+                origin = catalog.query_one('#details-origin')
+                assert str(origin.tooltip).startswith('builtin: ')
 
         run(scenario())
 
@@ -637,7 +639,9 @@ class TestOverrideReview:
                 assert entry.upstream_changed and not app.model.get('mytool').upstream_changed
                 assert 'Δ' in str(catalog._row(entry, depth=0))
                 body = catalog.query_one('#detail-body').plain
-                assert 'base changed' in body and 'Mark reviewed' in body
+                assert 'upstream  base (ro) changed' in body.splitlines()
+                assert 'Compare  Mark reviewed  Try upstream  Revert' in body
+                assert str(catalog.query_one('#details-origin').tooltip).startswith('base: ')
                 assert 'overrides' not in body  # the upstream row names the hidden layers
                 app.model.set_filter('state', {'upstream changed'})
                 assert [found.name for found, _ in app.model.visible()] == ['tmux']

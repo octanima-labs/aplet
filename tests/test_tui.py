@@ -240,6 +240,50 @@ class TestLinks:
         assert clicks == [('screen.open_url', ('https://example.org',))]
 
 
+    def test_short_url_drops_the_scheme_and_trailing_slash(self, modules):
+        short_url = tui('catalog').short_url
+
+        assert short_url('https://nodejs.org/') == 'nodejs.org'
+        assert short_url('HTTP://example.org/a/b') == 'example.org/a/b'
+        assert short_url('file:///etc/') == 'file:///etc'
+
+
+class TestMethodChoices:
+    def test_candidate_is_bracketed_where_it_is(self, modules):
+        listing = importlib.import_module('aplet.listing')
+
+        def rows(**fields):
+            return {key: value.plain for key, value in listing.method_choices(view(modules, 'demo', **fields))}
+
+        assert rows(method='apt', methods=('flatpak', 'apt'), unavailable_methods=('snap',)) == {
+            'available': 'flatpak, [apt]', 'unavailable': 'snap',
+        }
+        assert rows(method='snap', unavailable_methods=('snap',)) == {'unavailable': '[snap]'}
+        assert rows(method='apt', methods=('flatpak',)) == {'available': 'flatpak, [apt]'}
+        assert rows() == {}
+
+    def test_marker_notes_explain_marked_names_only(self, modules):
+        listing = importlib.import_module('aplet.listing')
+        fields = dict(custom_methods=frozenset({'arch'}), bootstrap={'cargo': 'rustup'})
+
+        notes = listing.marker_notes(view(modules, 'demo', **fields), ['apt', 'arch', 'cargo', 'arch'])
+        installed = listing.marker_notes(view(modules, 'demo', installed=True, **fields), ['arch'])
+
+        assert notes == [
+            ('x:arch', 'Custom installer'),
+            ('+cargo', "Installs 'rustup' first"),
+        ]
+        assert installed == [('x:arch', 'Custom uninstaller')]
+        assert listing.manager_labels(view(modules, 'demo', managers=('apt', 'cargo'), **fields)).plain == 'apt, +cargo'
+
+    def test_candidate_is_bold(self, modules):
+        listing = importlib.import_module('aplet.listing')
+
+        (_, text), = listing.method_choices(view(modules, 'demo', method='apt', methods=('apt',)))
+
+        assert text.style == 'bold' or any('bold' in str(span.style) for span in text.spans)
+
+
 class TestCategoryTree:
     PATHS = ['b', 'a', 'a > y', 'a > x', 'a > x > deep', 'a > x > Deeper', 'b > z']
 
@@ -270,22 +314,22 @@ class TestDetailSections:
         from rich.text import Text
 
         details = tui('details')
-        fields = [(key, Text(key)) for key in ('description', 'installed', 'managers', 'method', 'tags', 'source', 'new_key')]
+        fields = [(key, Text(key)) for key in ('description', 'installed', 'managers', 'available', 'tags', 'source', 'new_key')]
 
         sections = details.group_fields(fields)
 
         assert [(section.title, [key for key, _ in section.rows]) for section in sections] == [
             ('Status', ['installed']),
-            ('Methods', ['method']),
-            ('Definition', ['managers']),
-            ('Inventory', ['source']),
+            ('Methods', ['available']),
+            ('Manifest', ['managers']),
+            ('Origin', ['source']),
             ('Other', ['new_key']),
         ]
 
     def test_every_detail_key_has_a_place(self, modules):
         details = tui('details')
         listing = importlib.import_module('aplet.listing')
-        placed = details.SUMMARY_KEYS.union(*details.SECTIONS.values())
+        placed = details.SUMMARY_KEYS.union(details.METHOD_KEYS, *details.SECTIONS.values())
 
         assert set(listing.DETAIL_KEYS) | {'hidden'} <= placed
         assert [title for column in details.COLUMNS for title in column] == list(details.SECTIONS)
@@ -440,6 +484,25 @@ class TestInstalledVersionsDetails:
                 await highlight(pilot, app, 'tmux')
                 await settle(pilot, app)
                 assert pacman_versions[1] == ['tmux']
+
+        run(scenario())
+
+    def test_installed_app_shows_uninstall_methods_and_managed(self, modules, api, pacman_versions):
+        api.reload()
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tmux')
+                await settle(pilot, app)
+                lines = catalog(app).query_one('#detail-body').plain.splitlines()
+                assert 'Uninstall methods' in lines and 'Install methods' not in lines
+                assert "managed  yes: pacman, package tmux, from 'user'" in lines
+                await highlight(pilot, app, 'htop')
+                lines = catalog(app).query_one('#detail-body').plain.splitlines()
+                assert 'Install methods' in lines
+                assert not any(line.startswith('managed') for line in lines)
 
         run(scenario())
 
@@ -611,10 +674,132 @@ class TestCatalog:
                 await highlight(pilot, app, 'httpie')
                 body = screen.query_one('#detail-body').plain
                 assert 'HTTP client' in body
-                assert 'Status' in body and 'Inventory' in body
+                assert 'Status' in body and 'Origin' in body
                 # The name is the bar's title only, and empty fields are left out.
                 assert 'httpie' in str(screen.query_one('#detail-title').render())
                 assert not body.startswith('httpie') and 'none' not in body.split()
+
+        run(scenario())
+
+    NODEJS = {'nodejs': {
+        'description': 'JavaScript runtime', 'homepage': 'https://nodejs.org/en/',
+        'category': ['development', 'javascript'], 'tags': ['javascript', 'cli'],
+        'managers': {'pacman': None, 'apt': None},
+    }}
+
+    def test_header_shows_the_homepage(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, self.NODEJS)
+
+        async def scenario():
+            app = make_app(modules, api)
+            opened = []
+            app.open_url = opened.append
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'nodejs')
+                screen = catalog(app)
+                title, link = screen.query_one('#detail-title'), screen.query_one('#detail-homepage')
+                assert str(link.render()) == '↗ nodejs.org/en'
+                assert str(link.tooltip) == 'https://nodejs.org/en/'
+                assert title.region.right <= link.region.x
+                assert link.region.right <= screen.query_one('#do-edit').region.x
+                assert 'nodejs.org' not in screen.query_one('#detail-body').plain
+                await pilot.click('#detail-homepage')
+                assert opened == ['https://nodejs.org/en/']
+                await highlight(pilot, app, 'httpie')
+                assert not link.display
+
+        run(scenario())
+
+    def test_long_homepage_shrinks_before_the_name(self, modules, host):
+        host.tool('pacman')
+        url = 'https://example.org/' + 'a-very-long-path/' * 6
+        api = load_inventory(modules, {'tool': {'homepage': url, 'managers': {'pacman': None}}})
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=(80, 24)) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tool')
+                screen = catalog(app)
+                title, link = screen.query_one('#detail-title'), screen.query_one('#detail-homepage')
+                assert title.region.width >= len('tool')
+                assert 0 <= link.region.width < len(url)
+                assert link.region.right <= screen.query_one('#do-edit').region.x
+
+        run(scenario())
+
+    @pytest.mark.parametrize(('size', 'side_by_side'), [((200, 40), True), ((80, 24), False)])
+    def test_category_and_tags_share_a_row_above_the_description(self, modules, host, size, side_by_side):
+        host.tool('pacman')
+        api = load_inventory(modules, self.NODEJS)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=size) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'nodejs')
+                screen = catalog(app)
+                category, tags = screen.query_one('#detail-category').region, screen.query_one('#detail-tags').region
+                description = screen.query_one('#detail-description').region
+                if side_by_side:
+                    assert category.y == tags.y and tags.x > category.right
+                    assert tags.x == screen.query_one('#details-manifest').region.x
+                else:
+                    assert tags.y > category.y and tags.x == category.x
+                assert description.y > max(category.bottom, tags.bottom) - 1
+                body = screen.query_one('#detail-body').plain
+                assert body.startswith('development › javascript\n')
+                assert body.index('javascript ') < body.index('JavaScript runtime') < body.index('Status')
+
+        run(scenario())
+
+    def test_methods_mark_the_candidate(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, self.NODEJS)
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'nodejs')
+                lines = catalog(app).query_one('#detail-body').plain.splitlines()
+                assert 'available  [pacman]' in lines and 'unavailable  apt' in lines
+                assert not any(line.startswith(('method ', 'methods ')) for line in lines)
+
+        run(scenario())
+
+    def test_marked_methods_explain_themselves(self, modules, api):
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'httpie')
+                screen = catalog(app)
+                lines = screen.query_one('#detail-body').plain.splitlines()
+                assert 'managers  +pipx' in lines
+                assert 'available  [+pipx]' in lines
+                methods = str(screen.query_one('#details-methods').tooltip)
+                assert methods == "+pipx    Installs 'pipx' first\n[+pipx]  Preferred method"
+                assert str(screen.query_one('#details-manifest').tooltip) == "+pipx  Installs 'pipx' first"
+
+        run(scenario())
+
+    def test_versions_and_preference_are_manifest(self, modules, host):
+        host.tool('pacman')
+        api = load_inventory(modules, {'tool': {'managers': {'pacman': None}, 'preference': ['pacman']}})
+
+        async def scenario():
+            app = make_app(modules, api)
+            async with app.run_test(size=SIZE) as pilot:
+                await settle(pilot, app)
+                await highlight(pilot, app, 'tool')
+                lines = catalog(app).query_one('#detail-body').plain.splitlines()
+                manifest = lines.index('Manifest')
+                assert lines[lines.index('Status') + 1:lines.index('Install methods')] == ['installed  no']
+                assert lines[manifest + 1:manifest + 4] == ['versions  latest (default)', 'managers  pacman', 'preference  pacman']
+                assert not catalog(app).query_one('#details-manifest').tooltip
 
         run(scenario())
 

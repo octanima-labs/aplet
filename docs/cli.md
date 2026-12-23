@@ -252,16 +252,16 @@ $ aplet inv list --all
  ○  pyenv   x:arch
  ●  nodejs  none
 [!] 1 orphaned app: neovim (installed from 'alice' via apt)
-╭─ Legend ────────────────────────────────╮
-│ ●       installed                       │
-│ ○       not installed                   │
-│ x:arch  custom installer or uninstaller │
-│ +yay    manager Aplet installs first    │
-╰─────────────────────────────────────────╯
+╭─ Legend ──────────────────────────────────────────────────────────────────────────────────╮
+│ ●       installed                                                                         │
+│ ○       not installed                                                                     │
+│ x:arch  custom installer or uninstaller: the inventory's own commands, no package manager │
+│ +yay    manager not on this host yet: Aplet installs it first, then the app               │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 - `METHOD` is the method Aplet would use now: for an installed app, the one `aplet uninstall` would use (the method recorded at install time when known); otherwise the one `aplet install APP` would use, taking a pinned version into account. `none` means Aplet would use none, including when an uninstall would be refused because another inventory now defines the app.
-- `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A `Legend` panel after the table explains the markers shown, each method marker with an example taken from the listing; `--no-legend` leaves it out.
+- `x:NAME` marks a custom installer or uninstaller: commands the inventory defines for a platform key (`arch`, `glibc_macos`, …) instead of a package manager. `+NAME` marks a package manager that is not on this host yet but that an app of the catalog provides: Aplet installs that app first, then the app you asked for (see [package managers](package-managers.md)). A `Legend` panel after the table explains the markers shown, each method marker with an example taken from the listing; `--no-legend` leaves it out.
 - Apps are sorted by name. Apps recorded as installed that no inventory defines anymore (orphaned) are named after the table.
 - [Hidden apps](#hiding-apps) are left out of the table, the counts, and the header. When the listing leaves some out, it ends with a note such as `[i] 2 installed apps are hidden (run 'aplet inv list --hidden')`.
 - Every piece of information is written as text or symbols; colors only reinforce it, so the output reads the same with `NO_COLOR`.
@@ -344,7 +344,7 @@ Finding the versions asks every package manager the listed apps declare, includi
 
 `aplet inv show NAME [NAME ...]` shows the detail block of each named app, in the order given. Names match app names exactly, so `aplet inv show git` does not show `gitnest`; use `inv search` for partial matches. There is no `[*]` line.
 
-The block has the lines of `--details` plus `record`, right after `installed` and before `installed_versions`: what Aplet recorded when it installed the app, as the method, `package P`, `version N` (followed by the value the method received, such as `(v20.18.1)`, when it differs), `venv PATH`, and `from 'LAYER'`, each only when recorded. `record` shows `none` when Aplet has no install record, for example for an app installed outside Aplet.
+The block has the lines of `--details` plus `managed`, right after `installed` and before `installed_versions`: whether Aplet installed the app. `yes:` is followed by what Aplet recorded then, as the method, `package P`, `version N` (followed by the value the method received, such as `(v20.18.1)`, when it differs), `venv PATH`, and `from 'LAYER'`, each only when recorded. An installed app without an install record shows `no (installed outside Aplet)`, for example one the distribution or another tool installed; an app that is not installed shows `no`. The JSON keeps the record as `record` (see below).
 
 Next to the recorded version name, `installed_versions` shows what the host has now:
 
@@ -352,7 +352,7 @@ Next to the recorded version name, `installed_versions` shows what the host has 
 $ aplet inv show nodejs
 nodejs
   installed           yes
-  record              gitnest, version 20 (v20.18.1), from 'builtin'
+  managed             yes: gitnest, version 20 (v20.18.1), from 'builtin'
   installed_versions  v20.18.1 (gitnest, active), v18.20.4 (gitnest)
   method              gitnest (recorded)
   …
@@ -363,7 +363,7 @@ An orphaned app (recorded as installed, defined by no inventory) gets a short bl
 ```text
 neovim
   installed           yes (orphaned: no inventory defines it)
-  record              apt, package neovim, from 'alice'
+  managed             yes: apt, package neovim, from 'alice'
 ```
 
 An unknown name is reported on standard error with up to five suggestions from a partial-name search, such as `No app named 'vi' in the inventory; did you mean: neovim, vim?`. The other names are still shown, and the exit status is 1.

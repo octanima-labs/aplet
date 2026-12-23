@@ -22,7 +22,7 @@ from textual.widgets.selection_list import Selection
 from .. import listing
 from .. import utils as ut
 from . import model as m
-from .details import STATUS, AppDetails, Section, empty_state, group_fields
+from .details import MANIFEST, METHOD_KEYS, METHODS, ORIGIN, STATUS, AppDetails, Section, empty_state, group_fields
 from .widgets import LOGO, LOGO_ASCII, Button, Input, SelectionList
 
 
@@ -68,6 +68,41 @@ def _arg(value: str) -> str:
 def is_web_url(url: str) -> bool:
     """Return whether ``url`` is an ``http(s)`` address, the only kind the TUI opens on a click."""
     return url.lower().startswith(('http://', 'https://'))
+
+
+def short_url(url: str) -> str:
+    """Return ``url`` without its ``http(s)://`` scheme and trailing ``/``, as the detail bar shows it."""
+    for scheme in ('https://', 'http://'):
+        if url.lower().startswith(scheme):
+            url = url[len(scheme):]
+            break
+    return url.rstrip('/') or url
+
+
+class HomepageLink(Label):
+    """The highlighted app's homepage in the detail bar.
+
+    It shows :func:`short_url`, shortened with ``…`` when it does not fit,
+    has the whole URL as its tooltip, and opens web URLs on a click.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__('', **kwargs)
+        self.url = ''
+
+    def show(self, url: str | None, symbol: str = '') -> None:
+        """Show ``url`` after ``symbol``, or hide the link without a URL."""
+        self.url = url or ''
+        self.display = bool(url)
+        self.tooltip = Text(url) if url else None  # a plain string would be read as markup
+        if url:
+            text = Text(f'{symbol} ' if symbol else '')
+            text.append(short_url(url), style='underline' if is_web_url(url) else '')
+            self.update(text)
+
+    def on_click(self) -> None:
+        if is_web_url(self.url):
+            self.app.open_url(self.url)
 
 
 def clickable_links(text: Text) -> Text:
@@ -273,6 +308,7 @@ class CatalogScreen(Screen):
             with Vertical(id='detail'):
                 with Horizontal(id='detail-bar', classes='bar'):
                     yield Label('', id='detail-title')
+                    yield HomepageLink(id='detail-homepage')
                     yield Button(_action_label(symbols['edit'], 'Edit'), id='do-edit', classes='action', tooltip='Edit the app (e)')
                     yield Button(_action_label(symbols['switch'], 'Switch version'), id='do-switch', classes='action', variant='primary')
                     yield Button(_action_label(symbols['install'], 'Install'), id='do-install', classes='action', variant='success')
@@ -445,36 +481,72 @@ class CatalogScreen(Screen):
         self.query_one('#do-edit', Button).display = entry is not None and not entry.is_orphan
         self._fit_bar(hidden=entry is not None and bool(entry.hidden_by))
         details = self.query_one(AppDetails)
+        homepage = self.query_one(HomepageLink)
         if entry is None:
             title.update('')
+            homepage.show(None)
             no_matches = not self.query_one(CatalogTree).root.children
             details.show_empty(empty_state(no_matches=no_matches, unicode=self.symbols.unicode))
             return
         icon = self.symbols.icon(entry.icon)
         title.update(f"{icon} {entry.name}" if icon else entry.name)
         if entry.is_orphan:
+            homepage.show(None)
             reason = entry.orphan.excluded_text() or 'no inventory defines it'
-            details.show(Text(), None, [Section(STATUS, [
+            details.show([Section(STATUS, [
                 ('installed', Text(f'yes (orphaned: {reason})', style='yellow')),
-                ('record', Text(listing.record_label(entry.orphan))),
+                ('managed', Text(listing.managed_label(entry.orphan, installed=True))),
             ])])
             return
+        view = entry.view
+        homepage.show(view.homepage, self.symbols['link'])
         # The inventory row names the source, and the upstream row the overridden layers with their status.
         dropped = {'source', 'overrides'} if entry.override is not None else {'source'}
-        fields = [
-            (key, value) for key, value in listing.detail_fields(entry.view, record=True, empty=False)
-            if key not in dropped
-        ]
+        fields = []
+        methods_shown = False
+        for key, value in listing.detail_fields(view, record=True, empty=False):
+            if key in METHOD_KEYS:
+                # The method rows become ``available`` and ``unavailable``, where the first of them was.
+                if not methods_shown:
+                    fields.extend(listing.method_choices(view))
+                    methods_shown = True
+            elif key == 'managers':
+                fields.append((key, listing.manager_labels(view)))
+            elif key not in dropped:
+                fields.append((key, value))
         if not entry.detected:
             detecting = Text(f"{self.symbols['detecting']} detecting", style='dim')
             fields = [(key, detecting if key == 'installed' else value) for key, value in fields]
         elif entry.view.installed and entry.view.installed_versions is None:
             # Installed versions are detected when the app is first highlighted, in the background.
             self.app.request_versions(entry.name)
-            after = 'record' if any(key == 'record' for key, _ in fields) else 'installed'
+            after = 'managed' if any(key == 'managed' for key, _ in fields) else 'installed'
             position = next(index for index, (key, _) in enumerate(fields) if key == after) + 1
             fields.insert(position, ('installed_versions', Text(f"{self.symbols['detecting']} detecting", style='dim')))
-        details.show(self._about(entry.view), self._tags(entry.view), group_fields([*fields, *self._inventory_rows(entry)]))
+        origin, reasons = self._origin_rows(entry)
+        tooltips = {
+            METHODS: self._marker_tooltip(view, [*view.methods, *view.unavailable_methods], candidate=view.method),
+            MANIFEST: self._marker_tooltip(view, view.managers),
+            ORIGIN: reasons,
+        }
+        details.show(
+            group_fields([*fields, *origin]),
+            category=Text(f" {self.symbols['path']} ".join(view.category)),
+            tags=self._tags(view),
+            description=Text(view.description or ''),
+            tooltips={title: text for title, text in tooltips.items() if text},
+            titles={METHODS: 'Uninstall methods' if view.installed else 'Install methods'},
+        )
+
+    @staticmethod
+    def _marker_tooltip(view, names, *, candidate: str | None = None) -> Text:
+        """Return what the marked method names among ``names`` mean, one per line, and the bracketed ``candidate``."""
+        notes = listing.marker_notes(view, names)
+        if candidate:
+            label = listing.marker_notes(view, [candidate])
+            notes.append((f"[{label[0][0] if label else candidate}]", 'Preferred method'))
+        width = max((len(label) for label, _ in notes), default=0)
+        return Text('\n'.join(f'{label.ljust(width)}  {meaning}' for label, meaning in notes))
 
     def _fit_bar(self, *, hidden: bool) -> None:
         """Label the detail bar's buttons, ``Unhide`` for a ``hidden`` app.
@@ -496,25 +568,6 @@ class CatalogScreen(Screen):
         for button, label in labels.items():
             self.query_one(f'#{button}', Button).label = label
 
-    def _about(self, view) -> Text:
-        """Return the description, then the category path and the homepage link, one per line."""
-        text = Text()
-        if view.description:
-            text.append(view.description)
-        meta = []
-        if view.category:
-            meta.append(Text(f" {self.symbols['path']} ".join(view.category), style='bold'))
-        if view.homepage:
-            link = self.symbols['link']
-            meta.append(clickable_links(Text(f'{link} ' if link else '', style='dim').append(
-                view.homepage, style=Style(link=view.homepage, dim=True),
-            )))
-        if meta:
-            if text:
-                text.append('\n\n')
-            text.append_text(Text('\n').join(meta))
-        return text
-
     @staticmethod
     def _tags(view) -> Content | None:
         """Return the tags as chips, or ``None`` without tags."""
@@ -522,28 +575,42 @@ class CatalogScreen(Screen):
             return None
         return Content(' ').join(Content.styled(f' {tag} ', '$text-primary on $primary-muted') for tag in view.tags)
 
-    def _inventory_rows(self, entry: m.CatalogEntry) -> list[tuple[str, Text]]:
-        """Return where the app is edited, its override review, and a user entry it hides by exclusion."""
+    def _origin_rows(self, entry: m.CatalogEntry) -> tuple[list[tuple[str, Text]], Text]:
+        """Return the Origin rows and the reasons its read-only layers are read-only, one per line.
+
+        The rows are the inventory that defines the app, its override review,
+        and a user entry it hides by exclusion. Each layer is marked ``(rw)``
+        when Aplet can write it, ``(ro)`` otherwise.
+        """
         from .overrides import excluded_user_entry
 
         def links(*items: tuple[str, str]) -> Text:
             return Text.from_markup('  '.join(f'[@click={action}][u]{label}[/u][/]' for action, label in items))
 
+        reasons: dict[str, str] = {}
+
+        def layer(name: str) -> Text:
+            reason = self.app.editable.get(name, 'it is not loaded')
+            if reason is not None:
+                reasons[name] = reason
+            return Text.assemble(name, (' (ro)' if reason is not None else ' (rw)', 'dim'))
+
         rows = []
-        reason = self.app.editable.get(entry.layer, 'it is not loaded')
-        if reason is None:
-            row = Text(f"{entry.layer} (editable)  ")
+        row = layer(entry.layer)
+        if entry.layer not in reasons:
+            row.append('  ')
             row.append_text(links(('screen.rename()', 'Rename'), ('screen.remove()', 'Remove')))
-        else:
-            row = Text(f"{entry.layer} (read-only: {reason}; Edit saves a copy to your user inventory)", style='dim')
         rows.append(('inventory', row))
         review = entry.override
         if review is not None:
-            row = Text(', '.join(f"{item.layer} {item.status}" for item in review.hidden), style='yellow' if review.changed else '')
+            row = Text(', ').join(
+                Text.assemble(layer(item.layer), ' ', (item.status, 'yellow' if item.status == 'changed' else ''))
+                for item in review.hidden
+            )
             installer = self.app.inventory.user_only_installer(review)
             if installer is not None:
                 row.append(f"\ninstalled with '{installer}', which only your definition provides", style='yellow')
-            actions = [('compare', 'Compare'), ('try', 'Try upstream'), ('revert', 'Revert to upstream')]
+            actions = [('compare', 'Compare'), ('try', 'Try upstream'), ('revert', 'Revert')]
             if review.changed:
                 actions.insert(1, ('reviewed', 'Mark reviewed'))
             row.append('\n')
@@ -558,7 +625,7 @@ class CatalogScreen(Screen):
                 row.append('  ')
                 row.append_text(links((f"screen.override('mine',{_arg(entry.name)})", 'Use mine again')))
             rows.append(('yours', row))
-        return rows
+        return rows, Text('\n'.join(f'{name}: {reason}' for name, reason in reasons.items()))
 
     # Events
 
