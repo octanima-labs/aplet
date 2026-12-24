@@ -73,28 +73,7 @@ See [Getting Started](https://octanima-labs.github.io/aplet/getting-started.html
 
 On Alpine, install Aplet with pipx, enable the community repository, and give regular users `sudo`; see [Alpine Linux](https://octanima-labs.github.io/aplet/getting-started.html#alpine-linux).
 
-## Quick Start
-
-From the repository root:
-
-```bash
-source .venv/bin/activate
-python3 -m pip install -e .
-python3 -m aplet --help
-```
-
-Useful non-mutating smoke tests:
-
-```bash
-HOME=$PWD python3 -m aplet --help
-HOME=$PWD python3 -m aplet inv
-HOME=$PWD python3 -m aplet inv search -n sublime-text
-HOME=$PWD python3 -m aplet info
-```
-
-Avoid using `python3 -m aplet install ...` for routine smoke tests because install commands can invoke real package managers and write to system locations.
-
-## Examples
+## Usage
 
 Open the terminal UI to browse, search, install, uninstall, and switch app versions:
 
