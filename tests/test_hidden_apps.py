@@ -73,7 +73,7 @@ class TestListings:
         hidden, _ = cli('inv', 'show', 'tmux')
         visible, _ = cli('inv', 'show', 'Bat')
 
-        assert "hidden        by 'tag:cli'" in hidden
+        assert "hidden              by 'tag:cli'" in hidden
         assert 'hidden' not in visible
 
     def test_json(self, modules, cli):

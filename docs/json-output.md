@@ -69,9 +69,9 @@ aplet install --yes --json nodejs httpie
 
 ## Inventory
 
-`aplet inv list --json` and `aplet inv search --json` put the selected apps in `result.apps`, with `log` set to `null`. See [Listing Apps](cli.md#listing-apps). Hidden apps are left out, and `aplet inv list --hidden --json` holds only them. Each app has `hidden`: the pattern that hides it, or `null`.
+`aplet inv list --json` and `aplet inv search --json` put the selected apps in `result.apps`, with `log` set to `null`. See [Listing Apps](cli.md#listing-apps). Hidden apps are left out, and `aplet inv list --hidden --json` holds only them. Each app has `hidden`: the pattern that hides it, or `null`. With `-V`, `--installed-versions`, each app also has `installed_versions`, a list of `{"source", "package", "version", "active"}` objects; see [Installed versions](cli.md#installed-versions).
 
-`aplet inv show --json NAME ...` puts the named apps in `result.apps`, each with its install `record` (or `null`), the named orphaned apps in `result.orphans`, and the unknown names with their suggestions in `result.missing`. `status` is `failed` when a name is unknown.
+`aplet inv show --json NAME ...` puts the named apps in `result.apps`, each with its install `record` (or `null`) and its `installed_versions`, the named orphaned apps in `result.orphans`, and the unknown names with their suggestions in `result.missing`. `status` is `failed` when a name is unknown.
 
 ```json
 {

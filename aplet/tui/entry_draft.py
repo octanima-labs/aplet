@@ -30,7 +30,8 @@ SECTIONS = (GENERAL, VERSIONS, *YAML_SECTIONS, OTHER)
 
 TEXT_FIELDS = ('description', 'homepage', 'candidate')
 TOKEN_FIELDS = ('category', 'tags', 'dependencies', 'provides', 'commands', 'preference')
-GENERAL_FIELDS = (*TEXT_FIELDS, *TOKEN_FIELDS)
+VERSION_CHECK = 'version_check'
+GENERAL_FIELDS = (*TEXT_FIELDS, *TOKEN_FIELDS, VERSION_CHECK)
 KNOWN_KEYS = frozenset((*GENERAL_FIELDS, 'versions', 'default_version', *YAML_SECTIONS.values()))
 NAME = 'name'
 ENTRY = None  # field of errors that concern the whole section
@@ -228,6 +229,27 @@ class EntryDraft:
         else:
             self.blocks.set_value(key, value)
         self.validate()
+
+    def version_check_parts(self) -> tuple[str, str]:
+        """Return the ``version_check`` command and pattern for the form; empty strings when not set."""
+        value = self.value(VERSION_CHECK)
+        if isinstance(value, dict):
+            command, pattern = value.get('cmd'), value.get('pattern')
+            return (command if isinstance(command, str) else '', pattern if isinstance(pattern, str) else '')
+        return (value if isinstance(value, str) else '', '')
+
+    def set_version_check(self, command: str, pattern: str) -> None:
+        """Set ``version_check`` from the form: the command alone, ``{cmd, pattern}`` with a pattern, or nothing.
+
+        A pattern without a command keeps the mapping, so the loader reports
+        the missing command.
+        """
+        command, pattern = command.strip(), pattern.strip()
+        if pattern:
+            value = {'cmd': command, 'pattern': pattern} if command else {'pattern': pattern}
+        else:
+            value = command or None
+        self.set_field(VERSION_CHECK, value)
 
     def set_versions(self, rows: list[tuple[str, object]]) -> None:
         """Set ``versions`` from the table rows ``(name, value)``; ``value`` is ``None`` for an empty value."""

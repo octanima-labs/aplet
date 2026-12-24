@@ -2,8 +2,11 @@
 
 :func:`run` checks the configuration, the inventory layers, the recorded
 install state, and the package managers, and returns a :class:`Report` of
-:class:`Finding` values. It changes nothing: it writes no file, installs,
-uninstalls, or bootstraps nothing, and never prompts. The problems that
+:class:`Finding` values. It changes nothing: it writes no file (the
+diagnostic log that every command writes aside), installs, uninstalls, or
+bootstraps nothing, and never prompts. It only reads the host:
+the package managers of the apps Aplet installed and their read-only
+``version_check`` commands (see :func:`check_managed_versions`). The problems that
 loading the configuration and the inventory log as warnings on other commands
 are logged at debug level here and reported as findings instead.
 
@@ -34,6 +37,7 @@ from rich.markup import escape
 from . import elevation
 from . import sysinfo
 from . import utils as ut
+from . import versions as vs
 from .inventory import AppInventory, format_locations, inventory_file_problem
 from .state import OverrideStore, StateStore
 
@@ -557,6 +561,126 @@ def check_recorded_managers(ctx: DoctorContext) -> Iterable[Finding]:
             f"installed through '{record.method}', which is not available on this host; "
             "uninstalling it will fail until it is",
             f"Install '{record.method}' or add its directory to PATH",
+        )
+
+
+@register('state')
+def check_managed_versions(ctx: DoctorContext) -> Iterable[Finding]:
+    """Compare the versions found on the host with the install record and the pin of each managed app.
+
+    Only catalog apps Aplet recorded as installed are checked. Their declared
+    package managers are read once, in parallel, and their ``version_check``
+    commands run whether or not a manager reports a version (see
+    :meth:`aplet.inventory.AppInventory.installed_versions`). Versions are
+    compared with :func:`aplet.versions.versions_match`; a comparison that
+    cannot tell reports nothing. Reports, as warnings: version drift, pin
+    drift, an app installed by several managers, a record whose manager no
+    longer finds the app, and a command shadowed by another copy. Apps
+    recorded through a manager that is not available are left to
+    :func:`check_recorded_managers`.
+    """
+    if ctx.inventory is None:
+        return
+    inventory = ctx.inventory
+    records = inventory.state.records()
+    available = {entry['name'] for entry in ctx.managers['managers'] if entry['available']}
+    checked = []
+    for app in inventory.apps:
+        record = records.get(app.name)
+        if record is None or not record.installed or not record.method:
+            continue
+        via_manager = record.via_manager or record.method in app.managers
+        if via_manager and record.method not in available:
+            continue
+        checked.append((app, record, via_manager))
+    if not checked:
+        return
+    inventory.prefetch_install_state([app for app, _, _ in checked], versions=True)
+    for app, record, via_manager in checked:
+        entries = inventory.installed_versions(app, installed=True, run_version_check='always')
+        yield from _version_findings(inventory, app, record, via_manager, entries)
+
+
+def _version_label(name: str | None, value: str) -> str:
+    """Return ``'3.2.3'``, or ``'20' (v20.18.1)`` when the version name differs from its value."""
+    if name is None or name == value:
+        return f"'{value}'"
+    return f"'{name}' ({value})"
+
+
+def _version_findings(inventory: AppInventory, app, record, via_manager: bool, entries: list) -> Iterable[Finding]:
+    """Yield the version findings of one managed app from the versions found on the host (``entries``)."""
+    name, method = app.name, record.method
+    command = next((entry.version for entry in entries if entry.source == vs.VERSION_CHECK_SOURCE), None)
+    if via_manager:
+        own = [entry for entry in entries if entry.source == method]
+        primary = next((entry for entry in own if entry.active), own[0] if own else None)
+        detected = primary.version if primary is not None else None
+        compared_with = method
+    else:
+        own, detected, compared_with = [], command, None
+
+    # Version drift
+    if record.version_value and detected and vs.versions_match(record.version_value, detected, manager=compared_with) is False:
+        label = _version_label(record.version, record.version_value)
+        if via_manager:
+            message = f"'{method}' reports version '{detected}', but Aplet installed version {label}"
+        else:
+            message = f"its version command reports '{detected}', but Aplet installed version {label} with '{method}'"
+        if any(not entry.active and vs.versions_match(record.version_value, entry.version, manager=method) for entry in own):
+            message += f"; '{record.version_value}' is still installed but inactive"
+        yield Finding(
+            'state', WARNING, name, message,
+            # --force: version switching compares with the record, which still says this version.
+            # For a gitnest tag that is still installed, the install makes it active again without a download.
+            f"Return to it with 'aplet install --force {name}@{record.version or record.version_value}'",
+        )
+
+    # Pin drift
+    pin = ut.Config.version_pin(name)
+    if pin is not None and pin != record.version and detected:
+        if via_manager:
+            expected = inventory.version_value_for(app, method, pin)
+        else:
+            spec = app.versions.get(pin)
+            expected = spec.value if spec is not None and spec.resolver is None else None  # resolvers need the network
+        if expected and vs.versions_match(expected, detected, manager=compared_with) is False:
+            yield Finding(
+                'state', WARNING, name,
+                f"VERSIONS pins it to version '{pin}', but the installed version is '{detected}'",
+                # --force: the switch from the recorded version may be a downgrade or of unknown direction.
+                f"Apply the pin with 'aplet install --force {name}'",
+            )
+
+    # Installed twice
+    sources = list(dict.fromkeys(entry.source for entry in entries if entry.source != vs.VERSION_CHECK_SOURCE))
+    if len(sources) > 1:
+        found = []
+        for source in sources:
+            versions = [entry for entry in entries if entry.source == source]
+            version = next((entry.version for entry in versions if entry.active and entry.version), None)
+            found.append(f"'{source}' ({version or 'unknown version'})")
+        yield Finding(
+            'state', WARNING, name,
+            f"installed by several package managers: {', '.join(found)}",
+            f"Remove the copies you do not want with their package managers (Aplet installed it with '{method}')",
+        )
+
+    # Record without install
+    if via_manager and not own and inventory.installed_via_manager(app, method) is False:
+        yield Finding(
+            'state', WARNING, name,
+            f"recorded as installed through '{method}', but '{method}' does not find it",
+            f"Install it again with 'aplet install --force {name}'",
+        )
+
+    # Shadowed command
+    if via_manager and detected and command and vs.versions_match(detected, command, manager=method) is False:
+        yield Finding(
+            'state', WARNING, name,
+            f"its command reports version '{command}', but '{method}' reports '{detected}'; "
+            "another copy of the command probably comes first on PATH",
+            f"Remove the other copy, or put the directory of the '{method}' copy first on PATH",
         )
 
 

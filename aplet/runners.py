@@ -1,11 +1,14 @@
 from dataclasses import dataclass
 from pathlib import Path
 import platform
+import re
 import shlex
+import subprocess
 
 from . import placeholders as ph
 from . import session
 from . import utils as ut
+from . import versions as vs
 from .placeholders import PlaceholderError, ScriptContext
 
 
@@ -16,7 +19,7 @@ SCRIPT_INTERRUPTED = 2
 
 ActionPayload = str | list[str] | dict[str, str]
 
-__all__ = ['Action', 'InstallContext', 'PlaceholderError', 'Probe', 'Script', 'Status', 'VersionContext']
+__all__ = ['Action', 'InstallContext', 'PlaceholderError', 'Probe', 'Script', 'Status', 'VersionCheck', 'VersionContext']
 
 
 class Status(int):
@@ -478,3 +481,100 @@ class Probe:
             for action in data
         ]
         return cls(name=name, actions=actions)
+
+
+#: Seconds a ``version_check`` command may run before it is stopped.
+VERSION_CHECK_TIMEOUT = 10
+
+
+@dataclass(frozen=True)
+class VersionCheck:
+    """The read-only command an app declares to report its installed version (``version_check``).
+
+    The same command runs on every platform, through the shell ``cmd``
+    actions use. Aplet reads its output and finds the version itself (see
+    :func:`aplet.versions.parse_version_output`).
+
+    Attributes:
+        cmd: The command; it may use ``{{app:name}}``.
+        pattern: Declared regular expression whose ``version`` group (or
+            whole match) is the version; ``None`` for the default search.
+    """
+
+    cmd: str
+    pattern: re.Pattern | None = None
+
+    def to_data(self) -> str | dict[str, str]:
+        """Return the field in its authored inventory shape: the command, or ``{cmd, pattern}``."""
+        if self.pattern is None:
+            return self.cmd
+        return {'cmd': self.cmd, 'pattern': self.pattern.pattern}
+
+    @classmethod
+    def from_data(cls, app_name: str, data) -> 'VersionCheck':
+        """Validate an app's ``version_check`` value: a command string, or a mapping with ``cmd`` and optional ``pattern``.
+
+        Raises:
+            TypeError: The value, ``cmd``, or ``pattern`` has the wrong type.
+            ValueError: The command is empty, the mapping has unknown keys or
+                no ``cmd``, the pattern does not compile, or the command uses
+                a placeholder other than ``{{app:name}}``.
+        """
+        subject = f"[-] Inventory entry '{app_name}' field 'version_check'"
+        pattern_text = None
+        if isinstance(data, dict):
+            unknown = sorted(str(key) for key in data if key not in ('cmd', 'pattern'))
+            if unknown:
+                raise ValueError(f"{subject} has unknown key(s): {', '.join(unknown)}; use 'cmd' and 'pattern'")
+            if 'cmd' not in data:
+                raise ValueError(f"{subject} needs 'cmd', the command that prints the version")
+            command, pattern_text = data['cmd'], data.get('pattern')
+        else:
+            command = data
+        if not isinstance(command, str):
+            raise TypeError(f"{subject} must be a command, or a mapping with 'cmd' and an optional 'pattern'")
+        if not command.strip():
+            raise ValueError(f"{subject} has an empty command")
+        try:
+            placeholders = ph.find(command)
+        except ValueError as exc:
+            raise ValueError(f"{subject}: {ut.error_text(exc)}") from exc
+        for placeholder in placeholders:
+            if (placeholder.namespace, placeholder.key) != (ph.APP, 'name'):
+                raise ValueError(f"{subject} uses '{placeholder.raw}'; only '{{{{app:name}}}}' is available here")
+        pattern = None
+        if pattern_text is not None:
+            if not isinstance(pattern_text, str) or not pattern_text:
+                raise TypeError(f"{subject} field 'pattern' must be a non-empty regular expression")
+            try:
+                pattern = re.compile(pattern_text)
+            except re.error as exc:
+                raise ValueError(f"{subject} field 'pattern' is not a valid regular expression: {exc}") from exc
+        return cls(cmd=command.strip(), pattern=pattern)
+
+    def run(self, app_name: str) -> str | None:
+        """Run the command for ``app_name`` and return the version it prints, or ``None``.
+
+        The command runs read-only, without elevation, with standard input
+        closed, in its own process group, and for at most
+        :data:`VERSION_CHECK_TIMEOUT` seconds. Its exit status is ignored:
+        standard output, then standard error, are searched for a version.
+        A command that cannot start, times out, or prints no version yields
+        ``None``; this method never raises for those.
+        """
+        context = ScriptContext(app_name=app_name, kind='version_check')
+        try:
+            command = ph.expand(self.cmd, context, quote=True)
+        except ValueError as exc:
+            logger.debug(f"Version command of '{app_name}' not run: {ut.error_text(exc)}")
+            return None
+        try:
+            with session.read_only():
+                result = ut.Shell.run(command, check=False, timeout=VERSION_CHECK_TIMEOUT, start_new_session=True)
+        except subprocess.TimeoutExpired:
+            logger.debug(f"Version command of '{app_name}' did not finish within {VERSION_CHECK_TIMEOUT} seconds")
+            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug(f"Version command of '{app_name}' could not run: {exc}")
+            return None
+        return vs.parse_version_output(result.stdout, result.stderr, self.pattern)

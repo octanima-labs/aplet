@@ -11,39 +11,52 @@ agree:
   ``key  value`` lines per app.
 - :func:`to_json` for ``--json``.
 
-``aplet inv show`` uses the detail blocks with the ``record`` line
+Installed versions (what the host has, unlike the declared ``versions``) are
+detected only when asked for (``-V/--installed-versions``, ``--details``,
+``inv show``): see :func:`installed_versions_label` and :func:`primary_installed_version`.
+
+``aplet inv show`` uses the detail blocks with the ``managed`` line
 (``record=True``), :func:`orphan_block` for orphaned apps, and :func:`show_json`.
 
-Colors only reinforce what the text says: installed apps carry ``✓``,
-unavailable methods have their own column, custom installers are written
-``x:NAME`` and managers Aplet installs first ``+NAME``.
+Colors only reinforce what the text says: the status column marks apps
+``●`` installed or ``○`` not installed (the TUI's state symbols, see
+:mod:`aplet.symbols`), unavailable methods have their own column, custom
+installers are written ``x:NAME`` and managers Aplet installs first ``+NAME``.
 """
 
 from dataclasses import dataclass, field, replace
 
+from rich import box
+from rich.panel import Panel
 from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 
 from .state import InstallRecord
+from .symbols import Symbols
+from .versions import MULTI_VERSION_SOURCES, InstalledVersion
 
 
-INSTALLED = 'INSTALLED'
+STATUS = ''
+"""The install-state column; its header stays empty and the legend explains its marks."""
 ICON = 'ICON'
 NAME = 'NAME'
 METHOD = 'METHOD'
 METHODS = 'METHODS'
 UNAVAILABLE = 'UNAVAILABLE METHODS'
+INSTALLED_VERSION = 'INSTALLED VERSION'
 TAGS = 'TAGS'
 HIDDEN_BY = 'HIDDEN BY'
 
-INSTALLED_MARK = '✓'
 NONE = 'none'
+UNKNOWN = 'unknown'
+UNKNOWN_VERSION = '?'
 # U+FE0F asks for the emoji presentation; terminals disagree on its width.
 VARIATION_SELECTOR = '️'
 
 DETAIL_KEYS = (
-    'description', 'homepage', 'installed', 'record', 'method', 'methods', 'unavailable', 'versions', 'managers', 'installers',
+    'description', 'homepage', 'installed', 'managed', 'installed_versions', 'method', 'methods', 'unavailable', 'versions',
+    'managers', 'installers',
     'uninstallers', 'post_install', 'probes', 'dependencies', 'provides', 'preference',
     'category', 'tags', 'commands', 'source', 'overrides',
 )
@@ -92,6 +105,9 @@ class AppView:
         detected: ``False`` for a view built without probing the host (see
             :func:`build_static_view`): ``installed`` and the method fields
             are then unknown and left empty.
+        installed_versions: The versions found on the host (see
+            :meth:`aplet.inventory.AppInventory.installed_versions`), or
+            ``None`` when they were not detected for this view.
     """
 
     name: str
@@ -126,6 +142,7 @@ class AppView:
     record: InstallRecord | None = None
     hidden_by: str | None = None
     detected: bool = True
+    installed_versions: tuple[InstalledVersion, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -211,10 +228,16 @@ def build_static_view(inventory, app, *, icon_resolver=None) -> AppView:
     )
 
 
-def build_view(inventory, app, *, icon_resolver=None) -> AppView:
-    """Return the :class:`AppView` of ``app``, probing whether it is installed."""
+def build_view(inventory, app, *, icon_resolver=None, versions: bool = False) -> AppView:
+    """Return the :class:`AppView` of ``app``, probing whether it is installed.
+
+    With ``versions``, also detect its installed versions (see
+    :meth:`aplet.inventory.AppInventory.installed_versions`).
+    """
     static = build_static_view(inventory, app, icon_resolver=icon_resolver)
     installed = inventory.is_app_installed(app)
+    if versions:
+        static = replace(static, installed_versions=tuple(inventory.installed_versions(app, installed=installed)))
     choice, methods, unavailable, bootstrap = inventory.method_overview(app, installed)
     custom = set(app.uninstallers if installed else app.installers)
     return replace(
@@ -231,9 +254,9 @@ def build_view(inventory, app, *, icon_resolver=None) -> AppView:
     )
 
 
-def build_views(inventory, apps, *, icon_resolver=None) -> list[AppView]:
-    """Return the views of ``apps`` sorted by name, case-insensitively."""
-    views = [build_view(inventory, app, icon_resolver=icon_resolver) for app in apps]
+def build_views(inventory, apps, *, icon_resolver=None, versions: bool = False) -> list[AppView]:
+    """Return the views of ``apps`` sorted by name, case-insensitively; ``versions`` as for :func:`build_view`."""
+    views = [build_view(inventory, app, icon_resolver=icon_resolver, versions=versions) for app in apps]
     return sorted(views, key=lambda view: (view.name.casefold(), view.name))
 
 
@@ -257,24 +280,28 @@ def build_orphans(records: list[InstallRecord], excluded_by=None) -> list[Orphan
 
 
 def columns(
-    *, installed: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
+    *, status: bool = False, icons: bool = False, all_methods: bool = False, tags: bool = False, hidden: bool = False,
+    versions: bool = False,
 ) -> list[str]:
     """Return the table columns, in display order, for the given options.
 
     Args:
-        installed: Show the ``INSTALLED`` column (``--all`` and search).
+        status: Show the :data:`STATUS` column (``--all`` and search).
         icons: Show the ``ICON`` column.
         all_methods: Show ``METHODS`` and ``UNAVAILABLE METHODS`` instead of ``METHOD``.
         tags: Show the ``TAGS`` column (search ``--show-tags``).
         hidden: Show the ``HIDDEN BY`` column (``inv list --hidden``).
+        versions: Show the ``INSTALLED VERSION`` column (``-V/--installed-versions``).
     """
     result = []
-    if installed:
-        result.append(INSTALLED)
+    if status:
+        result.append(STATUS)
     if icons:
         result.append(ICON)
     result.append(NAME)
     result.extend([METHODS, UNAVAILABLE] if all_methods else [METHOD])
+    if versions:
+        result.append(INSTALLED_VERSION)
     if tags:
         result.append(TAGS)
     if hidden:
@@ -306,13 +333,43 @@ def _join(items: list[Text]) -> Text:
     return Text(', ').join(items)
 
 
+def method_choices(view: AppView) -> list[tuple[str, Text]]:
+    """Return the ``available`` and ``unavailable`` methods of ``view``, with the candidate as ``[name]``.
+
+    The TUI shows these rows instead of ``method``, ``methods``, and
+    ``unavailable``. The candidate is bold and in brackets in the list that
+    holds it; a candidate in neither list ends ``available``. Rows without
+    methods are left out.
+    """
+    available = list(view.methods)
+    if view.method and view.method not in available and view.method not in view.unavailable_methods:
+        available.append(view.method)
+    rows = []
+    for key, names, unavailable in (('available', available, False), ('unavailable', view.unavailable_methods, True)):
+        items = []
+        for name in names:
+            text = _method_text(view, name, unavailable=unavailable)
+            if name == view.method:
+                text = Text.assemble('[', text, ']', style='bold')
+            items.append(text)
+        if items:
+            rows.append((key, _join(items)))
+    return rows
+
+
 def _name_text(view: AppView) -> Text:
     return Text(view.name, style='bold green' if view.installed else 'bold')
 
 
-def _cell(view: AppView, column: str) -> Text:
-    if column == INSTALLED:
-        return Text(INSTALLED_MARK, style='green') if view.installed else Text('')
+def _status_text(view: AppView, symbols: Symbols) -> Text:
+    if view.installed:
+        return Text(symbols['installed'], style='green')
+    return Text(symbols['not installed'], style='dim')
+
+
+def _cell(view: AppView, column: str, symbols: Symbols) -> Text:
+    if column == STATUS:
+        return _status_text(view, symbols)
     if column == ICON:
         return Text(view.icon or '')
     if column == NAME:
@@ -323,6 +380,8 @@ def _cell(view: AppView, column: str) -> Text:
         return _join([_method_text(view, name) for name in view.methods])
     if column == UNAVAILABLE:
         return _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
+    if column == INSTALLED_VERSION:
+        return Text(installed_version_cell(view))
     if column == TAGS:
         return Text(', '.join(view.tags), style='green')
     if column == HIDDEN_BY:
@@ -330,29 +389,98 @@ def _cell(view: AppView, column: str) -> Text:
     raise ValueError(f'unknown listing column: {column}')
 
 
-def table(views: list[AppView], column_names: list[str]) -> Table:
-    """Return the borderless table of ``views`` with ``column_names``."""
-    result = Table(box=None, show_edge=False, pad_edge=False, header_style='bold')
+def table(views: list[AppView], column_names: list[str], *, symbols: Symbols | None = None) -> Table:
+    """Return the borderless table of ``views`` with ``column_names``.
+
+    ``symbols`` draws the status marks; by default, Unicode when standard
+    output's encoding supports it. The table is indented one cell, so its first
+    column stays clear of the terminal's edge.
+    """
+    symbols = symbols or Symbols()
+    result = Table(box=None, show_edge=False, pad_edge=True, header_style='bold')
     for name in column_names:
         wraps = name in (METHODS, UNAVAILABLE, TAGS)
-        result.add_column(
-            name,
-            justify='center' if name == INSTALLED else 'left',
-            no_wrap=not wraps,
-            overflow='fold' if wraps else 'ellipsis',
-        )
+        result.add_column(name, no_wrap=not wraps, overflow='fold' if wraps else 'ellipsis')
     for view in views:
-        result.add_row(*(_cell(view, name) for name in column_names))
+        result.add_row(*(_cell(view, name, symbols) for name in column_names))
     return result
 
 
-def plain_rows(views: list[AppView], column_names: list[str]) -> list[str]:
-    """Return one tab-separated line per view, without header or colors."""
-    return ['\t'.join(_cell(view, name).plain for name in column_names) for view in views]
+def _version_text(version: str | None) -> str:
+    return version if version else UNKNOWN_VERSION
+
+
+def primary_installed_version(entries) -> tuple[InstalledVersion | None, int]:
+    """Return the installed version to show where only one fits, and how many other sources report the app.
+
+    ``entries`` come in source order (the recorded method first, then the
+    preference order, then ``version_check``; see
+    :meth:`aplet.inventory.AppInventory.installed_versions`). The primary
+    entry is the first source's active entry, its first package for a
+    multi-package candidate.
+    """
+    entries = list(entries or ())
+    if not entries:
+        return None, 0
+    source = entries[0].source
+    own = [entry for entry in entries if entry.source == source]
+    primary = next((entry for entry in own if entry.active), own[0])
+    return primary, len({entry.source for entry in entries} - {source})
+
+
+def installed_version_cell(view: AppView) -> str:
+    """Return the ``INSTALLED VERSION`` cell: the primary version, ``+N`` for other sources, ``?`` when unknown.
+
+    Empty for an app that is not installed.
+    """
+    if not view.installed:
+        return ''
+    primary, others = primary_installed_version(view.installed_versions)
+    text = _version_text(primary.version if primary is not None else None)
+    return f'{text} +{others}' if others else text
+
+
+def installed_versions_label(entries, *, installed: bool) -> str:
+    """Return the installed versions as text, such as ``1.2.4-1 (apt), 1.3.0 (snap)``.
+
+    Each source appears once with its version when all its packages share
+    it; otherwise as ``PACKAGE VERSION, PACKAGE VERSION (SOURCE)``. Sources
+    that keep several versions write each one, the active one as
+    ``VERSION (SOURCE, active)``. ``?`` stands for an unknown version,
+    ``unknown`` for an installed app without entries, and ``none`` for an app
+    that is not installed.
+    """
+    if not installed:
+        return NONE
+    entries = list(entries or ())
+    if not entries:
+        return UNKNOWN
+    groups: dict[str, list[InstalledVersion]] = {}
+    for entry in entries:
+        groups.setdefault(entry.source, []).append(entry)
+    parts: list[str] = []
+    for source, items in groups.items():
+        if source in MULTI_VERSION_SOURCES or any(not item.active for item in items):
+            parts.extend(
+                f"{_version_text(item.version)} ({source}, active)" if item.active else f"{_version_text(item.version)} ({source})"
+                for item in items
+            )
+        elif len({item.version for item in items}) == 1:
+            parts.append(f"{_version_text(items[0].version)} ({source})")
+        else:
+            packages = ', '.join(f"{item.package} {_version_text(item.version)}" for item in items)
+            parts.append(f"{packages} ({source})")
+    return ', '.join(parts)
+
+
+def plain_rows(views: list[AppView], column_names: list[str], *, symbols: Symbols | None = None) -> list[str]:
+    """Return one tab-separated line per view, without header or colors; ``symbols`` as for :func:`table`."""
+    symbols = symbols or Symbols()
+    return ['\t'.join(_cell(view, name, symbols).plain for name in column_names) for view in views]
 
 
 def record_label(record) -> str:
-    """Return the ``record`` line of ``aplet inv show`` for an install record.
+    """Return what an install record holds, as the ``managed`` line of ``aplet inv show`` shows it.
 
     Args:
         record: An :class:`~aplet.state.InstallRecord`, an :class:`OrphanView`, or ``None``.
@@ -381,8 +509,65 @@ def record_label(record) -> str:
     return ', '.join(parts) or 'yes'
 
 
-def _record_text(record) -> Text:
-    return Text(NONE, style='dim') if record is None else Text(record_label(record))
+OUTSIDE_APLET = 'no (installed outside Aplet)'
+
+
+def managed_label(record, *, installed: bool) -> str | None:
+    """Return the ``managed`` line: whether Aplet installed the app, and what it recorded then.
+
+    Args:
+        record: Aplet's install record of the app (see :func:`record_label`), or ``None``.
+        installed: Whether the app is installed on the host.
+
+    Returns:
+        ``yes: VALUES`` (``yes`` when nothing else is recorded) with a record;
+        :data:`OUTSIDE_APLET` for an installed app without one; ``None``
+        otherwise.
+    """
+    if record is not None:
+        label = record_label(record)
+        return 'yes' if label == 'yes' else f'yes: {label}'
+    return OUTSIDE_APLET if installed else None
+
+
+METHOD_MARKERS = {
+    'x:': "custom installer or uninstaller: the inventory's own commands, no package manager",
+    '+': 'manager not on this host yet: Aplet installs it first, then the app',
+}
+"""What the ``x:`` and ``+`` prefixes of method names mean, as the legend says."""
+
+
+def marker_notes(view: AppView, names) -> list[tuple[str, str]]:
+    """Return each marked name among ``names`` as shown (``x:NAME``, ``+NAME``), with what it means for ``view``.
+
+    Custom methods are installers, or uninstallers for an installed app;
+    a manager Aplet installs first names the app that provides it. Names
+    without a marker are left out.
+    """
+    notes = []
+    for name in dict.fromkeys(names):
+        if name in view.custom_methods:
+            kind = 'uninstaller' if view.installed else 'installer'
+            notes.append((_method_label(view, name), f'Custom {kind}'))
+        elif name in view.bootstrap:
+            notes.append((_method_label(view, name), f"Installs '{view.bootstrap[name]}' first"))
+    return notes
+
+
+def manager_labels(view: AppView) -> Text | None:
+    """Return the declared managers, ``+NAME`` for those Aplet installs first, or ``None`` without managers."""
+    if not view.managers:
+        return None
+    return _join([
+        Text(f'+{name}', style='magenta') if name in view.bootstrap else Text(name) for name in view.managers
+    ])
+
+
+def _managed_text(view: AppView, *, empty: bool) -> Text | None:
+    label = managed_label(view.record, installed=view.installed)
+    if label is None:
+        return Text('no') if empty else None
+    return Text(label)
 
 
 def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) -> list[tuple[str, Text]]:
@@ -390,10 +575,14 @@ def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) ->
 
     Args:
         view: The app to describe.
-        record: Add the ``record`` field right after ``installed``.
+        record: Add the ``managed`` field (see :func:`managed_label`) right
+            after ``installed``; ``no`` for an app that is not installed.
         empty: Keep the fields without a value, shown as ``none``; with
             ``False`` they are left out. ``installed`` and ``versions`` always
-            have a value.
+            have a value; ``managed`` is left out for an app that is not installed.
+
+    ``installed_versions`` follows ``installed`` (and ``managed``) when the
+    view's installed versions were detected.
     """
     method = None
     if view.method:
@@ -416,7 +605,9 @@ def detail_fields(view: AppView, *, record: bool = False, empty: bool = True) ->
         fields.append(('homepage', Text(view.homepage, style=Style(link=view.homepage))))
     fields += [
         ('installed', Text('yes', style='green') if view.installed else Text('no')),
-        *([('record', Text(record_label(view.record)) if view.record is not None else None)] if record else []),
+        *([('managed', _managed_text(view, empty=empty))] if record else []),
+        *([('installed_versions', Text(installed_versions_label(view.installed_versions, installed=view.installed)))]
+          if view.installed_versions is not None else []),
         ('method', method),
         ('methods', _join([_method_text(view, name) for name in view.methods]) if view.methods else None),
         ('unavailable', _join([_method_text(view, name, unavailable=True) for name in view.unavailable_methods])
@@ -466,7 +657,7 @@ def detail_block(view: AppView, *, record: bool = False) -> Text:
 
     Args:
         view: The app to describe.
-        record: Add the ``record`` line (see :func:`record_label`) right after
+        record: Add the ``managed`` line (see :func:`managed_label`) right after
             ``installed``, as ``aplet inv show`` does.
     """
     return _block(_name_text(view), detail_fields(view, record=record), view.icon)
@@ -485,12 +676,12 @@ def orphan_block(orphan: OrphanView) -> Text:
 
     The block holds the app name, ``installed  yes (orphaned: no inventory
     defines it)`` (or ``excluded by 'LAYER'`` when layers define it but
-    exclude it) and the ``record`` line.
+    exclude it) and the ``managed`` line.
     """
     reason = orphan.excluded_text() or 'no inventory defines it'
     return _block(Text(orphan.name, style='bold yellow'), [
         ('installed', Text(f'yes (orphaned: {reason})', style='yellow')),
-        ('record', _record_text(orphan)),
+        ('managed', Text(managed_label(orphan, installed=True))),
     ])
 
 
@@ -572,24 +763,51 @@ def orphan_note(orphans: list[OrphanView]) -> str | None:
     return f"[!] {_plural(len(orphans), 'orphaned app')}: {items}"
 
 
-def legend(views: list[AppView], column_names: list[str] | None = None) -> str | None:
-    """Return the legend for the ``x:`` and ``+`` markers the listing shows, or ``None``.
+def legend_entries(
+    views: list[AppView], column_names: list[str] | None = None, *, symbols: Symbols | None = None,
+) -> list[tuple[Text, str]]:
+    """Return the ``(marker, meaning)`` pairs of the markers the listing shows, styled as in the table.
 
-    With ``column_names`` (a table), only the methods shown in those columns
-    count; without it (detail blocks), every method does.
+    The status marks come first when ``column_names`` holds :data:`STATUS`
+    (drawn with ``symbols``, as for :func:`table`), each only when a row shows
+    it. Then the ``x:`` and ``+`` method markers, each with the first label
+    shown as its example (``x:linux``, ``+flatpak``). With ``column_names``
+    (a table), only the methods shown in those columns count; without it
+    (detail blocks), every method does.
     """
-    shown: list[str] = []
+    entries: list[tuple[Text, str]] = []
+    if column_names is not None and STATUS in column_names:
+        symbols = symbols or Symbols()
+        if any(view.installed for view in views):
+            entries.append((Text(symbols['installed'], style='green'), 'installed'))
+        if any(not view.installed for view in views):
+            entries.append((Text(symbols['not installed'], style='dim'), 'not installed'))
+    shown: list[Text] = []
     for view in views:
         if column_names is None or METHODS in column_names:
-            shown.extend(_method_label(view, name) for name in (*view.methods, *view.unavailable_methods))
+            shown.extend(_method_text(view, name) for name in (*view.methods, *view.unavailable_methods))
         elif METHOD in column_names and view.method:
-            shown.append(_method_label(view, view.method))
-    parts = []
-    if any(label.startswith('x:') for label in shown):
-        parts.append('x: custom installer or uninstaller')
-    if any(label.startswith('+') for label in shown):
-        parts.append('+: manager Aplet installs first')
-    return '   '.join(parts) or None
+            shown.append(_method_text(view, view.method))
+    for prefix, meaning in METHOD_MARKERS.items():
+        example = next((label for label in shown if label.plain.startswith(prefix)), None)
+        if example is not None:
+            entries.append((example, meaning))
+    return entries
+
+
+def legend(
+    views: list[AppView], column_names: list[str] | None = None, *, symbols: Symbols | None = None,
+) -> Panel | None:
+    """Return the ``Legend`` panel of :func:`legend_entries`, one marker per line, or ``None`` without markers."""
+    entries = legend_entries(views, column_names, symbols=symbols)
+    if not entries:
+        return None
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True)
+    grid.add_column(style='dim')
+    for marker, meaning in entries:
+        grid.add_row(marker, meaning)
+    return Panel(grid, title='Legend', title_align='left', expand=False, border_style='dim', box=box.ROUNDED)
 
 
 RECORD_KEYS = ('source', 'method', 'package', 'venv', 'version', 'version_value')
@@ -606,7 +824,9 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
 
     With ``record`` (``aplet inv show``), the object also holds ``record``:
     the install record's ``source``, ``method``, ``package``, ``venv``,
-    ``version`` and ``version_value``, or ``None`` without a record.
+    ``version`` and ``version_value``, or ``None`` without a record. When
+    the view's installed versions were detected, ``installed_versions``
+    lists them (``source``, ``package``, ``version``, ``active``).
     """
     result = {
         'name': view.name,
@@ -639,6 +859,8 @@ def app_json(view: AppView, *, record: bool = False) -> dict:
         'overrides': list(view.overrides),
         'hidden': view.hidden_by,
     }
+    if view.installed_versions is not None:
+        result['installed_versions'] = [entry.to_json() for entry in view.installed_versions]
     if record:
         result['record'] = _record_json(view.record)
     return result

@@ -118,6 +118,66 @@ class TestEditInPlace:
 
         run(scenario())
 
+    def test_version_command_saved_in_the_short_form(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'mytool')
+                await set_input(pilot, editor, '#input-version_check', 'mytool --version')
+                await pilot.press('ctrl+s')
+                await settle(pilot, app)
+                assert '    version_check: mytool --version\n' in user_inventory(modules).read_text()
+                assert app.inventory.get_app('mytool').version_check.cmd == 'mytool --version'
+
+        run(scenario())
+
+    def test_version_command_with_a_pattern(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'mytool')
+                await set_input(pilot, editor, '#input-version_check', 'mytool info')
+                await set_input(pilot, editor, '#input-version_check_pattern', r'Release (?P<version>\S+)')
+                await pilot.press('ctrl+s')
+                await settle(pilot, app)
+                entry = yaml.safe_load(user_inventory(modules).read_text())['apps']['mytool']
+                assert entry['version_check'] == {'cmd': 'mytool info', 'pattern': r'Release (?P<version>\S+)'}
+
+        run(scenario())
+
+    def test_version_command_shown_when_editing(self, modules, quiet_host):
+        api = setup(modules, USER_TEXT + "    version_check: {cmd: mytool info, pattern: 'v(\\S+)'}\n")
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'mytool')
+                assert editor.query_one('#input-version_check').value == 'mytool info'
+                assert editor.query_one('#input-version_check_pattern').value == 'v(\\S+)'
+
+        run(scenario())
+
+    def test_invalid_pattern_is_shown_on_the_pattern(self, modules, quiet_host):
+        api = setup(modules)
+
+        async def scenario():
+            app = make_app(api)
+            async with app.run_test(size=SIZE) as pilot:
+                editor = await open_editor(pilot, app, 'mytool')
+                await set_input(pilot, editor, '#input-version_check', 'mytool info')
+                await set_input(pilot, editor, '#input-version_check_pattern', '(unclosed')
+                error = str(editor.query_one('#field-version_check_pattern .field-error').render())
+                assert 'regular expression' in error
+                assert str(editor.query_one('#field-version_check .field-error').render()).strip() == ''
+                assert editor.query_one('#save').disabled
+                assert '⚠' in str(editor.query_one('#editor-sections').get_option_at_index(0).prompt)
+
+        run(scenario())
+
     def test_invalid_field_blocks_saving(self, modules, quiet_host):
         api = setup(modules)
 
@@ -243,9 +303,11 @@ class TestEditInPlace:
                 await settle(pilot, app)
                 catalog = await highlight(pilot, app, 'mytool')
                 body = catalog.query_one('#detail-body').plain
-                assert 'user (editable)  Rename  Remove' in body
+                assert 'inventory  user (rw)  Rename  Remove' in body
                 catalog = await highlight(pilot, app, 'pyenv')
-                assert 'builtin (read-only' in catalog.query_one('#detail-body').plain
+                assert 'inventory  builtin (ro)' in catalog.query_one('#detail-body').plain.splitlines()
+                origin = catalog.query_one('#details-origin')
+                assert str(origin.tooltip).startswith('builtin: ')
 
         run(scenario())
 
@@ -577,7 +639,9 @@ class TestOverrideReview:
                 assert entry.upstream_changed and not app.model.get('mytool').upstream_changed
                 assert 'Δ' in str(catalog._row(entry, depth=0))
                 body = catalog.query_one('#detail-body').plain
-                assert 'base changed' in body and 'Mark reviewed' in body
+                assert 'upstream  base (ro) changed' in body.splitlines()
+                assert 'Compare  Mark reviewed  Try upstream  Revert' in body
+                assert str(catalog.query_one('#details-origin').tooltip).startswith('base: ')
                 assert 'overrides' not in body  # the upstream row names the hidden layers
                 app.model.set_filter('state', {'upstream changed'})
                 assert [found.name for found, _ in app.model.visible()] == ['tmux']

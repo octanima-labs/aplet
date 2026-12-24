@@ -174,7 +174,7 @@ Runs confirmed in the [TUI](tui.md) write a log too (a plan dialog closed withou
 - Aplet compares the version value the selected method would receive with the value recorded at install time. Equal texts are equal. Otherwise both values drop one leading `v`, split on `.`, `-`, `_`, and `+`, and compare as numbers, so `v1.2` equals `1.2.0` and `22.1` is newer than `v20.18.0`. Any part that is not a number (`1.3.0-rc1`, `lts/*`, distribution epochs such as `1:2.3-1`) makes the versions not comparable.
 - The installed version is unknown for apps installed before Aplet recorded versions, or when a manager installed its newest version without one. A refused switch names both versions and suggests `--force`, counts as a failed target, and leaves the other targets alone.
 - Switches are part of the [plan confirmation](#plan-and-confirmation): each one is listed with its installed version, requested version, and direction. Declining installs and switches nothing.
-- A switch leaves one version installed. A manager that can move a package between versions in place does so: apt (`--allow-downgrades`), zypper (`--oldpackage`), choco (`upgrade --allow-downgrade`), winget (`--force`), pipx (`--force`), pip, and npm. Otherwise, and when the new version installs through another method, Aplet first removes the installed version through the recorded method. A custom installer's install is removed with the uninstaller of the same name. Without one, the new version installs over it and Aplet warns that the previous version may remain on the system.
+- A switch leaves one version installed, except through gitnest, which keeps several versions of an app: there the requested version becomes the active one, an installed but inactive version is activated without a download, and earlier versions stay installed for switching back (see [gitnest](package-managers.md#gitnest)). A manager that can move a package between versions in place does so: apt (`--allow-downgrades`), zypper (`--oldpackage`), choco (`upgrade --allow-downgrade`), winget (`--force`), pipx (`--force`), pip, and npm. Otherwise, and when the new version installs through another method, Aplet first removes the installed version through the recorded method. A custom installer's install is removed with the uninstaller of the same name. Without one, the new version installs over it and Aplet warns that the previous version may remain on the system.
 - When the removal fails, the app stays installed at the old version. When the new install fails after the removal, the app is recorded as not installed.
 - Dependencies that are already installed are never switched.
 
@@ -245,29 +245,36 @@ Listings combine apps from every inventory source and from your user inventory.
 ```text
 $ aplet inv list --all
 [*] Showing all 7 apps (3 installed)
-INSTALLED  NAME     METHOD
-✓          bat      pacman
-           docker   +yay
-✓          git      gitnest
-           pyenv    x:arch
-✓          nodejs   none
+    NAME    METHOD
+ ●  bat     pacman
+ ○  docker  +yay
+ ●  git     gitnest
+ ○  pyenv   x:arch
+ ●  nodejs  none
 [!] 1 orphaned app: neovim (installed from 'alice' via apt)
-x: custom installer or uninstaller   +: manager Aplet installs first
+╭─ Legend ──────────────────────────────────────────────────────────────────────────────────╮
+│ ●       installed                                                                         │
+│ ○       not installed                                                                     │
+│ x:arch  custom installer or uninstaller: the inventory's own commands, no package manager │
+│ +yay    manager not on this host yet: Aplet installs it first, then the app               │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 - `METHOD` is the method Aplet would use now: for an installed app, the one `aplet uninstall` would use (the method recorded at install time when known); otherwise the one `aplet install APP` would use, taking a pinned version into account. `none` means Aplet would use none, including when an uninstall would be refused because another inventory now defines the app.
-- `x:NAME` marks a custom installer or uninstaller; `+NAME` a package manager Aplet installs first (see [package managers](package-managers.md)). A legend line explains the markers shown.
+- `x:NAME` marks a custom installer or uninstaller: commands the inventory defines for a platform key (`arch`, `glibc_macos`, …) instead of a package manager. `+NAME` marks a package manager that is not on this host yet but that an app of the catalog provides: Aplet installs that app first, then the app you asked for (see [package managers](package-managers.md)). A `Legend` panel after the table explains the markers shown, each method marker with an example taken from the listing; `--no-legend` leaves it out.
 - Apps are sorted by name. Apps recorded as installed that no inventory defines anymore (orphaned) are named after the table.
 - [Hidden apps](#hiding-apps) are left out of the table, the counts, and the header. When the listing leaves some out, it ends with a note such as `[i] 2 installed apps are hidden (run 'aplet inv list --hidden')`.
 - Every piece of information is written as text or symbols; colors only reinforce it, so the output reads the same with `NO_COLOR`.
 
 | Option | Effect |
 |---|---|
-| `-a`, `--all` | List every catalog app and add the `INSTALLED` column (`✓`). |
+| `-a`, `--all` | List every catalog app and add the status column, without header: `●` installed, `○` not installed (`*` and `-` when the terminal encoding cannot show them). |
 | `-A`, `--all-methods` | Replace `METHOD` with `METHODS` (usable on this host, in preference order, starting with the method `METHOD` would show) and `UNAVAILABLE METHODS`. For an installed app they are uninstall methods. |
 | `-i`, `--icons` | Add the `ICON` column (see [icons](configuration.md#icons)). |
 | `-d`, `--details` | Show one block per app instead of the table. Cannot be combined with `--all-methods`. |
+| `-V`, `--installed-versions` | Add the `INSTALLED VERSION` column (see [Installed versions](#installed-versions)). |
 | `--hidden` | List only [hidden apps](#hiding-apps) (installed ones, or all with `--all`), with the `HIDDEN BY` column: the pattern that hides each one. |
+| `--no-legend` | Leave out the `Legend` panel. |
 | `--json` | Print one JSON document (see below). |
 
 When standard output is not a terminal, each app is one line of tab-separated cells, without header, colors, or the legend, and the orphan and hidden-app notes go to standard error:
@@ -277,28 +284,29 @@ aplet inv list | wc -l              # number of installed apps
 aplet inv list --all | cut -f2      # every app name
 ```
 
-`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `description` and `homepage` when the inventory declares them, `installed`, `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, `overrides` when the definition hides other inventories, and `hidden` with the pattern that hides the app when it is hidden. Empty values show `none`.
+`--details` shows one block of aligned `key  value` lines per app, separated by an empty line: `description` and `homepage` when the inventory declares them, `installed`, `installed_versions` (see [Installed versions](#installed-versions)), `method` (marked `(recorded)` when it comes from the install record), `methods`, `unavailable`, `versions`, `managers` (naming the provider of each manager Aplet installs first), `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, then `commands` when they differ from the app name, `source`, `overrides` when the definition hides other inventories, and `hidden` with the pattern that hides the app when it is hidden. Empty values show `none`.
 
 ```text
 git
-  description   Distributed version control system.
-  homepage      https://git-scm.com
-  installed     yes
-  method        pacman (recorded)
-  methods       pacman, gitnest
-  unavailable   apt, dnf, zypper, brew, choco
-  versions      latest (default)
+  description         Distributed version control system.
+  homepage            https://git-scm.com
+  installed           yes
+  installed_versions  2.47.1-1 (pacman)
+  method              pacman (recorded)
+  methods             pacman, gitnest
+  unavailable         apt, dnf, zypper, brew, choco
+  versions            latest (default)
   …
 ```
 
-`aplet inv search` filters by partial name or candidate (`-n`), category path prefix (`-c`), and tags (`-t`); `-e` requires every given filter to match. Matches use the same table, always with the `INSTALLED` column, and accept `--all-methods`, `--icons`, `--details`, and `--json`. `--show-tags` adds a `TAGS` column. Search results leave orphaned apps out.
+`aplet inv search` filters by partial name or candidate (`-n`), category path prefix (`-c`), and tags (`-t`); `-e` requires every given filter to match. Matches use the same table, always with the status column, and accept `--all-methods`, `--icons`, `--details`, `--installed-versions`, `--no-legend`, and `--json`. `--show-tags` adds a `TAGS` column, after `INSTALLED VERSION`. Search results leave orphaned apps out.
 
 ```bash
 aplet inv search -n code --show-tags
 aplet inv search -d -n sublime
 ```
 
-With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `description` and `homepage` (`null` when not declared), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, `package`, and `excluded_by` (the layers that still define the app but exclude it; empty otherwise).
+With `--json`, `inv list` and `inv search` print the [JSON envelope](#results-and-exit-status) with `command` `inventory list` or `inventory search`. They select the same apps as without `--json`; `--icons`, `--all-methods`, and `--details` do not change the document. Each entry of `result.apps` has `name`, `installed` (detected on the host), `managed` (Aplet has an install record), `description` and `homepage` (`null` when not declared), `method`, `methods`, `unavailable_methods`, `custom_methods`, `bootstrap` (manager → provider app), `versions` (`declared`, `default`, `pinned`), `managers`, `installers`, `uninstallers`, `post_install`, `probes`, `dependencies`, `provides`, `preference`, `category`, `tags`, `commands`, `source`, and `overrides`. With `-V`, `--installed-versions` only, each entry also has `installed_versions`: one object per [installed version](#installed-versions), with `source` (a manager name or `version_check`), `package` (`null` for `version_check`), `version` (`null` when unknown), and `active`; an empty list for an app that is not installed or has no entries. Method names carry no `x:` or `+` marker. `inv list` also reports `result.orphans`, each with `name`, `source`, `method`, `package`, and `excluded_by` (the layers that still define the app but exclude it; empty otherwise).
 
 Options removed in this release, and what replaces them:
 
@@ -309,18 +317,44 @@ Options removed in this release, and what replaces them:
 | `inv list -t`, `--tags` | `inv search --show-tags` |
 | `inv list -c`, `--categories`; `-T`, `--tag-groups`; `--show-tags`; `--show-methods` | removed; a future interactive view replaces them |
 
+### Installed Versions
+
+The **installed versions** are the versions found on this host, unlike the declared `versions` (the names you can install). Aplet reads them each time they are shown and stores none:
+
+- Every package manager the app declares that is available here and has its packages installed reports one entry per package, whether or not Aplet installed the app. The versions come from the same package lists Aplet reads to tell what is installed (`dpkg-query`, `pacman -Qi`, `rpm -qa`, `brew info`, `flatpak list`, `pip list`, and so on), written as the manager writes them, such as `1:2.47.1-1`.
+- [gitnest](package-managers.md) reports every installed tag of the app's repository and marks the active one.
+- When no manager reports a known version, the app's [`version_check`](inventory.md#app-fields) command runs.
+
+The `installed_versions` line writes each entry as `VERSION (SOURCE)`, separated by commas: `1.2.4-1 (apt), 1.3.0 (snap)`. A manager whose packages differ in version lists them, as in `foo 1.2.4-1, foo-data 1.2.3-1 (apt)`; gitnest writes `v20.18.1 (gitnest, active), v18.20.4 (gitnest)`. `?` stands for a version the source cannot tell, `unknown` for an installed app that no source reports (for example one found only on the `PATH`), and `none` for an app that is not installed.
+
+The `INSTALLED VERSION` column of `-V` shows one version: the recorded install method's when it reports the app, otherwise the first method in preference order that does, otherwise `version_check`'s; `+N` follows when N other sources also have the app, such as `1.18.0 +1`. It is empty for apps that are not installed.
+
+```text
+$ aplet inv list -V
+[*] Showing 3 installed apps
+NAME    METHOD   INSTALLED VERSION
+git     pacman   2.47.1-1
+hatch   pipx     1.18.0 +1
+pyenv   x:arch   2.4.17
+```
+
+Finding the versions asks every package manager the listed apps declare, including for apps Aplet installed, so `-V` and `--details` can take longer than a plain listing. Listings without them run no extra command.
+
 ### Showing Apps
 
 `aplet inv show NAME [NAME ...]` shows the detail block of each named app, in the order given. Names match app names exactly, so `aplet inv show git` does not show `gitnest`; use `inv search` for partial matches. There is no `[*]` line.
 
-The block has the lines of `--details` plus `record`, right after `installed`: what Aplet recorded when it installed the app, as the method, `package P`, `version N` (followed by the value the method received, such as `(v20.18.1)`, when it differs), `venv PATH`, and `from 'LAYER'`, each only when recorded. `record` shows `none` when Aplet has no install record, for example for an app installed outside Aplet.
+The block has the lines of `--details` plus `managed`, right after `installed` and before `installed_versions`: whether Aplet installed the app. `yes:` is followed by what Aplet recorded then, as the method, `package P`, `version N` (followed by the value the method received, such as `(v20.18.1)`, when it differs), `venv PATH`, and `from 'LAYER'`, each only when recorded. An installed app without an install record shows `no (installed outside Aplet)`, for example one the distribution or another tool installed; an app that is not installed shows `no`. The JSON keeps the record as `record` (see below).
+
+Next to the recorded version name, `installed_versions` shows what the host has now:
 
 ```text
 $ aplet inv show nodejs
 nodejs
-  installed     yes
-  record        gitnest, version 20 (v20.18.1), from 'builtin'
-  method        gitnest (recorded)
+  installed           yes
+  managed             yes: gitnest, version 20 (v20.18.1), from 'builtin'
+  installed_versions  v20.18.1 (gitnest, active), v18.20.4 (gitnest)
+  method              gitnest (recorded)
   …
 ```
 
@@ -328,8 +362,8 @@ An orphaned app (recorded as installed, defined by no inventory) gets a short bl
 
 ```text
 neovim
-  installed     yes (orphaned: no inventory defines it)
-  record        apt, package neovim, from 'alice'
+  installed           yes (orphaned: no inventory defines it)
+  managed             yes: apt, package neovim, from 'alice'
 ```
 
 An unknown name is reported on standard error with up to five suggestions from a partial-name search, such as `No app named 'vi' in the inventory; did you mean: neovim, vim?`. The other names are still shown, and the exit status is 1.
@@ -337,11 +371,12 @@ An unknown name is reported on standard error with up to five suggestions from a
 | Option | Effect |
 |---|---|
 | `-i`, `--icons` | Show each app's icon before its name. |
+| `--no-legend` | Leave out the `Legend` panel. |
 | `--json` | Print one JSON document (see below). |
 
 When standard output is not a terminal, the blocks are printed without colors or the legend.
 
-`aplet inv show --json` prints the envelope with `command` `inventory show`; `--icons` does not change it. `result.apps` holds the named apps in the order given, with the fields of `inv list --json` entries plus `record`: `null` without an install record, otherwise `source`, `method`, `package`, `venv`, `version`, and `version_value` (`null` when not recorded). `result.orphans` holds the named orphaned apps with `name`, the same record fields, and `excluded_by`, and `result.missing` each unknown name with its `suggestions`. `status` is `failed` (exit status 1) when `missing` is not empty.
+`aplet inv show --json` prints the envelope with `command` `inventory show`; `--icons` does not change it. `result.apps` holds the named apps in the order given, with the fields of `inv list --json` entries, `installed_versions` always included, plus `record`: `null` without an install record, otherwise `source`, `method`, `package`, `venv`, `version`, and `version_value` (`null` when not recorded). `result.orphans` holds the named orphaned apps with `name`, the same record fields, and `excluded_by`, and `result.missing` each unknown name with its `suggestions`. `status` is `failed` (exit status 1) when `missing` is not empty.
 
 ### Editing Inventories
 
@@ -489,7 +524,7 @@ aplet doctor --inventory ./team.yml --strict
 aplet doctor --json
 ```
 
-`aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file, installs, removes, or bootstraps nothing, and never asks a question. It runs even when your config file is invalid.
+`aplet doctor` checks your setup and explains how to fix each problem. It changes nothing: it writes no file other than the diagnostic log every command writes (`aplet.log` in the user log directory), installs, removes, or bootstraps nothing, and never asks a question. It only reads the host, including the package managers and [`version_check`](inventory.md#version-command) commands of the apps Aplet installed (see [Version checks](#version-checks)). It runs even when your config file is invalid.
 
 Findings are grouped, and each one is an **error** (a configured part of Aplet is unusable) or a **warning** (Aplet works around it, or only some apps are affected). Each names its subject (a file, a source, an app, a pattern, or a package manager), describes the problem, and gives a hint such as a command to run. Findings about app entries end with where each entry starts, such as `(~/shared/alice.yml:12, :88)` for an app defined twice in one file.
 
@@ -497,7 +532,7 @@ Findings are grouped, and each one is an **error** (a configured part of Aplet i
 |---|---|---|
 | `config` | invalid user config file | unreadable system config file; obsolete keys (`DEFAULT_INVENTORY_PATH`, `DEFAULT_REPO_DIR`) |
 | `inventories` | source file missing, unreadable, not valid YAML, without the inventory header or the `apps` mapping; invalid app entries, including apps defined more than once in a file and entries that repeat a key (except entries the source's filters exclude); dependencies no inventory defines | dependencies every inventory excludes; apps several sources define (clashes); filter patterns that match no app; [user overrides](#reviewing-overrides) with upstream changes |
-| `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail |
+| `state` | unreadable state file | orphaned apps (recorded as installed, defined by no inventory); apps installed through a package manager that is no longer available, so uninstalling them would fail; [version checks](#version-checks): version drift, pin drift, installed twice, record without install, shadowed command |
 | `managers` | no supported package manager | `DEFAULT_PACKAGE_MANAGER` unavailable; `ELEVATION_TOOL` names a tool that is not installed; manager found but unusable (such as a gitnest below the supported minimum); manager from a virtual environment; Windows binary reached through WSL interop |
 
 A missing user inventory is not a problem. The managers group also lists the available managers in preference order with their versions, marking the default one; it runs one command per manager, like `aplet info --versions`.
@@ -533,6 +568,20 @@ The severity words carry the meaning; colors only reinforce them and are left ou
 The exit status is 0 when doctor finds no error and 1 when it finds at least one. With `--strict`, warnings also give exit status 1, for CI pipelines that validate shared inventories.
 
 `--json` prints the findings in the [JSON envelope](json-output.md#doctor).
+
+### Version Checks
+
+For each app Aplet recorded as installed, the `state` group compares the [versions found on the host](#installed-versions) with the install record and the [pin](configuration.md#version-pins). Apps without an install record are not checked, so doctor reads only the package managers those apps declare, once each, and runs their `version_check` commands even when a manager reports a version. Apps installed through a manager that is not available get only the warning about that manager. Each problem is a warning naming the app:
+
+| Warning | When | Hint |
+|---|---|---|
+| Version drift | The install method reports a version other than the recorded one, such as after an upgrade outside Aplet. For gitnest, the active tag counts, and the message says when the recorded tag is still installed but inactive. For custom installers, `version_check` reports the version. Apps recorded at a version without a value, such as `latest`, are not checked. | `aplet install --force NAME@VERSION`, with the recorded version, to return to it (the record already holds that version, so a plain install would do nothing); a gitnest tag that is still installed becomes active again without a download |
+| Pin drift | `VERSIONS` pins a version other than the recorded one, and the installed version does not match the pin. Pins whose value a [resolver](inventory.md#versions) computes are not checked, so doctor needs no network. | `aplet install --force NAME` to apply the pin (the switch may be a downgrade, or of unknown direction) |
+| Installed twice | More than one package manager has the app; the message names each with its version. | Remove the copies you do not want with their package managers |
+| Record without install | The recorded package manager is available but no longer finds the app, such as after removing it with that manager directly. | `aplet install --force NAME` |
+| Shadowed command | The app's `version_check` reports a version other than the one its package manager reports: another copy of the command probably comes first on `PATH`. | Remove the other copy, or put the directory of the manager's copy first on `PATH` |
+
+Versions match when they are equal as [version switching](#switching-versions) compares them, or when they are equal after dropping a leading `v`, an epoch (`1:`), and the revision the package manager adds (the Debian or RPM release after the last `-`, pacman's `pkgrel`, apk's `-rN`, Homebrew's `_N`), or when the expected version's parts (split on `.`, `-`, `_`, and `+`, ignoring case) start the detected version: `20` matches `v20.18.1`, and `2.47.1` matches apt's `1:2.47.1-1ubuntu2`. Versions made only of numbers that match none of these differ. A version that is unknown or has other parts, such as `1.3.0-rc1`, never produces a warning.
 
 ## Config
 

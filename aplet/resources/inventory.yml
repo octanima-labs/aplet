@@ -21,6 +21,7 @@ apps:
     candidate: pyenv
     category: [development, python, runtimes]
     tags: [python, cli]
+    version_check: pyenv --version
     managers:
     installers: 
       arch:
@@ -179,8 +180,12 @@ apps:
     # externally managed system Python, PEP 668).
     dependencies:
     - pyenv
+    # The installer first: the pacman entry detects a distribution pipx and its version.
+    preference: [macos_linux]
     managers:
       apk:
+      pacman:
+        candidate: python-pipx
     installers:
       macos_linux:
       - cmd: |
@@ -212,6 +217,7 @@ apps:
     homepage: https://nodejs.org
     candidate: nodejs
     commands: [node, npm, npx]
+    version_check: node --version
     provides:
     - npm
     category: [development, javascript, runtimes]
@@ -251,6 +257,7 @@ apps:
     description: Rust toolchain installer, with the rustc compiler and the cargo package manager.
     homepage: https://rustup.rs
     commands: [rustup, cargo, rustc]
+    version_check: rustup --version
     provides:
     - cargo
     category: [development, rust, runtimes]
@@ -341,6 +348,7 @@ apps:
     candidate: yay
     category: [system, package-management, arch]
     tags: [arch, aur, cli]
+    version_check: yay --version
     managers:
     installers:
       arch:
@@ -574,9 +582,13 @@ apps:
     candidate: niri
     category: [system, desktop, compositors]
     tags: [wayland, tiling, gui]
+    # The Arch installer first, for DankMaterialShell: the pacman entry detects
+    # niri and its version, and uninstalls a niri installed outside Aplet.
+    preference: [arch]
     managers:
       apk:
         candidate: niri xwayland-satellite
+      pacman:
     installers:
       fedora:
       - cmd:
@@ -704,7 +716,9 @@ apps:
         candidate: sharkdp.fd
       gitnest:
         candidate: github/sharkdp/fd
-        links: [fd]
+        # 'fd' alone also matches autocomplete/fd.ps1 (gitnest 0.7.0 counts .ps1 as
+        # executable on every OS); the path picks the binary on Linux and macOS.
+        links: ['fd:fd']
   bat:
     description: cat clone with syntax highlighting and Git integration.
     homepage: https://github.com/sharkdp/bat
@@ -790,6 +804,7 @@ apps:
     tags: [python, cli, package-management]
     managers:
       apk:
+      pacman:
       pipx:
       brew:
       winget:
@@ -829,6 +844,7 @@ apps:
     candidate: opencode
     category: [development, ai, tools]
     tags: [cli, ai, coding]
+    version_check: opencode --version
     managers:
       brew:
         candidate: anomalyco/tap/opencode
@@ -847,13 +863,16 @@ apps:
   vscode:
     description: Microsoft's extensible code editor.
     homepage: https://code.visualstudio.com
-    candidate: code
+    # No app-level 'code' candidate: Aplet would count the app as installed
+    # whenever a 'code' command is on PATH, such as Code - OSS (code-oss).
     commands: code
+    version_check: code --version
     category: [development, editors]
     tags: [gui, editor, popular]
     managers:
       # apt: Requires adding the repo manually or downloading .deb from web
       dnf:
+        candidate: code
       brew: 
         candidate: visual-studio-code
       yay:
@@ -863,8 +882,20 @@ apps:
       winget:
         candidate: Microsoft.VisualStudioCode
       snap:
+        candidate: code
         classic: true
     installers:
+  code-oss:
+    description: The open source build of Visual Studio Code, as distributions package it.
+    homepage: https://github.com/microsoft/vscode
+    # Arch's 'code' package; it conflicts with vscode's AUR package, which installs 'code' too.
+    commands: [code-oss, code]
+    version_check: code-oss --version
+    category: [development, editors]
+    tags: [gui, editor]
+    managers:
+      pacman:
+        candidate: code
   openspec:
     description: Spec-driven development workflow for AI coding assistants.
     homepage: https://github.com/Fission-AI/OpenSpec
@@ -901,6 +932,7 @@ apps:
     # PyPI and AUR packages as unsupported, and npm's 'hermes-agent' is a third-party bridge.
     candidate: hermes
     commands: hermes
+    version_check: hermes --version
     category: [development, ai, agents]
     tags: [cli, ai, coding]
     installers:
@@ -926,6 +958,8 @@ apps:
     candidate: orca-ide
     category: [development, ai, agents]
     tags: [gui, ai, coding]
+    # The AppImage's command; the managers report the version of the other installs.
+    version_check: orca-ide --version
     managers:
       yay:
         candidate: stably-orca-bin

@@ -39,7 +39,7 @@ from .inventory import repeated_keys_problem
 
 ENTRY_KEY_ORDER = (
     'description', 'homepage', 'candidate', 'category', 'tags', 'dependencies', 'provides', 'commands',
-    'preference', 'versions', 'default_version', 'managers', 'installers', 'uninstallers', 'post_install',
+    'version_check', 'preference', 'versions', 'default_version', 'managers', 'installers', 'uninstallers', 'post_install',
     'probes',
 )
 """Canonical order of the keys of an inventory entry; new keys are inserted following it."""

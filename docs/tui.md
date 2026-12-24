@@ -15,24 +15,23 @@ Without an interactive terminal, for example when output goes to a pipe, `aplet`
 ## Layout
 
 ```text
- APLET       ⇄  ⚠ 2  +  ⚙   🔧 neovim [✎ Edit] [Switch version] [Uninstall] [Hide]
- [⌕ Search          ] [≡ 1]  Hyperextensible Vim-based text editor.
-╭─ Apps · 12/36 ───────────╮
-│ ▼ development            │  development › editors
-│   ▼ editors              │  ↗ https://neovim.io
-│     ● neovim             │  cli   tui   editor
-│    ✔○ helix              │
-│ ▶ internet               │  Status                    Definition
-│                          │  ───────────────────────   ──────────────────────────
-│                          │  installed  yes            managers  apt, pacman
-│                          │  versions   latest         commands  nvim
-╰───────────── 1 selected ─╯  ...                       ...
+ APLET       ⇄  ⚠ 2  +  ⚙   🔧 neovim ↗ neovim.io     [✎ Edit] [✕ Uninstall] [◐ Hide]
+ [⌕ Search          ] [≡ 1]
+╭─ Apps · 12/36 ───────────╮  development › editors      cli   tui   editor
+│ ▼ development            │
+│   ▼ editors              │  Hyperextensible Vim-based text editor.
+│     ● neovim             │
+│    ✔○ helix              │  Status                     Manifest
+│ ▶ internet               │  ────────────────────────   ──────────────────────────
+│                          │  installed  yes             versions  latest
+│                          │  managed    yes: pacman     managers  apt, pacman
+╰───────────── 1 selected ─╯  ...                        ...
 ```
 
 - The navigation column, on the left, shows the logo, the view switch `⇄`, a badge with the problems found while loading, the search box, and the filter button `≡` with the number of active filter values. Below them, the catalog panel counts the apps in its title (`12/36` while a search or filters leave out some) and shows the selection, and `… detecting` while detection runs, in its bottom border. Its border lights up while it has the focus.
-- The main panel, on the right, shows the highlighted app under a bar with its name, `✎ Edit`, and the buttons of its actions; see [App details](#app-details).
+- The main panel, on the right, shows the highlighted app under a bar with its name, its homepage, `✎ Edit`, and the buttons of its actions (`↓ Install`, `⇅ Switch version`, `✕ Uninstall`, `◐ Hide`); see [App details](#app-details). When the panel is narrow, Edit shows only `✎` and the other buttons only their text.
 - The terminal must be at least 80 columns by 24 rows; in a smaller one, the TUI asks you to enlarge it.
-- When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `i` for install and `x` for uninstall).
+- When the terminal's encoding cannot show symbols, every control uses plain text instead (for example `+ Install` and `x Uninstall`).
 
 ## Catalog
 
@@ -50,9 +49,9 @@ The detail panel's buttons and the shortcuts act on the highlighted app; Install
 
 | Action | Key | Offered when |
 |---|---|---|
-| Install | `i` | The app is not installed and a method is usable on this host |
-| Switch version | `s` | The app is installed and another version can be installed |
-| Uninstall | `u` | The app is installed, or is an orphan Aplet can uninstall |
+| `↓ Install` | `i` | The app is not installed and a method is usable on this host |
+| `⇅ Switch version` | `s` | The app is installed and another version can be installed |
+| `✕ Uninstall` | `u` | The app is installed, or is an orphan Aplet can uninstall |
 | `✎ Edit` | `e` | Any app an inventory defines (see [Editing apps](#editing-apps)) |
 
 A `Δ` after the name marks an [override whose upstream definition changed](#reviewing-overrides).
@@ -63,16 +62,17 @@ The TUI opens as soon as the inventories are loaded and detects which apps are i
 
 The main panel shows the same fields as `aplet inv show`, arranged for reading:
 
-- First the description, the category path, the homepage (click it to open it in the browser), and the tags.
+- The bar shows the homepage next to the app's name, without `https://`; a homepage too long for the bar ends in `…`. Hover over it to see the whole address, and click it to open it in the browser.
+- First the category path and the tags, side by side, then the description.
 - Then one section per kind of field:
-  - **Status**: `installed`, `record`, `versions`, and `hidden`.
-  - **Methods**: `method`, `methods`, `unavailable`, and `preference`.
-  - **Definition**: `managers`, `installers`, `uninstallers`, `post_install`, `probes`, and `commands`.
+  - **Status**: `installed`; `managed` for an installed app (whether Aplet installed it, see [Showing apps](cli.md#showing-apps)); `installed_versions` (the [versions found on this host](cli.md#installed-versions)); and `hidden`.
+  - **Install methods**, or **Uninstall methods** for an installed app: `available` and `unavailable`, the methods of `aplet inv show`'s `methods` and `unavailable` lines, with the method Aplet would use now in brackets (`apt, [flatpak]`). Custom installers show as `x:NAME`, and managers Aplet installs first as `+NAME`; hover over the section to see what each marked method means and, for `+NAME`, which app Aplet installs first.
+  - **Manifest**: `versions`, `managers` (`+NAME` for those Aplet installs first, explained on hover), `installers`, `uninstallers`, `post_install`, `probes`, `preference`, and `commands`.
   - **Relations**: `dependencies` and `provides`.
-  - **Inventory**: the inventory that defines the app and whether you can edit it, with **Rename** and **Remove** links when you can, and the [override review](#reviewing-overrides).
+  - **Origin**: `inventory`, the inventory that defines the app, marked `(rw)` when you can edit it, with **Rename** and **Remove** links, or `(ro)` when it is read-only; and `upstream`, the [override review](#reviewing-overrides). Hover over the section to see why each read-only inventory is read-only.
   - **Other**: any field no other section shows.
 
-Fields without a value and sections without fields are left out. On a wide panel the sections take two columns. On a narrow one they stack, and the bar shortens its buttons to `✎` and `Switch`. Until an app is highlighted, the panel shows a sleeping cat and the keys to get started.
+The installed versions of an installed app are found in the background the first time you highlight it, so browsing never waits for them; until then the line reads `detecting`. Fields without a value and sections without fields are left out. On a wide panel the category path and the tags, and the sections, take two columns. On a narrow one they stack, and the bar shortens its buttons to `✎` and `Switch`. Until an app is highlighted, the panel shows a sleeping cat and the keys to get started.
 
 ### Views
 
@@ -128,7 +128,7 @@ The TUI edits your inventories without writing YAML by hand, and checks every ch
 
 ### Which inventories you can edit
 
-You can edit your user inventory, even before its file exists, and the sources that only your config file registers, when Aplet can write their file. The built-in inventory, the sources of the system config file, and files you cannot write are read-only. The details of each app say which inventory defines it and whether you can edit it; in Settings, the details of each inventory say the same.
+You can edit your user inventory, even before its file exists, and the sources that only your config file registers, when Aplet can write their file. The built-in inventory, the sources of the system config file, and files you cannot write are read-only. The **Origin** section of each app's details names the inventory that defines it, marked `(rw)` when you can edit it and `(ro)` otherwise (hover over the section for the reason). Editing an app of a read-only inventory saves a copy to your user inventory (see [Editing an app](#editing-an-app)). In Settings, the details of each inventory say the same.
 
 ### Editing an app
 
@@ -157,7 +157,7 @@ You can edit your user inventory, even before its file exists, and the sources t
 
 The navigation column shows the inventory that saving writes to (also in the tooltip of `Save`), `●` while there are unsaved changes, and the sections in a panel like the catalog's; `ctrl+up` and `ctrl+down` move between them. Above each section, a header explains it with a real example and a link to its documentation; `ⓘ` or `f2` hides or shows it, and the choice holds for the session:
 
-- **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, and method preference. Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
+- **General**: the description (up to three lines), homepage, candidate, category, tags, dependencies, provided managers, commands, method preference, and the [version command](inventory.md#app-fields) with its optional pattern (an invalid pattern is highlighted on the pattern field). Lists are comma-separated. Each empty field shows an example value, and the field that has the focus explains what it holds. On a narrow terminal the fields stack in one column.
 - **Versions**: one row per version name with its optional value, and the default version. A value such as `{resolve: {github: OWNER/REPO}}` uses a [resolver](custom-installers.md#version-resolvers).
 - **Managers**, **Installers**, **Uninstallers**, **Post-install**, and **Probes**: the field as YAML, with syntax highlighting, starting with its key (`managers:`). Comments are kept as you write them.
 - **Other**: keys the editor has no field for. They are kept.
@@ -185,12 +185,12 @@ Rename refuses an installed app (uninstall it, rename it, and install it again),
 
 ### Reviewing overrides
 
-The details of an app of your user inventory that hides definitions from other inventories (an [override](inventory.md#reviewing-an-override)) list each hidden inventory with its status, `changed` or `unchanged`, and offer:
+The details of an app of your user inventory that hides definitions from other inventories (an [override](inventory.md#reviewing-an-override)) list each hidden inventory on the `upstream` line of **Origin**, with its status, `changed` or `unchanged`, and offer:
 
 - **Compare** (`o`): your definition and the upstream one side by side, with the differing lines marked. Comments, formatting, and key order never count as differences. When several inventories are hidden, choose which one to compare with.
 - **Mark reviewed**: like `aplet inv overrides --reviewed NAME`; the `Δ` marker goes away.
 - **Try upstream**: adds the app to `USER_INVENTORY.exclude`, so the upstream definition becomes active while your entry stays in your file. The app's details then offer **Use mine again**, which removes that name from `USER_INVENTORY.exclude`. Installed apps are left as they are.
-- **Revert to upstream**: removes your entry, with the confirmation of Remove.
+- **Revert**: removes your entry, so the upstream definition becomes active again, with the confirmation of Remove.
 
 ## Settings
 

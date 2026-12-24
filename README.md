@@ -34,29 +34,7 @@ With Python 3.11 or later, Aplet is also on PyPI:
 pipx install aplet
 ```
 
-See [Getting Started](https://octanima-labs.github.io/aplet/getting-started.html) for pinned versions, custom locations, verifying downloads, and uninstalling.
-
-## Documentation
-
-Full documentation is published with GitHub Pages:
-
-https://octanima-labs.github.io/aplet/
-
-Build it locally with:
-
-```bash
-hatch run docs:build
-```
-
-Important local pages:
-
-- Terminal UI: `docs/tui.md`
-- Inventory format: `docs/inventory.md`
-- Configuration: `docs/configuration.md`
-- Custom installers: `docs/custom-installers.md`
-- Package-manager notes: `docs/package-managers.md`
-- Taxonomy guide: `docs/taxonomies.md`
-- Python API: `docs/api.md`
+See [Getting Started](https://octanima-labs.github.io/aplet/getting-started.html) for pinned versions, custom locations, verifying downloads, and uninstalling. For further information read the [documentation](https://octanima-labs.github.io/aplet/).
 
 ## Supported Managers
 
@@ -124,12 +102,13 @@ Open the terminal UI to browse, search, install, uninstall, and switch app versi
 aplet
 ```
 
-List installed apps, or every app in the inventory:
+List installed apps, or every app in the inventory, and the versions installed on this host:
 
 ```bash
 aplet inv
 aplet inv list --all
 aplet inv list --all --all-methods --icons
+aplet inv list -V
 aplet inv list --json
 ```
 
@@ -180,6 +159,22 @@ apps:
 See `docs/inventory.md` and `docs/taxonomies.md` for the full format and classification guidance.
 
 ## Development
+
+Build it locally with:
+
+```bash
+hatch run docs:build
+```
+
+Important local pages:
+
+- Terminal UI: `docs/tui.md`
+- Inventory format: `docs/inventory.md`
+- Configuration: `docs/configuration.md`
+- Custom installers: `docs/custom-installers.md`
+- Package-manager notes: `docs/package-managers.md`
+- Taxonomy guide: `docs/taxonomies.md`
+- Python API: `docs/api.md`
 
 Run syntax checks and tests:
 

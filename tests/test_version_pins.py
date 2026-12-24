@@ -146,7 +146,7 @@ class TestDetailView:
         app = modules.inventory.AppInventory().parse_app_item('nodejs', {'versions': ['lts', '22', '20'], 'default_version': 'lts'})
 
         assert app.versions_label() == 'lts (default), 22, 20 (pinned)'
-        assert '  versions      lts (default), 22, 20 (pinned)' in details(modules, app)
+        assert '  versions            lts (default), 22, 20 (pinned)' in details(modules, app)
 
     def test_pinned_undeclared_version_comes_last(self, modules):
         pin(modules, httpie='3.2.4')

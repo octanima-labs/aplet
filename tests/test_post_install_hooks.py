@@ -211,11 +211,11 @@ class TestListing:
         app.add_manager_post_install('gitnest', script(modules, 'linux'))
         app.add_manager_post_install('gitnest', script(modules, 'win'))
 
-        assert '  post_install  linux, gitnest/linux, gitnest/win\n' in details(modules, app)
+        assert '  post_install        linux, gitnest/linux, gitnest/win\n' in details(modules, app)
 
     def test_details_show_none_without_hooks(self, modules, monkeypatch):
 
-        assert '  post_install  none\n' in details(modules, modules.inventory.App('demo'))
+        assert '  post_install        none\n' in details(modules, modules.inventory.App('demo'))
 
 
 class TestBundledInventories:

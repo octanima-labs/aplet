@@ -585,6 +585,225 @@ class TestUninstall:
         assert gitnest.commands('uninstall') == []
 
 
+FD = 'github/sharkdp/fd'
+FD_ENTRY = {'candidate': FD, 'asset': '.tar.gz', 'asset_name': ['musl'], 'links': ['fd:fd']}
+
+
+class VersionedGitnest:
+    """gitnest 0.7.0 for one repository whose installed tags change as the real CLI changes them.
+
+    ``tags`` maps each installed tag to ``{'active': bool, 'kind': str}``, in
+    install order. Like gitnest: ``switch`` activates an installed tag;
+    ``install --update -D`` installs a tag beside the others and activates it
+    when links are given; a plain ``install -D`` refuses an installed tag, and
+    a launcher another version holds; ``uninstall --tag`` removes one tag and
+    promotes the newest remaining one when it was active; ``uninstall -y``
+    removes every tag. ``fail`` names verbs that exit 1.
+    """
+
+    def __init__(self, repo_key=FD, latest='v10.5.2'):
+        self.provider, *owner, self.repo = repo_key.split('/')
+        self.owner = '/'.join(owner)
+        self.repo_key = repo_key
+        self.latest = latest
+        self.tags: dict[str, dict] = {}
+        self.calls: list[list[str]] = []
+        self.fail: set[str] = set()
+        self.ignore_switch = False
+
+    def destination(self, tag):
+        return f'/home/u/.gitnest/{self.repo_key}/{tag}'
+
+    def add(self, tag, active=False, kind='archive'):
+        if active:
+            for state in self.tags.values():
+                state['active'] = False
+        self.tags[tag] = {'active': active, 'kind': kind}
+        return self
+
+    def commands(self, verb):
+        return [call for call in self.calls if call and call[0] == verb]
+
+    def downloads(self):
+        return [call for call in self.calls if call[0] == 'install' and '-D' in call]
+
+    def active(self):
+        return [tag for tag, state in self.tags.items() if state['active']]
+
+    def _answer(self, document=None, returncode=0):
+        return SimpleNamespace(returncode=returncode, stdout='' if document is None else yaml.safe_dump(document), stderr='')
+
+    def __call__(self, cmd, **kwargs):
+        args = [arg for arg in cmd[1:] if arg not in ('--yaml', '-q')]
+        self.calls.append(args)
+        verb = args[0]
+        if verb in self.fail:
+            return self._answer(returncode=1)
+        if args[:2] == ['list', '--installed']:
+            return self._answer(list_document(*(
+                (self.provider, self.owner, self.repo, tag,
+                 {'kind': state['kind'], 'active': state['active'], 'destination': self.destination(tag)})
+                for tag, state in self.tags.items()
+            )))
+        if args[:2] == ['release', 'latest']:
+            return self._answer([{'tag_name': self.latest, 'classification': 'stable'}])
+        if verb == 'switch':
+            tag = args[2]
+            if tag not in self.tags:
+                return self._answer(returncode=1)
+            if not self.ignore_switch:
+                self.add(tag, active=True, kind=self.tags[tag]['kind'])
+            return self._answer({'tag': tag})
+        if verb == 'uninstall' and '--tag' in args:
+            tag = args[args.index('--tag') + 1]
+            was_active = self.tags.pop(tag)['active']
+            if was_active and self.tags:
+                self.tags[list(self.tags)[-1]]['active'] = True
+            return self._answer(uninstall_document(self.repo_key, removed_version('x', tag)))
+        if verb == 'uninstall':
+            removed = [removed_version('x', tag) for tag in self.tags]
+            self.tags.clear()
+            return self._answer(uninstall_document(self.repo_key, *removed))
+        if verb == 'install':
+            target = args[args.index('-D') + 1]
+            rest = target.split('/-', 1)[1].strip('/').split('/') if '/-' in target else []
+            tag = rest[0] if rest and rest[0] and not rest[0].startswith(('.', '*')) else self.latest
+            links = '-l' in args
+            if tag in self.tags:
+                return self._answer(returncode=1)
+            if '--update' in args:
+                self.add(tag, active=links)
+                return self._answer({'update': {'install': {'destination': self.destination(tag), 'kind': 'archive'}}})
+            if links and self.active():
+                return self._answer(returncode=1)
+            self.add(tag, active=links)
+            return self._answer(install_document(self.destination(tag)))
+        raise AssertionError(f'unexpected gitnest call: {args}')
+
+
+@pytest.fixture
+def versions(modules, monkeypatch):
+    """Route every gitnest call to a :class:`VersionedGitnest` for sharkdp/fd."""
+    managers = modules.managers
+    managers.Gitnest._status = managers.GitnestStatus(path=GITNEST_PATH, version='0.7.0', schema=2)
+    managers.Gitnest._records = None
+    fake = VersionedGitnest()
+    monkeypatch.setattr(managers.ut.Shell, 'run_args', staticmethod(fake))
+    return fake
+
+
+class TestVersions:
+    """``install_target`` acts on the installed versions instead of installing over them."""
+
+    def install(self, modules, entry=FD_ENTRY, **options):
+        return modules.managers.Gitnest.install_target(entry, 'fd', **options)
+
+    def test_switches_in_place(self, modules):
+        assert modules.managers.Gitnest.SWITCH_IN_PLACE is True
+
+    def test_inactive_tag_is_switched_to_without_a_download(self, modules, versions):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+
+        result = self.install(modules, version='v10.1.0', replace=True)
+
+        assert versions.commands('switch') == [['switch', FD, 'v10.1.0', '-l', 'fd:fd']]
+        assert versions.downloads() == []
+        assert versions.active() == ['v10.1.0'] and set(versions.tags) == {'v10.1.0', 'v10.2.0'}
+        assert result.destination == Path(versions.destination('v10.1.0'))
+
+    def test_missing_tag_is_installed_beside_the_others(self, modules, versions):
+        versions.add('v10.2.0', active=True)
+
+        self.install(modules, version='v10.1.0', replace=True)
+
+        assert versions.downloads() == [[
+            'install', '--update', '-D', f'{FD}/-/v10.1.0/.tar.gz', '--asset-name', 'musl', '-l', 'fd:fd',
+        ]]
+        assert versions.active() == ['v10.1.0'] and 'v10.2.0' in versions.tags
+
+    def test_forced_reinstall_of_the_active_tag_keeps_the_others(self, modules, versions):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+
+        self.install(modules, version='v10.2.0', force=True)
+
+        assert versions.commands('uninstall') == [['uninstall', FD, '--tag', 'v10.2.0', '-y']]
+        assert versions.downloads()[0][:4] == ['install', '--update', '-D', f'{FD}/-/v10.2.0/.tar.gz']
+        assert versions.active() == ['v10.2.0'] and 'v10.1.0' in versions.tags
+
+    def test_forced_reinstall_of_the_only_tag(self, modules, versions):
+        versions.add('v10.2.0', active=True)
+
+        self.install(modules, version='v10.2.0', force=True)
+
+        assert versions.commands('uninstall') == [['uninstall', FD, '--tag', 'v10.2.0', '-y']]
+        assert versions.downloads()[0][:3] == ['install', '-D', f'{FD}/-/v10.2.0/.tar.gz']
+        assert versions.active() == ['v10.2.0']
+
+    def test_active_tag_without_force_changes_nothing(self, modules, versions):
+        versions.add('v10.2.0', active=True)
+
+        result = self.install(modules, version='v10.2.0', replace=True)
+
+        assert [call[0] for call in versions.calls] == ['list']
+        assert result.destination == Path(versions.destination('v10.2.0'))
+
+    def test_inactive_tag_of_an_entry_without_links_is_left_as_is(self, modules, versions):
+        versions.add('v1').add('v2')
+
+        self.install(modules, {'candidate': FD}, version='v1', replace=True)
+
+        assert versions.commands('switch') == [] and versions.downloads() == []
+
+    def test_latest_is_resolved_when_versions_are_installed(self, modules, versions):
+        versions.add('v10.1.0', active=True)
+
+        self.install(modules, force=True)
+
+        assert versions.commands('release') == [['release', 'latest', f'{FD}/-']]
+        assert versions.downloads()[0][:4] == ['install', '--update', '-D', f'{FD}/-/v10.5.2/.tar.gz']
+        assert versions.active() == ['v10.5.2']
+
+    def test_forced_latest_that_is_active_is_reinstalled(self, modules, versions):
+        versions.add('v10.1.0').add('v10.5.2', active=True)
+
+        self.install(modules, force=True)
+
+        assert versions.commands('uninstall') == [['uninstall', FD, '--tag', 'v10.5.2', '-y']]
+        assert versions.active() == ['v10.5.2'] and 'v10.1.0' in versions.tags
+
+    def test_first_install_needs_no_lookup(self, modules, versions):
+        self.install(modules)
+
+        assert versions.commands('release') == []
+        assert versions.downloads() == [['install', '-D', f'{FD}/-/.tar.gz', '--asset-name', 'musl', '-l', 'fd:fd']]
+
+    def test_versions_that_cannot_switch_are_removed_first(self, modules, versions):
+        versions.add('v1.1.0', active=True, kind='system_package')
+
+        self.install(modules, version='v1.2.0', replace=True)
+
+        assert versions.commands('uninstall') == [['uninstall', FD, '-y']]
+        assert versions.downloads()[0][:3] == ['install', '-D', f'{FD}/-/v1.2.0/.tar.gz']
+        assert list(versions.tags) == ['v1.2.0']
+
+    def test_failed_switch_is_reported_and_changes_nothing_else(self, modules, versions):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+        versions.fail.add('switch')
+
+        with pytest.raises(modules.utils.CommandError):
+            self.install(modules, version='v10.1.0', replace=True)
+
+        assert versions.downloads() == [] and versions.commands('uninstall') == []
+        assert versions.active() == ['v10.2.0']
+
+    def test_tag_that_gitnest_does_not_show_active_fails(self, modules, versions):
+        versions.add('v10.1.0').add('v10.2.0', active=True)
+        versions.ignore_switch = True
+
+        with pytest.raises(modules.managers.ManagerError, match="v10.1.0 as active"):
+            self.install(modules, version='v10.1.0', replace=True)
+
+
 @pytest.mark.host('Linux')
 class TestInfo:
     def test_unsupported_gitnest_is_listed_with_its_reason(self, modules, monkeypatch):
@@ -656,7 +875,7 @@ class TestBundledInventory:
         }
         assert all(entry.get('links') for entry in entries.values())
         assert {name: entry['links'] for name, entry in entries.items()} == {
-            'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd'],
+            'joplin': ['joplin'], 'opencode': ['opencode'], 'ripgrep': ['rg'], 'fd': ['fd:fd'],
             'bat': ['bat'], 'lazygit': ['lazygit'], 'fzf': ['fzf'], 'github-cli': ['gh'], 'rscode': ['rscode'],
             'obsidian': ['obsidian'], 'orca-ide': ['orca-ide'], 'artcraft-launcher': ['artcraft-launcher'],
         }
@@ -675,7 +894,7 @@ class TestBundledInventory:
         assert {'apt', 'pacman', 'dnf', 'zypper', 'brew', 'winget'} <= set(api.get_app('neovim').managers)
 
         assert {'brew', 'gitnest'} <= set(api.get_app('joplin').managers)
-        assert list(api.get_app('uv').managers) == ['apk', 'pipx', 'brew', 'winget']
+        assert list(api.get_app('uv').managers) == ['apk', 'pacman', 'pipx', 'brew', 'winget']
         assert 'apt' not in api.get_app('lazygit').managers
         assert {'pacman', 'dnf', 'zypper', 'brew', 'winget', 'gitnest'} <= set(api.get_app('lazygit').managers)
 
@@ -955,3 +1174,36 @@ class TestBatchScripts:
         )
 
         assert managers.Gitnest.status().path == '/usr/local/bin/gitnest'
+
+
+class TestInstalledVersions:
+    def test_every_installed_tag_with_the_active_one_first(self, modules, gitnest):
+        gitnest.records = list_document(
+            ('github', 'nodejs', 'node', 'v18.20.4', {'install_id': 'a1', 'kind': 'archive'}),
+            ('github', 'nodejs', 'node', 'v20.18.1', {'install_id': 'a2', 'kind': 'archive', 'active': True}),
+        )
+        InstalledVersion = modules.versions.InstalledVersion
+
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/nodejs/node'}, 'nodejs') == [
+            InstalledVersion('gitnest', 'github/nodejs/node', 'v20.18.1', active=True),
+            InstalledVersion('gitnest', 'github/nodejs/node', 'v18.20.4', active=False),
+        ]
+        assert len(gitnest.commands('list')) == 1
+
+    def test_only_inactive_versions(self, modules, gitnest):
+        gitnest.records = list_document(('github', 'o', 'tool', 'v1.0.0', {'install_id': 'a1', 'kind': 'archive'}))
+
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool') == [
+            modules.versions.InstalledVersion('gitnest', 'github/o/tool', 'v1.0.0', active=False),
+        ]
+
+    def test_not_installed(self, modules, gitnest):
+        assert modules.managers.Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool') == []
+
+    def test_install_check_and_versions_share_one_list(self, modules, gitnest):
+        gitnest.records = list_document(('github', 'o', 'tool', 'v1', {'install_id': 'a1', 'kind': 'archive', 'active': True}))
+        Gitnest = modules.managers.Gitnest
+
+        assert Gitnest.is_installed_target({'candidate': 'github/o/tool'}, 'tool') is True
+        assert Gitnest.installed_versions({'candidate': 'github/o/tool'}, 'tool')[0].version == 'v1'
+        assert len(gitnest.commands('list')) == 1

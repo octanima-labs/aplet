@@ -28,3 +28,4 @@ Notes:
 - Manager-backed probes require a matching entry under `managers`.
 - Command probes currently support only `cmd` actions, in list or string form, with the same semantics as installers (see [](custom-installers.md)).
 - A probe succeeds only when every command succeeds. If a probe succeeds, Aplet treats the app as installed.
+- Probes only tell whether the app is installed. To report which version is installed, declare [`version_check`](inventory.md#app-fields) instead; Aplet reads the version from its output.

@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 project = 'Aplet'
 author = 'octanima-labs'
 copyright = '2026, octanima-labs'
-release = '0.1.0'
+release = '0.2.0'
 
 extensions = [
     'myst_parser',

@@ -57,6 +57,7 @@ candidate: code
 category: [development, editors]
 tags: [gui, editor]
 commands: code
+version_check: code --version
 """,
         'inventory.html#app-fields',
     ),
@@ -156,4 +157,12 @@ FIELDS = {
     'provides': FieldHelp('Provides', 'npm', 'Package managers this app installs, besides the one named like it.'),
     'commands': FieldHelp('Commands', 'code', 'Executables it puts on the PATH, when they differ from the app name.'),
     'preference': FieldHelp('Method preference', 'snap, linux', 'Install methods to try first, for this app only.'),
+    'version_check': FieldHelp(
+        'Version command', 'code --version',
+        'Read-only command that prints the installed version, when no package manager reports it.',
+    ),
+    'version_check_pattern': FieldHelp(
+        'Version pattern', r'Release (?P<version>\S+)',
+        'Optional regular expression; its version group is the version. Empty: Aplet finds it.',
+    ),
 }

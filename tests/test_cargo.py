@@ -157,13 +157,15 @@ class TestCommands:
 
 class TestDetection:
     def test_list_gives_crate_names_of_every_source(self, modules):
-        assert modules.managers.Cargo.parse_install_list(INSTALL_LIST) == {'bat', 'sd', 'tool', 'local-thing'}
+        assert modules.managers.Cargo.parse_install_list(INSTALL_LIST) == {
+            'bat': '0.24.0', 'sd': '1.0.0', 'tool': '0.1.0', 'local-thing': '0.2.0',
+        }
 
     def test_windows_line_endings(self, modules):
-        assert modules.managers.Cargo.parse_install_list('sd v1.0.0:\r\n    sd.exe\r\n') == {'sd'}
+        assert modules.managers.Cargo.parse_install_list('sd v1.0.0:\r\n    sd.exe\r\n') == {'sd': '1.0.0'}
 
     def test_empty_list_means_no_crates(self, modules):
-        assert modules.managers.Cargo.parse_install_list('') == set()
+        assert modules.managers.Cargo.parse_install_list('') == {}
 
     @pytest.mark.parametrize('output', ['error: something', 'sd 1.0.0:\n    sd\n'])
     def test_unexpected_line_raises(self, modules, output):

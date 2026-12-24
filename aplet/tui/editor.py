@@ -40,7 +40,12 @@ NARROW_FORM = 90
 """Below this width (cells) of the panes, the General form uses one column instead of two."""
 
 # Pairs of the General form, side by side when the panes are wide enough.
-GENERAL_ROWS = (('homepage', 'candidate'), ('category', 'tags'), ('dependencies', 'provides'), ('commands', 'preference'))
+GENERAL_ROWS = (
+    ('homepage', 'candidate'), ('category', 'tags'), ('dependencies', 'provides'), ('commands', 'preference'),
+    ('version_check', 'version_check_pattern'),
+)
+VERSION_CHECK_PATTERN = 'version_check_pattern'
+"""Form-only key of the ``version_check`` pattern; the command field uses the entry key itself."""
 
 
 def highlight_yaml(code: str) -> Text:
@@ -204,10 +209,12 @@ class AppEditorScreen(Screen):
                     )
                     yield Static(FIELDS['inventory'].help, classes='field-help')
         yield self._field('description', data.get('description'), multiline=True)
+        command, pattern = self.draft.version_check_parts()
+        values = {**data, ed.VERSION_CHECK: command, VERSION_CHECK_PATTERN: pattern}
         for row in GENERAL_ROWS:
             with Horizontal(classes='form-row'):
                 for key in row:
-                    yield self._field(key, data.get(key))
+                    yield self._field(key, values.get(key))
 
     @staticmethod
     def _field(key: str, value, *, multiline: bool = False) -> FormField:
@@ -271,9 +278,15 @@ class AppEditorScreen(Screen):
             return
         if key == 'name':
             self.draft.set_name(value or '')
+        elif key in (ed.VERSION_CHECK, VERSION_CHECK_PATTERN):
+            # The command and the pattern make one entry key: the command alone, or {cmd, pattern}.
+            self.draft.set_version_check(self._form_value(ed.VERSION_CHECK), self._form_value(VERSION_CHECK_PATTERN))
         else:
             self.draft.set_field(key, value)
         self.refresh_errors()
+
+    def _form_value(self, key: str) -> str:
+        return self.query_one(f'#field-{key}', FormField).value()
 
     def versions_changed(self, rows) -> None:
         if not self.ready:
@@ -303,8 +316,15 @@ class AppEditorScreen(Screen):
     def refresh_errors(self) -> None:
         """Show every error of the draft next to its field, mark sections, and update Save."""
         draft = self.draft
+        version_check_error = draft.error_for(ed.GENERAL, ed.VERSION_CHECK)
+        on_pattern = version_check_error is not None and "'pattern'" in version_check_error.message
         for form in self.query(FormField):
-            form.show_error(draft.error_for(ed.GENERAL, form.key))
+            if form.key == ed.VERSION_CHECK:
+                form.show_error(None if on_pattern else version_check_error)
+            elif form.key == VERSION_CHECK_PATTERN:
+                form.show_error(version_check_error if on_pattern else None)
+            else:
+                form.show_error(draft.error_for(ed.GENERAL, form.key))
         self.query_one(VersionsTable).show_errors(
             draft.error_for(ed.VERSIONS, 'versions'), draft.error_for(ed.VERSIONS, 'default_version'),
         )

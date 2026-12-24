@@ -22,7 +22,7 @@ from .. import listing
 from .. import utils as ut
 from ..inventory import AppInventory
 from . import model as m
-from .symbols import Symbols
+from ..symbols import Symbols
 from .version_choices import can_switch
 from .widgets import Button
 
@@ -293,7 +293,9 @@ class AppletApp(App):
     #nav { width: 1fr; min-width: 36; max-width: 60; }
     #detail { width: 3fr; }
     #nav-title { width: 1fr; text-style: bold; }
-    #detail-title { width: 1fr; min-width: 6; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-title { width: auto; min-width: 6; max-width: 60%; text-style: bold; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-homepage { width: 1fr; min-width: 0; color: $text-muted; text-wrap: nowrap; text-overflow: ellipsis; }
+    #detail-homepage:hover { color: $accent; }
     #detail-bar Button.action { min-width: 3; width: auto; }
     #detail-bar.-narrow Button.action { padding: 0; }
     Button.icon { min-width: 5; width: auto; }
@@ -335,13 +337,14 @@ class AppletApp(App):
     #detail-body { height: 1fr; }
     #detail-empty { height: 1fr; content-align: center middle; color: $text-muted; }
     #detail-scroll { height: 1fr; padding: 0 2; }
-    #detail-about { height: auto; margin-bottom: 1; }
-    #detail-tags { height: auto; margin-bottom: 1; }
-    DetailSections { height: auto; }
+    #detail-meta { margin-bottom: 1; }
+    #detail-category { text-style: bold; }
+    #detail-description { height: auto; margin-bottom: 1; }
+    .detail-columns { height: auto; }
     .detail-column { width: 1fr; height: auto; }
     .detail-column:first-child { margin-right: 3; }
-    DetailSections.-narrow { layout: vertical; }
-    DetailSections.-narrow > .detail-column:first-child { margin-right: 0; }
+    .detail-columns.-narrow { layout: vertical; }
+    .detail-columns.-narrow > .detail-column:first-child { margin-right: 0; }
     .detail-section { height: auto; margin-bottom: 1; }
     .detail-section-title { width: 1fr; text-style: bold; color: $accent; border-bottom: solid $panel-lighten-2; }
     .detail-section.-warning .detail-section-title { color: $warning; }
@@ -466,6 +469,7 @@ class AppletApp(App):
         self.running = False
         self.backend_lock = threading.Lock()
         self.detecting = False
+        self.versions_pending: set[str] = set()
         self.editable: dict[str, str | None] = {}
         self.help_open = True  # the section help of the app editor and Settings, kept for the session
         self._log_handler: TuiLogHandler | None = None
@@ -554,6 +558,42 @@ class AppletApp(App):
             ]
             orphans = orphan_entries(self.inventory)
         self.call_from_thread(self._apply_redetected, entries, orphans)
+
+    def request_versions(self, name: str) -> None:
+        """Detect the installed versions of ``name`` in the background, once until its entry changes."""
+        if name in self.versions_pending:
+            return
+        entry = self.model.get(name)
+        if entry is None or entry.view is None:
+            return
+        self.versions_pending.add(name)
+        self.detect_versions(name, entry.view)
+
+    @work(thread=True, group='versions')
+    def detect_versions(self, name: str, view) -> None:
+        """Detect the installed versions of ``name`` (whose entry shows ``view``) and post them."""
+        versions: tuple = ()
+        with self.backend_lock:
+            app = self.inventory.get_app(name)
+            if app is not None:
+                try:
+                    versions = tuple(self.inventory.installed_versions(app, installed=view.installed))
+                except Exception as exc:  # the details show "unknown" rather than fail
+                    logger.debug(f"Unable to detect the installed versions of '{name}': {ut.error_text(exc)}")
+        self.call_from_thread(self._apply_versions, name, view, versions)
+
+    def _apply_versions(self, name: str, view, versions: tuple) -> None:
+        """Store ``versions`` in the entry of ``name`` unless it changed meanwhile, and redraw its details."""
+        from .catalog import CatalogScreen
+
+        self.versions_pending.discard(name)
+        entry = self.model.get(name)
+        if entry is None or entry.view is not view:
+            return
+        self.model.update(replace(entry, view=replace(view, installed_versions=versions)))
+        for screen in self.screen_stack:
+            if isinstance(screen, CatalogScreen) and screen.highlighted == name:
+                screen.show_details()
 
     def _apply_redetected(self, entries: list[m.CatalogEntry], orphans: list[m.CatalogEntry]) -> None:
         for name in [name for name, entry in self.model.entries.items() if entry.is_orphan]:

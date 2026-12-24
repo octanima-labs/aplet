@@ -270,6 +270,14 @@ def _add_inventory_target_argument(parser: ArgumentParser) -> None:
     )
 
 
+def _add_no_legend_argument(parser: ArgumentParser) -> None:
+    parser.add_argument(
+        '--no-legend',
+        action='store_true',
+        help='leave out the Legend panel that explains the markers shown (printed only in a terminal)',
+    )
+
+
 def _add_listing_arguments(parser: ArgumentParser) -> None:
     """Add the display options shared by ``inv list`` and ``inv search``."""
     view = parser.add_mutually_exclusive_group()
@@ -284,9 +292,19 @@ def _add_listing_arguments(parser: ArgumentParser) -> None:
         '--details',
         action='store_true',
         help=(
-            'show one block per app: installed state, methods, versions, managers, installers, '
-            'uninstallers, post-install scripts, probes, dependencies, provides, preference, '
+            'show one block per app: installed state, installed versions, methods, versions, managers, '
+            'installers, uninstallers, post-install scripts, probes, dependencies, provides, preference, '
             'category, tags, commands, and source'
+        ),
+    )
+    parser.add_argument(
+        '-V',
+        '--installed-versions',
+        action='store_true',
+        help=(
+            'add the INSTALLED VERSION column: the version found on this host (not the declared '
+            'versions), +N when other managers also have the app, ? when unknown; asks every '
+            'package manager, so it can be slower. With --json, adds installed_versions'
         ),
     )
     parser.add_argument(
@@ -295,10 +313,11 @@ def _add_listing_arguments(parser: ArgumentParser) -> None:
         action='store_true',
         help='add the ICON column',
     )
+    _add_no_legend_argument(parser)
     parser.add_argument(
         '--json',
         action='store_true',
-        help='print the apps as one JSON document; display options do not change it',
+        help='print the apps as one JSON document; display options other than -V do not change it',
     )
 
 
@@ -479,6 +498,8 @@ def cli_parser() -> ArgumentParser:
     inv_list_parser = inv_subparsers.add_parser(
         'list',
         help='list installed apps (all apps with --all)',
+        # '--installed' (a removed option) must not abbreviate '--installed-versions'.
+        allow_abbrev=False,
         description=(
             'List the installed apps: catalog apps detected as installed on this host, '
             'whether or not Aplet installed them. With --all, list every catalog app.\n'
@@ -486,7 +507,8 @@ def cli_parser() -> ArgumentParser:
             'The table shows NAME and METHOD: the method `aplet uninstall` would use '
             'for an installed app (the recorded install method when known), or the '
             'method `aplet install` would use otherwise; `none` when Aplet would use '
-            'none. Custom installers and uninstallers are written x:NAME; a manager '
+            'none. -V/--installed-versions adds the versions found on this host, '
+            'unlike the declared versions of --details. Custom installers and uninstallers are written x:NAME; a manager '
             'Aplet installs first is written +NAME. Apps recorded as installed that '
             'no inventory defines anymore (orphaned apps) are named after the table. '
             'Apps hidden with HIDDEN_APPS (`aplet inv hide`) are left out and counted '
@@ -501,6 +523,7 @@ def cli_parser() -> ArgumentParser:
             '  aplet inventory list --all\n'
             '  aplet inventory list --all --all-methods --icons\n'
             '  aplet inventory list --details\n'
+            '  aplet inventory list -V\n'
             '  aplet inventory list --hidden --all\n'
             '  aplet inventory list --json\n'
             '  aplet inv list --all | cut -f2'
@@ -511,7 +534,7 @@ def cli_parser() -> ArgumentParser:
         '-a',
         '--all',
         action='store_true',
-        help='list every catalog app and add the INSTALLED column (✓)',
+        help='list every catalog app and add the status column (● installed, ○ not installed)',
     )
     inv_list_parser.add_argument(
         '--hidden',
@@ -523,9 +546,11 @@ def cli_parser() -> ArgumentParser:
     inv_search_parser = inv_subparsers.add_parser(
         'search',
         help='search inventory entries',
+        # '--installed' (a removed option) must not abbreviate '--installed-versions'.
+        allow_abbrev=False,
         description=(
             'Search apps by partial name, category path prefix, or tags. Matches are '
-            'shown in the table of `aplet inventory list --all`, with the INSTALLED column.'
+            'shown in the table of `aplet inventory list --all`, with the status column.'
         ),
         epilog=(
             'Examples:\n'
@@ -578,10 +603,12 @@ def cli_parser() -> ArgumentParser:
             'Show one detail block per named app, in the order given. Names match '
             'app names exactly (use `aplet inventory search` for partial matches).\n'
             '\n'
-            'The block has the lines of `aplet inventory list --details` plus `record`: '
-            'what Aplet recorded when it installed the app (method, package, version, '
-            'venv, and the inventory layer it came from), or `none` when Aplet has no '
-            'install record, for example for apps installed outside Aplet. An orphaned '
+            'The block has the lines of `aplet inventory list --details` plus `managed`: '
+            '`yes` and what Aplet recorded when it installed the app (method, package, '
+            'version, venv, and the inventory layer it came from); `no (installed outside '
+            'Aplet)` for an installed app Aplet has no install record of; `no` otherwise. The '
+            '`installed_versions` line that follows lists the versions found on this host '
+            'by every package manager (or the app\'s version_check command). An orphaned '
             'app (recorded as installed but defined by no inventory) gets a short block '
             'with its record.\n'
             '\n'
@@ -598,6 +625,7 @@ def cli_parser() -> ArgumentParser:
     )
     inv_show_parser.add_argument('names', nargs='+', metavar='NAME', help='exact inventory app name(s)')
     inv_show_parser.add_argument('-i', '--icons', action='store_true', help="show each app's icon before its name")
+    _add_no_legend_argument(inv_show_parser)
     inv_show_parser.add_argument(
         '--json',
         action='store_true',
@@ -945,9 +973,21 @@ def _show_listing(
         console.print(listing.table(views, column_names))
     for note in notes:
         console.print(Text(note, style='yellow'))
-    legend = listing.legend(views, None if details else column_names)
+    legend = None if getattr(args, 'no_legend', False) else listing.legend(views, None if details else column_names)
     if legend:
-        console.print(Text(legend, style='dim'))
+        console.print(legend)
+
+
+def _wants_versions(args) -> bool:
+    """Return whether a listing detects installed versions.
+
+    With ``--json``, only ``-V/--installed-versions`` asks for them, so the
+    other display options leave the document unchanged; otherwise
+    ``--details`` asks for them too, for the ``installed_versions`` line.
+    """
+    if getattr(args, 'installed_versions', False):
+        return True
+    return getattr(args, 'details', False) and not getattr(args, 'json', False)
 
 
 def _handle_list(args) -> int:
@@ -960,9 +1000,12 @@ def _handle_list(args) -> int:
     hidden = getattr(args, 'hidden', False)
     as_json = getattr(args, 'json', False)
     icons = getattr(args, 'icons', False) and not as_json
+    versions = _wants_versions(args)
     with _busy('Checking installed apps…'):
-        INVENTORY.prefetch_install_state(INVENTORY.apps)
-        views = listing.build_views(INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None)
+        INVENTORY.prefetch_install_state(INVENTORY.apps, versions=versions)
+        views = listing.build_views(
+            INVENTORY, INVENTORY.apps, icon_resolver=ut.IconResolver() if icons else None, versions=versions,
+        )
     catalog_size = sum((view.hidden_by is not None) == hidden for view in views)
     if not all_apps:
         views = [view for view in views if view.installed]
@@ -981,7 +1024,8 @@ def _handle_list(args) -> int:
             shown=len(views) + len(orphans), installed=installed, all_apps=all_apps, hidden=hidden,
         )
     column_names = listing.columns(
-        installed=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False), hidden=hidden,
+        status=all_apps, icons=icons, all_methods=getattr(args, 'all_methods', False), hidden=hidden,
+        versions=getattr(args, 'installed_versions', False),
     )
     changed = [review.name for review in INVENTORY.override_reviews() if review.changed]
     _show_listing(
@@ -992,7 +1036,7 @@ def _handle_list(args) -> int:
 
 
 def _handle_search(args) -> int:
-    """Show ``aplet inv search``: the matching apps, with the INSTALLED column."""
+    """Show ``aplet inv search``: the matching apps, with the status column."""
     command = 'inventory search'
     if args.name is None and args.category is None and args.tags is None:
         return _listing_error(args, command, 'Specify at least one search filter with --name, --category, or --tags')
@@ -1001,15 +1045,18 @@ def _handle_search(args) -> int:
     except (TypeError, ValueError) as exc:
         return _listing_error(args, command, ut.error_text(exc))
     icons = args.icons and not args.json
+    versions = _wants_versions(args)
     with _busy('Checking installed apps…'):
-        INVENTORY.prefetch_install_state(matches)
-        views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None)
+        INVENTORY.prefetch_install_state(matches, versions=versions)
+        views = listing.build_views(INVENTORY, matches, icon_resolver=ut.IconResolver() if icons else None, versions=versions)
     views = [view for view in views if view.hidden_by is None]
     if args.json:
         jsonout.emit(jsonout.envelope(command, 'completed', listing.to_json(views)))
         return 0
     header = listing.search_header(shown=len(views), installed=sum(view.installed for view in views))
-    column_names = listing.columns(installed=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags)
+    column_names = listing.columns(
+        status=True, icons=icons, all_methods=args.all_methods, tags=args.show_tags, versions=args.installed_versions,
+    )
     _show_listing(args, views, [], header=header, column_names=column_names)
     return 0
 
@@ -1028,7 +1075,7 @@ def _show_suggestions(name: str) -> list[str]:
 
 
 def _handle_show(args) -> int:
-    """Show ``aplet inv show``: one detail block, with the ``record`` line, per named app.
+    """Show ``aplet inv show``: one detail block, with the ``managed`` line, per named app.
 
     Names match exactly and are shown in the order given, each once. A name
     that only an orphaned install record carries gets an orphan block. Unknown
@@ -1042,11 +1089,11 @@ def _handle_show(args) -> int:
     items: list = []
     missing: dict[str, list[str]] = {}
     with _busy('Checking installed apps…'):
-        INVENTORY.prefetch_install_state([app for app in map(INVENTORY.get_app, names) if app is not None])
+        INVENTORY.prefetch_install_state([app for app in map(INVENTORY.get_app, names) if app is not None], versions=True)
         for name in names:
             app = INVENTORY.get_app(name)
             if app is not None:
-                items.append(listing.build_view(INVENTORY, app, icon_resolver=resolver))
+                items.append(listing.build_view(INVENTORY, app, icon_resolver=resolver, versions=True))
             elif name in orphan_records:
                 items.append(listing.build_orphans([orphan_records[name]], INVENTORY.excluded_by)[0])
             else:
@@ -1057,14 +1104,14 @@ def _handle_show(args) -> int:
         status = 'failed' if missing else 'completed'
         jsonout.emit(jsonout.envelope('inventory show', status, listing.show_json(views, orphans, missing)))
     else:
-        _print_show_blocks(items, views)
+        _print_show_blocks(items, views, legend=not args.no_legend)
     for name, suggestions in missing.items():
         logger.error(_unknown_app_message(name, suggestions))
     return 1 if missing else 0
 
 
-def _print_show_blocks(items: list, views: list) -> None:
-    """Print the ``inv show`` blocks: with Rich and the legend in a terminal, plain text otherwise."""
+def _print_show_blocks(items: list, views: list, *, legend: bool = True) -> None:
+    """Print the ``inv show`` blocks: with Rich and (with ``legend``) the legend in a terminal, plain text otherwise."""
     blocks = [
         listing.detail_block(item, record=True) if isinstance(item, listing.AppView) else listing.orphan_block(item)
         for item in items
@@ -1079,9 +1126,9 @@ def _print_show_blocks(items: list, views: list) -> None:
         if index:
             console.print()
         console.print(block)
-    legend = listing.legend(views)
-    if legend:
-        console.print(Text(legend, style='dim'))
+    panel = listing.legend(views) if legend else None
+    if panel:
+        console.print(panel)
 
 
 def _unknown_app_message(name: str, suggestions: list[str]) -> str:

@@ -42,9 +42,37 @@ class TestPacman:
     def test_parse_names_and_provides_without_versions(self, modules):
         names = modules.managers.Pacman.parse_query_info(PACMAN_QI)
 
-        assert {'bash', 'sh', 'docker', 'at-spi2-core', 'atk', 'libatk-1.0.so'} <= names
+        assert {'bash', 'sh', 'docker', 'at-spi2-core', 'atk', 'libatk-1.0.so'} <= names.keys()
         assert 'None' not in names
         assert 'readline' not in names
+
+    def test_parse_keeps_versions_and_gives_provided_names_the_provider_version(self, modules):
+        names = modules.managers.Pacman.parse_query_info(PACMAN_QI)
+
+        assert names['bash'] == '5.3.20-1'
+        assert names['docker'] == '1:28.0-1'
+        assert names['sh'] == '5.3.20-1'
+        assert names['at-spi2-core'] is None
+        assert names['atk'] is None
+
+    def test_installed_versions_per_package(self, modules, monkeypatch):
+        _shell(monkeypatch, modules, {'LC_ALL=C pacman -Qi': PACMAN_QI})
+        Pacman = modules.managers.Pacman
+        InstalledVersion = modules.versions.InstalledVersion
+
+        assert Pacman.installed_versions({}, 'docker bash') == [
+            InstalledVersion('pacman', 'docker', '1:28.0-1'), InstalledVersion('pacman', 'bash', '5.3.20-1'),
+        ]
+        assert Pacman.installed_versions({}, 'steam') == []
+        assert modules.managers.Yay.installed_versions({}, 'bash') == [InstalledVersion('yay', 'bash', '5.3.20-1')]
+
+    @pytest.mark.host('Linux')
+    def test_version_asked_per_package_when_the_list_is_unreadable(self, modules, monkeypatch):
+        _shell(monkeypatch, modules, {'LC_ALL=C pacman -Qi': ('', 1), 'pacman -Q bash': 'bash 5.3.20-1\n'})
+
+        assert modules.managers.Pacman.installed_versions({}, 'bash') == [
+            modules.versions.InstalledVersion('pacman', 'bash', '5.3.20-1'),
+        ]
 
     def test_empty_output_is_an_error(self, modules):
         with pytest.raises(ValueError):
@@ -86,15 +114,24 @@ class TestPacman:
 
 class TestApt:
     OUTPUT = (
-        'htop\thtop\tinstall ok installed\n'
-        'libc6\tlibc6:amd64\tinstall ok installed\n'
-        'old\told\tdeinstall ok config-files\n'
+        'htop\thtop\tinstall ok installed\t3.3.0-4\n'
+        'libc6\tlibc6:amd64\tinstall ok installed\t2.39-0ubuntu8\n'
+        'old\told\tdeinstall ok config-files\t1.0\n'
     )
 
     def test_parse_keeps_installed_packages_with_both_names(self, modules):
         names = modules.managers.Apt.parse_dpkg_query(self.OUTPUT)
 
-        assert names == {'htop', 'libc6', 'libc6:amd64'}
+        assert names == {'htop': '3.3.0-4', 'libc6': '2.39-0ubuntu8', 'libc6:amd64': '2.39-0ubuntu8'}
+
+    def test_installed_versions_of_several_packages(self, modules, monkeypatch):
+        _shell(monkeypatch, modules, {'dpkg-query -W -f=': self.OUTPUT})
+        InstalledVersion = modules.versions.InstalledVersion
+
+        assert modules.managers.Apt.installed_versions({}, 'htop libc6') == [
+            InstalledVersion('apt', 'htop', '3.3.0-4'), InstalledVersion('apt', 'libc6', '2.39-0ubuntu8'),
+        ]
+        assert modules.managers.Apt.installed_versions({}, 'htop old') == []
 
     def test_detection_uses_one_query(self, modules, monkeypatch):
         calls = _shell(monkeypatch, modules, {'dpkg-query -W -f=': self.OUTPUT})
@@ -106,20 +143,23 @@ class TestApt:
 
 class TestRpm:
     def test_detection_uses_one_query(self, modules, monkeypatch):
-        calls = _shell(monkeypatch, modules, {"rpm -qa --qf": 'git\ntmux\n'})
+        calls = _shell(monkeypatch, modules, {"rpm -qa --qf": 'git\t2.47.1-1.fc41\ntmux\t3.5a-2.fc41\n'})
         Dnf = modules.managers.Dnf
 
         assert [Dnf.is_installed_target({}, name) for name in ('git', 'tmux', 'steam')] == [True, True, False]
-        assert calls == ["rpm -qa --qf '%{NAME}\\n'"]
+        assert Dnf.installed_versions({}, 'git') == [modules.versions.InstalledVersion('dnf', 'git', '2.47.1-1.fc41')]
+        assert calls == ["rpm -qa --qf '%{NAME}\\t%{VERSION}-%{RELEASE}\\n'"]
 
 
 class TestBrew:
     OUTPUT = json.dumps({
         'formulae': [
-            {'name': 'python@3.13', 'full_name': 'python@3.13', 'aliases': ['python3'], 'oldnames': []},
-            {'name': 'opencode', 'full_name': 'anomalyco/tap/opencode', 'aliases': [], 'oldnames': ['oc']},
+            {'name': 'python@3.13', 'full_name': 'python@3.13', 'aliases': ['python3'], 'oldnames': [],
+             'linked_keg': '3.13.1', 'installed': [{'version': '3.13.0'}, {'version': '3.13.1'}]},
+            {'name': 'opencode', 'full_name': 'anomalyco/tap/opencode', 'aliases': [], 'oldnames': ['oc'],
+             'linked_keg': None, 'installed': [{'version': '0.3.1'}, {'version': '0.4.0_1'}]},
         ],
-        'casks': [{'token': 'joplin', 'full_token': 'joplin', 'old_tokens': ['joplin-app']}],
+        'casks': [{'token': 'joplin', 'full_token': 'joplin', 'old_tokens': ['joplin-app'], 'installed': '3.1.24'}],
     })
 
     def test_parse_and_match_formulae_and_casks(self, modules):
@@ -138,15 +178,27 @@ class TestBrew:
         with pytest.raises(ValueError):
             modules.managers.Brew.parse_info_json('Error: not json')
 
+    def test_versions_of_formulae_and_casks(self, modules):
+        Brew = modules.managers.Brew
+        InstalledVersion = modules.versions.InstalledVersion
+        packages = Brew.parse_info_json(self.OUTPUT)
+
+        assert Brew.installed_versions_in(packages, {}, 'python3') == [InstalledVersion('brew', 'python3', '3.13.1')]
+        assert Brew.installed_versions_in(packages, {}, 'oc') == [InstalledVersion('brew', 'oc', '0.4.0_1')]
+        assert Brew.installed_versions_in(packages, {}, '--cask joplin') == [InstalledVersion('brew', 'joplin', '3.1.24')]
+        assert Brew.installed_versions_in(packages, {}, 'joplin') == []
+
 
 class TestChoco:
     def test_parse_and_match_case_insensitively(self, modules):
         Choco = modules.managers.Choco
         packages = Choco.parse_limit_output('Git|2.47.1\nnodejs|22.0.0\nChocolatey v2.3.0\n')
 
-        assert packages == {'git', 'nodejs'}
+        assert packages == {'git': '2.47.1', 'nodejs': '22.0.0'}
         assert Choco.installed_in(packages, {}, 'GIT') is True
         assert Choco.installed_in(packages, {}, 'firefox') is False
+        assert Choco.installed_versions_in(packages, {}, 'GIT') == [modules.versions.InstalledVersion('choco', 'GIT', '2.47.1')]
+        assert Choco.installed_versions_in(packages, {}, 'firefox') == []
 
 
 class TestScoop:
@@ -164,6 +216,15 @@ class TestScoop:
         assert Scoop.installed_in(packages, {}, 'main/sublime-text') is False
         assert Scoop.installed_in(packages, {}, 'Git') is True
 
+    def test_versions_with_optional_bucket(self, modules):
+        Scoop = modules.managers.Scoop
+        packages = Scoop.parse_export(self.OUTPUT)
+
+        assert Scoop.installed_versions_in(packages, {}, 'extras/sublime-text') == [
+            modules.versions.InstalledVersion('scoop', 'extras/sublime-text', '4'),
+        ]
+        assert Scoop.installed_versions_in(packages, {}, 'main/sublime-text') == []
+
     def test_text_output_of_old_scoop_is_an_error(self, modules):
         with pytest.raises(ValueError):
             modules.managers.Scoop.parse_export('git (v:2.47) [main]')
@@ -174,15 +235,15 @@ class TestSnap:
         Snap = modules.managers.Snap
         output = 'Name    Version  Rev   Tracking       Publisher  Notes\ncore22  2024     1380  latest/stable  canonical  base\nhtop    3.3      4000  latest/stable  maxiberta  -\n'
 
-        assert Snap.parse_list(output) == {'core22', 'htop'}
-        assert Snap.parse_list('') == set()
+        assert Snap.parse_list(output) == {'core22': '2024', 'htop': '3.3'}
+        assert Snap.parse_list('') == {}
 
 
 class TestFlatpak:
     def test_user_and_system_installations_are_listed_separately_once(self, modules, monkeypatch):
         calls = _shell(monkeypatch, modules, {
-            'flatpak list --app --user': 'Application\norg.user.App\n',
-            'flatpak list --app --system': 'Application\norg.system.App\n',
+            'flatpak list --app --user': 'Application\tVersion\norg.user.App\t1.2.0\n',
+            'flatpak list --app --system': 'org.system.App\t\n',
         })
         Flatpak = modules.managers.Flatpak
 
@@ -190,28 +251,39 @@ class TestFlatpak:
         assert Flatpak.is_installed_target({}, 'org.system.App') is True
         assert Flatpak.is_installed_target({}, 'org.user.App') is False
         assert Flatpak.is_installed_target({'user': True}, 'org.other.App') is False
+        assert Flatpak.installed_versions({'user': True}, 'org.user.App') == [
+            modules.versions.InstalledVersion('flatpak', 'org.user.App', '1.2.0'),
+        ]
+        assert Flatpak.installed_versions({}, 'org.system.App') == [
+            modules.versions.InstalledVersion('flatpak', 'org.system.App', None),
+        ]
         assert len(calls) == 2
 
 
 class TestNpm:
     def test_scoped_package_from_one_list(self, modules, monkeypatch):
-        calls = _shell(monkeypatch, modules, {'npm ls -g': json.dumps({'dependencies': {'@fission-ai/openspec': {}, 'eslint': {}}})})
+        calls = _shell(monkeypatch, modules, {'npm ls -g': json.dumps({'dependencies': {'@fission-ai/openspec': {'version': '1.2.0'}, 'eslint': {}}})})
         Npm = modules.managers.Npm
 
         assert Npm.is_installed_target({}, '@fission-ai/openspec') is True
         assert Npm.is_installed_target({}, 'eslint@9') is True
         assert Npm.is_installed_target({}, 'prettier') is False
+        assert Npm.installed_versions({}, '@fission-ai/openspec@1') == [
+            modules.versions.InstalledVersion('npm', '@fission-ai/openspec', '1.2.0'),
+        ]
+        assert Npm.installed_versions({}, 'eslint') == [modules.versions.InstalledVersion('npm', 'eslint', None)]
         assert len(calls) == 1
 
 
 class TestPip:
     def test_names_are_normalized(self, modules):
         Pip = modules.managers.Pip
-        packages = Pip.parse_list_json(json.dumps([{'name': 'PyYAML'}, {'name': 'typing_extensions'}]))
+        packages = Pip.parse_list_json(json.dumps([{'name': 'PyYAML', 'version': '6.0.2'}, {'name': 'typing_extensions'}]))
 
         assert Pip.installed_in(packages, {}, 'pyyaml') is True
         assert Pip.installed_in(packages, {}, 'typing-extensions>=4') is True
         assert Pip.installed_in(packages, {}, 'rich') is False
+        assert Pip.installed_versions_in(packages, {}, 'PyYAML>=6') == [modules.versions.InstalledVersion('pip', 'PyYAML', '6.0.2')]
 
     def test_each_virtual_environment_is_listed_once(self, modules, monkeypatch, fake_platform):
         fake_platform('Linux')
@@ -437,3 +509,13 @@ class TestDetectionCache:
 
         assert len(calls) == 2
         assert managers.Gitnest._records is None
+
+
+class TestPipx:
+    def test_versions_from_the_short_list(self, modules, monkeypatch):
+        _shell(monkeypatch, modules, {'pipx list --short': 'httpie 3.2.4\nruff 0.8.1\n'})
+        Pipx = modules.managers.Pipx
+
+        assert Pipx.read_installed() == {'httpie': '3.2.4', 'ruff': '0.8.1'}
+        assert Pipx.installed_versions({}, 'httpie') == [modules.versions.InstalledVersion('pipx', 'httpie', '3.2.4')]
+        assert Pipx.installed_versions({}, 'black') == []

@@ -1,11 +1,12 @@
 """The detail panel of the catalog: the highlighted app's fields, grouped by kind.
 
-The panel shows the app's description, category, homepage, and tags first,
-then one section per kind of field (see :data:`SECTIONS`), each with a title
-like the editor's section headers. Fields without a value are left out, and a
-section without fields is hidden. Keys that no section claims go to
-``Other``, so a new field never goes unseen. When no app is highlighted, the
-panel shows :func:`empty_state` instead.
+The panel shows the app's category path and tags side by side first, then its
+description, then one section per kind of field (see :data:`SECTIONS`), each
+with a title like the editor's section headers. Fields without a value are
+left out, and a section without fields is hidden. Keys that no section claims
+go to ``Other``, so a new field never goes unseen. When no app is highlighted,
+the panel shows :func:`empty_state` instead. The homepage is in the catalog's
+detail bar.
 
 :func:`group_fields` and :func:`empty_state` hold no widgets, so they are
 testable without a terminal; :class:`AppDetails` draws them.
@@ -24,26 +25,33 @@ from .. import listing
 
 STATUS = 'Status'
 METHODS = 'Methods'
-DEFINITION = 'Definition'
+MANIFEST = 'Manifest'
 RELATIONS = 'Relations'
-INVENTORY = 'Inventory'
+ORIGIN = 'Origin'
 OTHER = 'Other'
 
 SECTIONS: dict[str, tuple[str, ...]] = {
-    STATUS: ('installed', 'record', 'versions', 'hidden'),
-    METHODS: ('method', 'methods', 'unavailable', 'preference'),
-    DEFINITION: ('managers', 'installers', 'uninstallers', 'post_install', 'probes', 'commands'),
+    STATUS: ('installed', 'managed', 'installed_versions', 'hidden'),
+    METHODS: ('available', 'unavailable'),
+    MANIFEST: ('versions', 'managers', 'installers', 'uninstallers', 'post_install', 'probes', 'preference', 'commands'),
     RELATIONS: ('dependencies', 'provides'),
-    INVENTORY: ('source', 'overrides', 'inventory', 'upstream', 'yours'),
+    ORIGIN: ('source', 'overrides', 'inventory', 'upstream', 'yours'),
     OTHER: (),
 }
-"""Sections of the panel, in display order, with the keys each one shows."""
+"""Sections of the panel, in display order, with the keys each one shows.
 
-COLUMNS = ((STATUS, METHODS), (DEFINITION, RELATIONS, INVENTORY, OTHER))
+The catalog titles :data:`METHODS` ``Install methods`` or ``Uninstall methods``,
+after the methods it shows."""
+
+COLUMNS = ((STATUS, METHODS), (MANIFEST, RELATIONS, ORIGIN, OTHER))
 """Sections of each column when the panel is wide; a narrow panel stacks them in this order."""
 
 SUMMARY_KEYS = frozenset(('description', 'homepage', 'category', 'tags'))
-"""Keys shown above the sections instead of in one."""
+"""Keys shown above the sections (or, for the homepage, in the detail bar) instead of in one."""
+
+METHOD_KEYS = frozenset(('method', 'methods', 'unavailable'))
+"""Keys of :func:`aplet.listing.detail_fields` that the panel replaces with
+:func:`aplet.listing.method_choices` rows."""
 
 WIDE = 100
 """Width, in cells, from which the panel shows the sections in two columns."""
@@ -131,6 +139,10 @@ class DetailSection(Vertical):
         yield Label(self.title, classes='detail-section-title')
         yield Static('', classes='detail-section-body')
 
+    def set_title(self, title: str) -> None:
+        """Show ``title`` over the section."""
+        self.query_one('.detail-section-title', Label).update(title)
+
     def set_rows(self, rows: list[tuple[str, Text]]) -> None:
         """Show ``rows``, or hide the section without any."""
         self.display = bool(rows)
@@ -151,7 +163,19 @@ def sections_plain(sections: list[Section]) -> list[str]:
     return lines
 
 
-class DetailSections(Horizontal):
+class Columns(Horizontal):
+    """Children of class ``detail-column`` side by side, stacked when narrower than ``wide`` cells."""
+
+    def __init__(self, *, wide: int = WIDE, **kwargs):
+        super().__init__(**kwargs)
+        self.wide = wide
+        self.add_class('detail-columns')
+
+    def on_resize(self, event) -> None:
+        self.set_class(event.size.width < self.wide, '-narrow')
+
+
+class DetailSections(Columns):
     """Titled sections in columns, stacked in one column when narrower than ``wide`` cells.
 
     Attributes:
@@ -164,12 +188,10 @@ class DetailSections(Horizontal):
     """
 
     def __init__(self, columns: tuple[tuple[str, ...], ...], *, wide: int = WIDE, warnings=(), **kwargs):
-        super().__init__(**kwargs)
+        super().__init__(wide=wide, **kwargs)
         self.columns = columns
-        self.wide = wide
         self.warnings = set(warnings)
         self.plain = ''
-        self.add_class('detail-columns')
 
     def compose(self) -> ComposeResult:
         for titles in self.columns:
@@ -178,24 +200,71 @@ class DetailSections(Horizontal):
                     classes = 'detail-section -warning' if title in self.warnings else 'detail-section'
                     yield DetailSection(title, id=section_id(title), classes=classes)
 
-    def on_resize(self, event) -> None:
-        self.set_class(event.size.width < self.wide, '-narrow')
+    def show(
+        self, sections: list[Section], tooltips: dict[str, Text] | None = None, titles: dict[str, str] | None = None,
+    ) -> None:
+        """Show the rows of ``sections`` and hide the sections without rows; :attr:`plain` gets their text.
 
-    def show(self, sections: list[Section]) -> None:
-        """Show the rows of ``sections`` and hide the sections without rows; :attr:`plain` gets their text."""
-        self.plain = '\n'.join(sections_plain(sections))
+        Args:
+            sections: The sections to show.
+            tooltips: Tooltip of each section title that has one; the others get none.
+            titles: Title to show instead of a section's own; the others show theirs.
+        """
+        titles = titles or {}
+        self.plain = '\n'.join(sections_plain([
+            Section(titles.get(section.title, section.title), section.rows) for section in sections
+        ]))
         by_title = {section.title: section.rows for section in sections}
-        for titles in self.columns:
-            for title in titles:
-                self.query_one(f'#{section_id(title)}', DetailSection).set_rows(by_title.get(title, []))
+        tooltips = tooltips or {}
+        for column in self.columns:
+            for title in column:
+                section = self.query_one(f'#{section_id(title)}', DetailSection)
+                section.set_title(titles.get(title, title))
+                section.set_rows(by_title.get(title, []))
+                section.tooltip = tooltips.get(title)
+
+
+class DetailMeta(Columns):
+    """The category path and the tags, in the columns of the sections below them.
+
+    The tags keep the second column without a category; a narrow panel
+    stacks them under the category instead.
+    """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.has_category = False
+
+    def compose(self) -> ComposeResult:
+        yield Static('', id='detail-category', classes='detail-column')
+        yield Static('', id='detail-tags', classes='detail-column')
+
+    def on_resize(self, event) -> None:
+        super().on_resize(event)
+        self._fit()
+
+    def show(self, category: Text, tags: Content | None) -> None:
+        """Show ``category`` and the ``tags`` chips; the row is hidden without both."""
+        self.has_category = bool(category.plain)
+        self.query_one('#detail-category', Static).update(category)
+        tags_widget = self.query_one('#detail-tags', Static)
+        tags_widget.update(tags or '')
+        tags_widget.display = tags is not None
+        self.display = self.has_category or tags is not None
+        self._fit()
+
+    def _fit(self) -> None:
+        # Without a category, an empty first column keeps the tags in the second one, unless stacked.
+        tags = self.query_one('#detail-tags').display
+        self.query_one('#detail-category').display = self.has_category or (tags and not self.has_class('-narrow'))
 
 
 class AppDetails(Vertical):
     """The highlighted app's summary and sections, or the empty state.
 
     Attributes:
-        plain: The panel's text, without styles: the summary, then each
-            visible section's title and rows.
+        plain: The panel's text, without styles: the category path, the tags,
+            the description, then each visible section's title and rows.
     """
 
     def __init__(self, **kwargs):
@@ -205,8 +274,8 @@ class AppDetails(Vertical):
     def compose(self) -> ComposeResult:
         yield Static('', id='detail-empty')
         with VerticalScroll(id='detail-scroll'):
-            yield Static('', id='detail-about')
-            yield Static('', id='detail-tags')
+            yield DetailMeta(id='detail-meta')
+            yield Static('', id='detail-description')
             yield DetailSections(COLUMNS, id='detail-columns')
 
     def show_empty(self, text: Text) -> None:
@@ -216,19 +285,29 @@ class AppDetails(Vertical):
         self.query_one('#detail-scroll').display = False
         self.plain = text.plain
 
-    def show(self, about: Text, tags: Content | None, sections: list[Section]) -> None:
-        """Show an app: ``about`` (description, category, homepage), its tag chips, and ``sections``."""
+    def show(
+        self, sections: list[Section], *, category: Text | None = None, tags: Content | None = None,
+        description: Text | None = None, tooltips: dict[str, Text] | None = None, titles: dict[str, str] | None = None,
+    ) -> None:
+        """Show an app: its ``category`` path and ``tags`` chips, its ``description``, and ``sections``.
+
+        Args:
+            sections: The sections to show.
+            category: The category path.
+            tags: The tags as chips.
+            description: The app's description.
+            tooltips: Tooltip of each section title that has one.
+            titles: Title to show instead of a section's own.
+        """
+        category = category or Text()
+        description = description or Text()
         self.query_one('#detail-empty').display = False
-        scroll = self.query_one('#detail-scroll', VerticalScroll)
-        scroll.display = True
-        about_widget = self.query_one('#detail-about', Static)
-        about_widget.update(about)
-        about_widget.display = bool(about.plain)
-        tags_widget = self.query_one('#detail-tags', Static)
-        tags_widget.update(tags or '')
-        tags_widget.display = tags is not None
-        self.query_one(DetailSections).show(sections)
-        parts = [about.plain] if about.plain else []
-        if tags is not None:
-            parts.append(tags.plain)
-        self.plain = '\n'.join([*parts, *sections_plain(sections)])
+        self.query_one('#detail-scroll', VerticalScroll).display = True
+        self.query_one(DetailMeta).show(category, tags)
+        description_widget = self.query_one('#detail-description', Static)
+        description_widget.update(description)
+        description_widget.display = bool(description.plain)
+        body = self.query_one(DetailSections)
+        body.show(sections, tooltips, titles)
+        parts = [part for part in (category.plain, tags.plain if tags is not None else '', description.plain) if part]
+        self.plain = '\n'.join([*parts, *([body.plain] if body.plain else [])])

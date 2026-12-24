@@ -20,7 +20,12 @@ first ``regex`` match in a fetched URL, or the output of a command.
 
 :func:`compare_versions` tells whether a requested version upgrades,
 downgrades, or matches the installed one, so installs can switch installed
-apps safely.
+apps safely. :func:`versions_match` tells whether a version found on the host
+is the expected one, tolerating packaging differences, for ``aplet doctor``.
+
+:class:`InstalledVersion` is one version of an app found on the host (by a
+package manager or the app's ``version_check`` command), and
+:func:`parse_version_output` finds a version in a command's output.
 """
 
 from dataclasses import dataclass
@@ -137,6 +142,128 @@ def compare_versions(
     if recorded == requested:
         return EQUAL
     return UPGRADE if requested > recorded else DOWNGRADE
+
+
+EPOCH_PREFIX = re.compile(r'^\d+:')
+
+
+def _strip_packaging(value: str, manager) -> str:
+    """Return ``value`` without one leading ``v``/``V``, a leading ``DIGITS:`` epoch, and ``manager``'s revision."""
+    text = value[1:] if value[:1] in ('v', 'V') else value
+    text = EPOCH_PREFIX.sub('', text, count=1)
+    if isinstance(manager, str):
+        from .managers import MANAGERS
+
+        manager = MANAGERS.get(manager)
+    strip = getattr(manager, 'strip_revision', None)
+    return strip(text) if strip is not None else text
+
+
+def versions_match(expected: str | None, detected: str | None, *, manager=None) -> bool | None:
+    """Tell whether a detected version is the expected one, tolerating packaging differences.
+
+    The versions match when any of these holds:
+
+    - they are equal as :func:`compare_versions` tells;
+    - after dropping, from each, one leading ``v`` or ``V``, a leading epoch
+      (``DIGITS:``), and ``manager``'s packaging revision (see
+      :meth:`aplet.managers._PackageManager.strip_revision`), they are equal
+      as above;
+    - the parts of the expected version, split on ``.``, ``-``, ``_``, and
+      ``+``, are the leading parts of the detected version, compared as text
+      without regard to case (``20`` matches ``v20.18.1``).
+
+    Otherwise they differ when both, so normalized, are made only of numeric
+    parts. When either is unknown or has a part that is not numeric (such as
+    ``1.3.0-rc1``), the comparison cannot tell.
+
+    Args:
+        expected: The version Aplet expects, such as the recorded value.
+        detected: The version found on the host.
+        manager: Package manager (name or adapter class) whose packaging
+            revision to drop; ``None`` drops none.
+
+    Returns:
+        ``True`` when they match, ``False`` when they differ, ``None`` when
+        the comparison cannot tell.
+    """
+    if not expected or not detected:
+        return None
+    if compare_versions(expected, detected) == EQUAL:
+        return True
+    expected_text, detected_text = _strip_packaging(expected, manager), _strip_packaging(detected, manager)
+    if compare_versions(expected_text, detected_text) == EQUAL:
+        return True
+    expected_parts = VERSION_SEPARATORS.split(expected_text.casefold())
+    detected_parts = VERSION_SEPARATORS.split(detected_text.casefold())
+    if detected_parts[:len(expected_parts)] == expected_parts:
+        return True
+    if _numeric_parts(expected_text) is not None and _numeric_parts(detected_text) is not None:
+        return False
+    return None
+
+
+VERSION_CHECK_SOURCE = 'version_check'
+#: Sources that keep several versions of a package side by side, one active.
+MULTI_VERSION_SOURCES = frozenset({'gitnest'})
+
+#: The first dotted version in a command's output: two or more dot-separated
+#: numbers, optionally preceded by ``v`` and followed by a pre-release or build
+#: suffix (``-rc1``, ``+build5``, ``~beta``). Dates such as ``2023-10-17``,
+#: architectures such as ``x86_64``, and years have no dot, so they never match.
+VERSION_IN_OUTPUT = re.compile(
+    r'(?<![\d.])[vV]?(?P<version>\d+(?:\.\d+)+(?:[-+~][0-9A-Za-z][0-9A-Za-z.+~-]*)?)'
+)
+
+
+@dataclass(frozen=True)
+class InstalledVersion:
+    """One version of an app found on the host.
+
+    Attributes:
+        source: Package manager that reports it, or ``version_check`` for the
+            app's version command.
+        package: Package the manager reports (one per package of a
+            multi-package candidate); ``None`` for ``version_check``.
+        version: The version as the source writes it, or ``None`` when the
+            source finds the package but cannot tell its version.
+        active: Whether it is the version in use. Sources that keep one
+            version per package report every entry as active; gitnest marks
+            only the version whose launchers are in use.
+    """
+
+    source: str
+    package: str | None
+    version: str | None
+    active: bool = True
+
+    def to_json(self) -> dict:
+        """Return the JSON object of this entry: ``source``, ``package``, ``version``, and ``active``."""
+        return {'source': self.source, 'package': self.package, 'version': self.version, 'active': self.active}
+
+
+def parse_version_output(stdout: str | None, stderr: str | None = None, pattern: re.Pattern | None = None) -> str | None:
+    """Return the version a command printed, or ``None`` when its output holds none.
+
+    Standard output is searched first, then standard error.
+
+    Args:
+        stdout: The command's standard output.
+        stderr: The command's standard error.
+        pattern: A declared pattern: the version is its ``version`` group, or
+            the whole match when it has no such group. Without it, the version
+            is the first :data:`VERSION_IN_OUTPUT` match, its leading ``v``
+            dropped.
+    """
+    regex = pattern or VERSION_IN_OUTPUT
+    for text in (stdout, stderr):
+        match = regex.search(text or '')
+        if match is None:
+            continue
+        value = match.group('version') if 'version' in regex.groupindex else match.group(0)
+        if value:
+            return value.strip() or None
+    return None
 
 
 @dataclass(frozen=True)
