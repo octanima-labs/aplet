@@ -52,6 +52,7 @@ def test_pipx_force_reinstalls_at_the_version(modules, commands):
 
 def test_gitnest_version_is_the_release_tag(modules, monkeypatch):
     targets = []
+    monkeypatch.setattr(modules.managers.Gitnest, '_records', {})
     monkeypatch.setattr(modules.managers.Gitnest, '_install', classmethod(lambda cls, target, links=None, asset_names=None, **kwargs: targets.append(target)))
 
     modules.managers.Gitnest.install_target({'candidate': 'github/o/r', 'asset': '.zip'}, 'r', version='v1.2.0')

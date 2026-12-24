@@ -79,14 +79,19 @@ def plain(text):
     return ANSI.sub('', text)
 
 
+# Rich draws box.ROUNDED with square corners on legacy Windows consoles.
+LEGEND_TOP = ('╭─ Legend', '┌─ Legend')
+BOTTOM_LEFT = ('╰', '└')
+
+
 def legend_rows(lines):
     """Return the rows of the Legend panel in ``lines``, spaces collapsed, or ``None`` without a panel."""
-    start = next((index for index, line in enumerate(lines) if line.startswith('╭─ Legend')), None)
+    start = next((index for index, line in enumerate(lines) if line.startswith(LEGEND_TOP)), None)
     if start is None:
         return None
     rows = []
     for line in lines[start + 1:]:
-        if line.startswith('╰'):
+        if line.startswith(BOTTOM_LEFT):
             return rows
         rows.append(' '.join(line.strip().strip('│').split()))
     raise AssertionError('unterminated Legend panel')
@@ -205,7 +210,7 @@ class TestTerminal:
             "x:linux custom installer or uninstaller: the inventory's own commands, no package manager",
             '+gitnest manager not on this host yet: Aplet installs it first, then the app',
         ]
-        assert all_lines[-1].startswith('╰')
+        assert all_lines[-1].startswith(BOTTOM_LEFT)
         assert legend_rows(default_lines) is None
 
     @pytest.mark.parametrize('command', [['inv', 'list', '--all'], ['inv', 'search', '-n', 't'], ['inv', 'show', 'tool']])

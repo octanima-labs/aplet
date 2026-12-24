@@ -66,6 +66,7 @@ class TestPacman:
         assert Pacman.installed_versions({}, 'steam') == []
         assert modules.managers.Yay.installed_versions({}, 'bash') == [InstalledVersion('yay', 'bash', '5.3.20-1')]
 
+    @pytest.mark.host('Linux')
     def test_version_asked_per_package_when_the_list_is_unreadable(self, modules, monkeypatch):
         _shell(monkeypatch, modules, {'LC_ALL=C pacman -Qi': ('', 1), 'pacman -Q bash': 'bash 5.3.20-1\n'})
 
